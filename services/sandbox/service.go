@@ -891,6 +891,8 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 		return err
 	}
 
+	network := resolvedThrough(netSpec, req.Policy)
+	network.Hosts = linkHosts(nameOf(id, sb), sb.Links)
 	spec := runspec.Resolve(models.SandboxSpec{
 		ID:        id,
 		Name:      req.Name,
@@ -901,7 +903,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 		Env:       env,
 		WorkDir:   req.WorkDir,
 		User:      req.User,
-		Network:   resolvedThrough(netSpec, req.Policy),
+		Network:   network,
 		Resources: s.resources(req.Resources),
 		Seed:      seed.files,
 		ProxyCA:   proxyCA,
@@ -1286,7 +1288,13 @@ func (s *Service) startWithin(ctx context.Context, id string) error {
 		return errors.Join(err, s.recordFailedStart(ctx, id))
 	}
 
-	return RecordRunning(ctx, s.cfg.Repo, s.cfg.Provider, id, false)
+	if err := RecordRunning(ctx, s.cfg.Repo, s.cfg.Provider, id, false); err != nil {
+		return err
+	}
+	// Even with no link left: one dropped while it was down left its line in the guest's writable layer.
+	s.hostsReported(ctx, id)
+
+	return nil
 }
 
 // recordFailedStart lands a shard-init that died before the start ran anything, so inspect shows its 125 and its reason (SHARD-416).
@@ -1606,13 +1614,16 @@ type holding struct {
 // holds what the steps below it name. The record comes after the mount and the namespace, because it
 // is the only handle by which either can be found again.
 func (s *Service) free(ctx context.Context, id string) error {
+	var linked []string
+	// Deferred, so a source that gave its link up loses its line though a later step failed and a retry finds no record.
+	defer func() { s.hostsReported(ctx, linked...) }()
 	held := []holding{
 		{"forwarded host ports", func() error { return s.closePorts(id) }},
 		{heldRuntime, func() error { return s.cfg.Provider.Remove(ctx, id) }},
 		{heldNetwork, func() error { return s.cfg.Network.Release(ctx, id) }},
 		{heldRecord, func() error { return s.cfg.Repo.Delete(id) }},
-		{"links that reach it, the routes from the sandboxes that linked it and its own flows", func() error {
-			linked, err := s.dropLinksTo(id)
+		{"links that reach it, the routes from the sandboxes that linked it and its own flows", func() (err error) {
+			linked, err = s.dropLinksTo(id)
 			// A source that gave its link up is told even when another would not, since a retry finds no record to remove.
 			// The sandbox itself is told too: only that ends its flows to a silent target after its guest's half close.
 			return errors.Join(err, s.linksChanged(ctx, append(linked, id)...))
