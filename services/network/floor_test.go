@@ -146,8 +146,8 @@ func TestAnEmptyFloorRendersTheSameRuleset(t *testing.T) {
 	leases := []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")}
 
 	root := t.TempDir()
-	before := newService(t, Config{Root: root}).ruleset(chains, leases)
-	after := newService(t, Config{Root: root, Floor: Floor{Opened: []netip.Prefix{}}}).ruleset(chains, leases)
+	before := newService(t, Config{Root: root}).ruleset(chains, nil, leases)
+	after := newService(t, Config{Root: root, Floor: Floor{Opened: []netip.Prefix{}}}).ruleset(chains, nil, leases)
 	if before != after {
 		t.Errorf("an empty floor changed the ruleset:\n%s\n---\n%s", before, after)
 	}
@@ -170,7 +170,7 @@ func TestAnOpenedRangeReachesOnlyARuleThatNamesIt(t *testing.T) {
 		},
 	}, {
 		Address: netip.MustParseAddr("10.87.0.3"),
-	}}, []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")})
+	}}, nil, []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")})
 
 	for _, want := range []string{
 		"ip saddr 10.87.0.2 ip daddr { 10.20.0.0/16, 100.64.0.0/10 } jump private_shardv2\n" +

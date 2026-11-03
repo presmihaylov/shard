@@ -62,6 +62,8 @@ type Config struct {
 	Floor Floor
 	// Egress says what each sandbox with a policy may reach. Nil is no policy anywhere.
 	Egress EgressSource
+	// Links says which link addresses each sandbox reaches through the forwarder. Nil is no link anywhere.
+	Links LinkSource
 	// Userns answers the mapping every namespace is owned by, which a substrate that runs the guest in
 	// a user namespace of its own needs for CAP_NET_ADMIN over its netns. Nil or unset is the host's,
 	// which gVisor joins. Asked at Allocate and never at boot, so the host side needs no substrate.
@@ -194,12 +196,17 @@ func (s *Service) Ensure(ctx context.Context) error {
 		return err
 	}
 
+	links, err := s.links(ctx)
+	if err != nil {
+		return err
+	}
+
 	leases, err := s.pool.held()
 	if err != nil {
 		return err
 	}
 
-	ruleset := s.ruleset(chains, leases)
+	ruleset := s.ruleset(chains, links, leases)
 	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
 		return refused(err, ruleset)
 	}
