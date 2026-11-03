@@ -77,6 +77,7 @@ def create_body(
     vcpus: int | None,
     disk_mib: int | None,
     ports: Sequence[PortForward] | None,
+    links: Sequence[str] | None,
     swap_mib: int | None,
     stop_grace_seconds: int | None,
 ) -> models.CreateRequest:
@@ -100,6 +101,7 @@ def create_body(
         secret_env=models.CreateRequestSecretEnv.from_dict(dict(secret_env)) if secret_env else UNSET,
         policy=policy or UNSET,
         ports=[_port_forward(each) for each in ports] if ports else UNSET,
+        links=list(links) if links else UNSET,
         stop_grace_seconds=UNSET if stop_grace_seconds is None else stop_grace_seconds,
     )
 

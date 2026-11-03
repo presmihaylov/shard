@@ -72,6 +72,9 @@ type Sandbox struct {
 	// Ports are the host ports the daemon forwards into this sandbox while it runs; a fork starts with none.
 	Ports []PortForward `json:"ports,omitempty"`
 
+	// Links are the sandboxes this one reaches by name; they outlive a stop and leave with their target.
+	Links []Link `json:"links,omitempty"`
+
 	// StopGraceSeconds is the grace create named for every stop, rm --force and kill; nil takes StopGrace.
 	StopGraceSeconds *int `json:"stop_grace_seconds,omitempty"`
 
