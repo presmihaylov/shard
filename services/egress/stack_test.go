@@ -24,7 +24,7 @@ func TestStackDropReadsLikeAHostDrop(t *testing.T) {
 		{"10.87.0.1", network.RuleLocal, "the stack dropped a tcp packet to the host's own address"},
 		{"192.168.1.10", network.RulePrivate, "the stack dropped a tcp packet to a private address"},
 	} {
-		got := StackDrop(stackGateway, netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Destination: netip.MustParseAddr(tc.destination), Protocol: "tcp", Port: 25})
+		got := StackDrop(stackGateway, network.Floor{}, netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Destination: netip.MustParseAddr(tc.destination), Protocol: "tcp", Port: 25})
 		want := Record{Time: now, Source: SourceHost, Verdict: string(models.ActionDeny), Port: 25, Address: tc.destination, Rule: tc.rule, Reason: tc.want}
 		if got != want {
 			t.Errorf("%s: got %+v, want %+v", tc.destination, got, want)
@@ -39,7 +39,7 @@ func TestStackDropReadsLikeAHostDrop(t *testing.T) {
 		{"no-smtp", "the stack dropped a tcp packet: the first matching rule of the policy denies it"},
 		{network.RuleRedirect, "the stack dropped a tcp packet: a fronted sandbox reaches 80 and 443 through the proxy alone"},
 	} {
-		got := StackDrop(stackGateway, netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Destination: netip.MustParseAddr("203.0.113.7"), Protocol: "tcp", Port: 25, Rule: tc.rule})
+		got := StackDrop(stackGateway, network.Floor{}, netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Destination: netip.MustParseAddr("203.0.113.7"), Protocol: "tcp", Port: 25, Rule: tc.rule})
 		want := Record{Time: now, Source: SourceHost, Verdict: string(models.ActionDeny), Port: 25, Address: "203.0.113.7", Rule: tc.rule, Reason: tc.want}
 		if got != want {
 			t.Errorf("%s: got %+v, want %+v", tc.rule, got, want)
@@ -47,7 +47,7 @@ func TestStackDropReadsLikeAHostDrop(t *testing.T) {
 	}
 
 	// A frame the stack could not read names no destination, and the record carries none rather than an invalid one.
-	got := StackDrop(stackGateway, netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Protocol: "runt"})
+	got := StackDrop(stackGateway, network.Floor{}, netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Protocol: "runt"})
 	want := Record{Time: now, Source: SourceHost, Verdict: string(models.ActionDeny), Rule: network.RuleStack, Reason: "the stack dropped a runt packet: the stack forwards no such frame off the gateway"}
 	if got != want {
 		t.Errorf("runt: got %+v, want %+v", got, want)
@@ -59,7 +59,7 @@ func TestTailerWritesAStackDropIntoItsSandbox(t *testing.T) {
 	sb := sandbox(t)
 	tailer, _, decisions := newTailer(t, io.Discard, sb)
 
-	record := StackDrop(stackGateway, netstack.Drop{Time: time.Unix(110, 0).UTC(), Guest: sb.Address.Addr(), Destination: netip.MustParseAddr("203.0.113.7"), Protocol: "tcp", Port: 25})
+	record := StackDrop(stackGateway, network.Floor{}, netstack.Drop{Time: time.Unix(110, 0).UTC(), Guest: sb.Address.Addr(), Destination: netip.MustParseAddr("203.0.113.7"), Protocol: "tcp", Port: 25})
 	if err := tailer.Drop(sb.Address.Addr(), record); err != nil {
 		t.Fatalf("Drop: %v", err)
 	}

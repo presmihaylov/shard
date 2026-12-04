@@ -56,8 +56,10 @@ type Config struct {
 	Bridge string
 	// Subnet is the pool. Its first address is the gateway, which is the bridge.
 	Subnet netip.Prefix
-	// Nameservers is written into every sandbox's resolv.conf.
+	// Nameservers is written into every sandbox's resolv.conf, or the gateway is when one of them is private.
 	Nameservers []netip.Addr
+	// Floor is the private ranges the host opened to a policy that names them; the zero value opens none.
+	Floor Floor
 	// Egress says what each sandbox with a policy may reach. Nil is no policy anywhere.
 	Egress EgressSource
 	// Userns answers the mapping every namespace is owned by, which a substrate that runs the guest in
@@ -121,6 +123,13 @@ func normalise(cfg Config) (Config, netip.Addr, error) {
 	}
 	if len(cfg.Nameservers) == 0 {
 		cfg.Nameservers = DefaultNameservers
+	}
+
+	// ParseOpened checked each against the default subnet; a config with another subnet is checked again here.
+	for _, prefix := range cfg.Floor.Opened {
+		if _, err := parseOpened(prefix.String(), cfg.Subnet); err != nil {
+			return Config{}, netip.Addr{}, fmt.Errorf("the opened range %s: %w", prefix, err)
+		}
 	}
 
 	// IPv6 is not refused because it is hard; it is refused because nothing here was written for it.
@@ -302,11 +311,20 @@ func (s *Service) spec(id string, address netip.Addr, owner netns.IDMapping) mod
 		Address:       netip.PrefixFrom(address, s.cfg.Subnet.Bits()),
 		Gateway:       s.gateway,
 		HostInterface: s.hostInterface(address),
-		// Cloned: the spec crosses into the provider and the bundle, and neither may reach back here.
-		Nameservers: slices.Clone(s.cfg.Nameservers),
-		NetnsPath:   netns.NamespacePath(id),
-		Userns:      userns(id, owner),
+		Nameservers:   s.guestNameservers(),
+		NetnsPath:     netns.NamespacePath(id),
+		Userns:        userns(id, owner),
 	}
+}
+
+// guestNameservers is what the guest's resolv.conf names. A private nameserver is behind the floor, so the guest asks the gateway's resolver, which forwards from the host.
+func (s *Service) guestNameservers() []netip.Addr {
+	if PrivateNameserver(s.cfg.Nameservers) {
+		return []netip.Addr{s.gateway}
+	}
+
+	// Cloned: the spec crosses into the provider and the bundle, and neither may reach back here.
+	return slices.Clone(s.cfg.Nameservers)
 }
 
 // userns is the user namespace the guest joins, which is none unless the config asks for one.

@@ -139,6 +139,8 @@ Store the key as a shard secret instead, and it stays on the host. The sandbox h
 
 No. Without a policy, a sandbox can reach the internet, but the host drops its traffic to private networks, cloud metadata, loopback and other sandboxes. A policy narrows that down to the hosts you allow.
 
+If a sandbox must reach one internal service, the host operator can open its range with `shard daemon --egress-allow-private`, and only sandboxes whose policy names the service reach it. See [opening a private range](/docs/security/egress/#opening-a-private-range).
+
 Sandboxes get IPv4 only. The [egress reference](/docs/security/egress/) has every rule.
 
 ## Does a sandbox survive a reboot?

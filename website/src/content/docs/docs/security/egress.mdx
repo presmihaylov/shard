@@ -120,7 +120,34 @@ A sandbox created without `--policy` can reach the internet but nothing private.
 - `127.0.0.0/8` and `100.64.0.0/10`
 - every other sandbox
 
-This floor also applies under every policy. The host checks it before any policy rule, so no rule can open it. `policy create` refuses a rule that names `private`.
+This floor also applies under every policy. The host checks it before any policy rule, so no rule can open it on its own. `policy create` refuses a rule that names `private`.
+
+## Opening a private range
+
+Some sandboxes need one service on an internal network, such as a backend at `10.20.0.10`. The host operator can open a range on the daemon's command line:
+
+```sh
+shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
+```
+
+On a systemd host, put the flags in a drop-in with `sudo systemctl edit shard`, then restart the daemon:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
+```
+
+Both flags take a comma-separated list and can repeat. Opening a range changes what a policy can allow, and nothing else:
+
+- **A policy still decides.** A sandbox reaches an opened address only when a rule of its policy allows it by a private address or prefix, such as `10.20.0.0/16` or `10.20.0.10`, or by a host name, such as `api.internal.example` or `suffix:internal.example`. `any`, `0.0.0.0/0` and `*` never reach an opened range. Deny rules match as usual, so a deny above the allow still wins.
+- **A sandbox without a policy keeps the whole floor.** Only a policy can reach an opened range.
+- **A sandbox cannot open a range.** Only the operator who starts the daemon can open one. A policy can only narrow what the host opened.
+- **Some ranges never open.** The daemon refuses to start when a range overlaps loopback (`127.0.0.0/8`), link-local and cloud metadata (`169.254.0.0/16`) or the sandbox subnet (`10.87.0.0/16`, so `10.0.0.0/8` is refused too). It also refuses an IPv6 range, and a range outside the floor, which a policy already reaches. The host's own addresses stay blocked inside an opened range.
+
+A name rule reaches an opened range whenever its name resolves there, so name only hosts whose DNS you trust, or allow the range by address. A drop of an opened address that no rule allows is logged with the rule `private`.
+
+`--nameserver` sets the nameservers that sandboxes and name rules resolve through, `1.1.1.1` and `8.8.8.8` by default, so an internal name such as `api.internal.example` can resolve to an opened address. When a nameserver is private, every sandbox resolves through shard's resolver on the host, which forwards to it.
 
 Nothing outside can open a connection into a sandbox unless `shard port add` forwards a host port to it: the host drops any other new connection toward a sandbox before it checks any policy.
 
@@ -136,7 +163,7 @@ A policy is an ordered list of rules. The first rule that matches decides, and t
 
 A sandbox with a policy resolves names only through shard's resolver on the host. Any DNS query it sends elsewhere also goes to that resolver.
 
-The resolver answers a name only when the policy allows it. Every other name gets `NXDOMAIN`, so a lookup cannot carry data out past the policy. The resolver sends an allowed name on to public nameservers.
+The resolver answers a name only when the policy allows it. Every other name gets `NXDOMAIN`, so a lookup cannot carry data out past the policy. The resolver sends an allowed name on to the host's nameservers: public ones, unless the daemon names others with [`--nameserver`](#opening-a-private-range).
 
 A secret does not open DNS. A sandbox with no policy uses public DNS directly, with or without a secret.
 
@@ -157,7 +184,7 @@ The proxy listens on the bridge gateway, on port `30080` for HTTP and `30443` fo
 
 ## Names resolve on the host
 
-When the host applies the rules, it resolves each name rule to its IPv4 addresses through public nameservers. A sandbox that answers its own lookups cannot change this. `policy create` refuses a name that does not resolve, and an apply skips the policy of a `failed` sandbox, which never runs.
+When the host applies the rules, it resolves each name rule to its IPv4 addresses through the same nameservers as the resolver. A sandbox that answers its own lookups cannot change this. `policy create` refuses a name that does not resolve, and an apply skips the policy of a `failed` sandbox, which never runs.
 
 When a name stops resolving, only the sandboxes whose policy names it are held. Creating or starting such a sandbox fails, and a running one keeps its last rules as long as its policy and the daemon stay the same. Otherwise it gets closed rules: web traffic goes to the proxy, DNS goes to the resolver, and the rest is dropped. Every other sandbox carries on. The daemon log names each held sandbox and the name.
 
@@ -199,7 +226,7 @@ The daemon never removes these rules, so a daemon restart never cuts off a runni
 
 ## On a Mac
 
-macOS has no host firewall for shard to use. On vz, each sandbox's network ends in a network stack inside the daemon, and that stack judges every flow with the same rules as a Linux host: the private floor first, then the policy, then the default drop.
+macOS has no host firewall for shard to use. On vz, each sandbox's network ends in a network stack inside the daemon, and that stack judges every flow with the same rules as a Linux host: the private floor first, then the policy, then the default drop. It opens the ranges of `--egress-allow-private` the same way.
 
 The stack sends ports 80 and 443 of a sandbox with a policy or a secret through the same proxy. As on Linux, a refused flow gets no answer, and it goes into the same log with `source` `host`.
 

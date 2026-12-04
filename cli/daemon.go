@@ -21,6 +21,9 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	flags.Var((*hostList)(&insecure), "insecure-registry", "")
 	var storage *int64
 	flags.Var(optionalMiB{&storage}, "storage-size", "")
+	var allowPrivate, nameservers []string
+	flags.Var((*commaList)(&allowPrivate), "egress-allow-private", "")
+	flags.Var((*commaList)(&nameservers), "nameserver", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -33,16 +36,33 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	}
 
 	return daemon.Run(ctx, daemon.Config{
-		Version:     a.Version,
-		Root:        a.Root,
-		Out:         a.Out,
-		Insecure:    insecure,
-		PullTimeout: *timeout,
-		InitPath:    a.InitPath,
-		Provider:    *provider,
-		LogPath:     *logPath,
-		StorageMiB:  storage,
+		Version:      a.Version,
+		Root:         a.Root,
+		Out:          a.Out,
+		Insecure:     insecure,
+		PullTimeout:  *timeout,
+		InitPath:     a.InitPath,
+		Provider:     *provider,
+		LogPath:      *logPath,
+		StorageMiB:   storage,
+		AllowPrivate: allowPrivate,
+		Nameservers:  nameservers,
 	})
+}
+
+// commaList is a flag that takes a comma-separated list, and may repeat.
+type commaList []string
+
+func (c *commaList) String() string { return strings.Join(*c, ",") }
+
+func (c *commaList) Set(value string) error {
+	for item := range strings.SplitSeq(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			*c = append(*c, item)
+		}
+	}
+
+	return nil
 }
 
 // daemonStatus prints what the daemon on the socket says about itself, one field per line.

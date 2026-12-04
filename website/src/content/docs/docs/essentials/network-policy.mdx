@@ -129,7 +129,7 @@ To send a key to the allowed host, add credential brokering: see [Credential bro
 
 ## Without a policy
 
-A sandbox with no policy reaches the internet but nothing private: the host drops its traffic to private networks, the cloud metadata address and other sandboxes. Those drops apply under every policy too, and no rule opens them. See [the egress floor](/docs/security/egress/#without-a-policy).
+A sandbox with no policy reaches the internet but nothing private: the host drops its traffic to private networks, the cloud metadata address and other sandboxes. Those drops apply under every policy too, and no rule opens them on its own. The host operator can open a private range to policies that name it; see [opening a private range](/docs/security/egress/#opening-a-private-range).
 
 ## Write the rules
 
@@ -206,7 +206,7 @@ A record holds `time`, `source`, `verdict`, `host`, `port`, `address`, `rule`, `
 
 | `rule` | Why |
 | --- | --- |
-| `private` | the destination is private, and the floor drops it under every policy |
+| `private` | the destination is private, and the floor drops it, or the host opened it and no rule of the policy names it |
 | `default` | no rule of the policy matched |
 | `none` | the sandbox has no policy, so the request is allowed |
 | `missing` | the policy does not exist, so everything is dropped |

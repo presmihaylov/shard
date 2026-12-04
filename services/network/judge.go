@@ -11,7 +11,9 @@ import (
 
 // Judge answers for a stack what the egress chain answers on a Linux host: the private floor, then the sandbox's rules in order, then the default drop.
 type Judge struct {
-	Local   Local
+	Local Local
+	// Floor is the host's opened ranges, set once before the first flow.
+	Floor   Floor
 	mu      sync.RWMutex
 	applied bool
 	chains  map[netip.Addr]Chain
@@ -34,9 +36,10 @@ func (j *Judge) Judge(f netstack.Flow) netstack.Verdict {
 	if j.Local.Contains(f.Destination.Addr()) {
 		return netstack.Verdict{Rule: RuleLocal}
 	}
-	if contains(Private, f.Destination.Addr()) {
+	if j.Floor.Blocks(f.Destination.Addr()) {
 		return netstack.Verdict{Rule: RulePrivate}
 	}
+	opened := j.Floor.Opens(f.Destination.Addr())
 	j.mu.RLock()
 	applied := j.applied
 	chain, ok := j.chains[f.Guest]
@@ -45,13 +48,23 @@ func (j *Judge) Judge(f netstack.Flow) netstack.Verdict {
 	if !applied {
 		return netstack.Verdict{Rule: RuleUnapplied}
 	}
+	// Only a policy rule opens what the host opened, so a guest without one keeps the whole floor.
+	if (!ok || !chain.Policy) && opened {
+		return netstack.Verdict{Rule: RulePrivate}
+	}
 	if !ok || !chain.Policy {
 		return netstack.Verdict{Allow: true, Rule: RuleNone}
 	}
 	for _, rule := range chain.Rules {
+		if opened {
+			rule = rule.reachingPrivate()
+		}
 		if matches(rule, f) {
 			return netstack.Verdict{Allow: rule.Action == models.ActionAllow, Rule: rule.ID}
 		}
+	}
+	if opened {
+		return netstack.Verdict{Rule: RulePrivate}
 	}
 
 	return netstack.Verdict{Rule: RuleDefault}

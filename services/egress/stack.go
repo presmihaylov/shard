@@ -9,7 +9,7 @@ import (
 )
 
 // StackDrop is one frame the daemon's own stack refused, in the record the host chains' drops take, so a read tells the two apart by the reason alone.
-func StackDrop(gateway netip.Addr, d netstack.Drop) Record {
+func StackDrop(gateway netip.Addr, floor network.Floor, d netstack.Drop) Record {
 	rule := network.RuleStack
 	switch {
 	case d.Rule != "":
@@ -17,7 +17,7 @@ func StackDrop(gateway netip.Addr, d netstack.Drop) Record {
 		rule = d.Rule
 	case d.Destination == gateway:
 		rule = network.RuleLocal
-	case isPrivate(d.Destination):
+	case floor.Blocks(d.Destination):
 		rule = network.RulePrivate
 	}
 
@@ -36,16 +36,6 @@ func StackDrop(gateway netip.Addr, d netstack.Drop) Record {
 		Rule:    rule,
 		Reason:  stackReason(rule, d.Protocol),
 	}
-}
-
-func isPrivate(addr netip.Addr) bool {
-	for _, prefix := range network.Private {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-
-	return false
 }
 
 func stackReason(rule, proto string) string {

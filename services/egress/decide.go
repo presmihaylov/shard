@@ -30,7 +30,7 @@ type Decision struct {
 func (s *Service) Decide(sb models.Sandbox, host string, port int, addr netip.Addr) (Decision, error) {
 	// The floor comes before every policy, on the host and here, so no name opens what the host hides.
 	// It reads the resolved address on purpose: on the Host header a private-resolving name would pass.
-	if slices.ContainsFunc(network.Private, func(p netip.Prefix) bool { return p.Contains(addr) }) {
+	if s.floor.Blocks(addr) {
 		// The reason drops the resolved address: the 403 body reaches the guest, and the egress log keeps the address (SHARD-342).
 		return Decision{Action: models.ActionDeny, ID: network.RulePrivate, Reason: host + " resolves to a private address"}, nil
 	}
@@ -39,6 +39,11 @@ func (s *Service) Decide(sb models.Sandbox, host string, port int, addr netip.Ad
 		return Decision{Action: models.ActionDeny, ID: network.RuleLocal, Reason: host + " resolves to an address local to the host"}, nil
 	}
 
+	// What the host opened is reached only through a policy rule that names it, so a sandbox without one keeps the whole floor.
+	opened := s.floor.Opens(addr)
+	if sb.Policy == "" && opened {
+		return Decision{Action: models.ActionDeny, ID: network.RulePrivate, Reason: host + " resolves to a private address"}, nil
+	}
 	if sb.Policy == "" {
 		return Decision{Action: models.ActionAllow, ID: network.RuleNone, Reason: "sandbox " + sb.ID + " has no policy"}, nil
 	}
@@ -52,12 +57,38 @@ func (s *Service) Decide(sb models.Sandbox, host string, port int, addr netip.Ad
 	}
 
 	for _, rule := range effective.Rules {
+		if opened && !reachesPrivate(rule.Rule) {
+			continue
+		}
 		if matches(rule.Rule, host, port, addr) {
 			return Decision{Action: rule.Action, Rule: rule, ID: rule.ID, Reason: "the first matching rule of policy " + sb.Policy}, nil
 		}
 	}
+	if opened {
+		return Decision{Action: models.ActionDeny, ID: network.RulePrivate, Reason: "no rule of policy " + sb.Policy + " names the private address " + host + " resolves to"}, nil
+	}
 
 	return Decision{Action: models.ActionDeny, ID: network.RuleDefault, Reason: "no rule of policy " + sb.Policy + " matches " + host}, nil
+}
+
+// reachesPrivate says a rule may decide for an opened address: any deny, or an allow by a private prefix or a host name, never any, 0.0.0.0/0 or *.
+func reachesPrivate(rule models.Rule) bool {
+	if rule.Action != models.ActionAllow {
+		return true
+	}
+
+	switch rule.Destination.Kind {
+	case models.DestinationCIDR:
+		prefix, err := parseCIDR(rule.Destination.Value)
+
+		return err == nil && network.NamesPrivate(prefix)
+	case models.DestinationDomain:
+		return rule.Destination.Value != "*"
+	case models.DestinationDomainSuffix:
+		return true
+	}
+
+	return false
 }
 
 // DecideName judges a question by its name alone, so a name the policy never allows is refused unresolved and carries nothing out or in.
