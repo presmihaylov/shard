@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,9 @@ var ErrBadReference = registry.ErrBadReference
 
 // ErrNotReclaimed marks a removal that finished but could not free the blobs behind it.
 var ErrNotReclaimed = registry.ErrNotReclaimed
+
+// ErrBadArchive is a load of something that is not a docker save tarball this host can run. Match it with errors.Is.
+var ErrBadArchive = registry.ErrBadArchive
 
 // stagingPrefix names the tree an unpack builds before it renames it into place under the digest.
 const stagingPrefix = ".unpack-"
@@ -197,6 +201,55 @@ func (s *Service) pullLocked(ctx context.Context, ref string) (Image, error) {
 	}
 
 	return s.finish(progress, pulled)
+}
+
+// Load reads a docker save tarball from src and unpacks every image in it, so a create of its tag needs no registry.
+func (s *Service) Load(ctx context.Context, src io.Reader, tag string) (images []Image, err error) {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	if err := s.sweepStaging(); err != nil {
+		return nil, err
+	}
+
+	// A staging name, so the tarball a killed load leaves is debris the next sweep drops.
+	spool, err := os.CreateTemp(filepath.Join(s.root, "rootfs"), stagingPrefix+"load-*.tar")
+	if err != nil {
+		return nil, fmt.Errorf("spool the image archive: %w", err)
+	}
+	defer func() {
+		if removed := os.Remove(spool.Name()); removed != nil {
+			images, err = nil, errors.Join(err, fmt.Errorf("remove the spooled image archive: %w", removed))
+		}
+	}()
+
+	_, copyErr := io.Copy(spool, src)
+	if err := errors.Join(copyErr, spool.Close()); err != nil {
+		return nil, fmt.Errorf("receive the image archive: %w", err)
+	}
+
+	loaded, err := s.store.Load(spool.Name(), tag, nil)
+	if err != nil {
+		return nil, errors.Join(err, s.reclaim())
+	}
+
+	images = make([]Image, 0, len(loaded))
+	for _, held := range loaded {
+		if err := s.unpack(ctx, held); err != nil {
+			return nil, errors.Join(err, s.store.Remove(held.Reference))
+		}
+
+		img, err := s.describe(held)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, img)
+	}
+
+	return images, nil
 }
 
 func (s *Service) finish(progress *Progress, unpacked registry.Image) (Image, error) {

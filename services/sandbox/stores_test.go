@@ -3,6 +3,7 @@ package sandbox_test
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -300,8 +301,11 @@ type refImages struct {
 }
 
 func (f *refImages) Pull(context.Context, string) (image.Image, error) { return image.Image{}, nil }
-func (f *refImages) List() ([]image.Image, error)                      { return f.images, nil }
-func (f *refImages) Orphaned(string) ([]string, error)                 { return f.orphaned, nil }
+func (f *refImages) Load(context.Context, io.Reader, string) ([]image.Image, error) {
+	return nil, nil
+}
+func (f *refImages) List() ([]image.Image, error)      { return f.images, nil }
+func (f *refImages) Orphaned(string) ([]string, error) { return f.orphaned, nil }
 
 func (f *refImages) Remove(_ context.Context, ref string, free func() error) error {
 	if err := free(); err != nil {

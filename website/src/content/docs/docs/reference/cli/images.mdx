@@ -44,6 +44,7 @@ shard image COMMAND [OPTIONS] [ARGS...]
 | Command | Description |
 | --- | --- |
 | [`shard image list`](#shard-image-list) | list downloaded images |
+| [`shard image load`](#shard-image-load) | load an image from a docker save archive |
 | [`shard image remove`](#shard-image-remove) | delete a downloaded image |
 | [`shard image prune`](#shard-image-prune) | delete unused images |
 
@@ -67,6 +68,32 @@ shard image list --format json
 | Option | Description | Default |
 | --- | --- | --- |
 | `--format <format>` | output format: json or table | `table` |
+
+Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
+
+### shard image load
+
+Load the images of a docker save archive, so a sandbox can be created from them without a registry.
+
+```text
+shard image load [OPTIONS]
+```
+
+**Examples**
+
+```sh
+docker save app:v1 -o app.tar && shard image load -i app.tar
+shard image load --tag app:v1 < app.tar
+```
+
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `-i, --input <file>` | archive to read; standard input when absent |
+| `--tag <image>` | name for the archive's one image, or which of several to load |
+
+Without `--tag`, every image is loaded under the tags it was saved with. An image built for another platform is refused. Prints the reference and digest of each loaded image.
 
 Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
 

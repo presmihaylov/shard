@@ -48,6 +48,8 @@ type fakeStores struct {
 	dns string
 	// pulled is what a pull reports to the progress on its context before it answers.
 	pulled []image.Event
+	// archive is the body a load read to its end.
+	archive string
 }
 
 func (f *fakeStores) SetPolicy(_ context.Context, name string, req sandbox.PolicyRequest) (sandbox.PolicyView, error) {
@@ -91,6 +93,19 @@ func (f *fakeStores) RemoveSecret(name string, force bool) error {
 	f.name, f.force = name, force
 
 	return f.err
+}
+
+func (f *fakeStores) LoadImage(_ context.Context, src io.Reader, tag string) ([]image.Image, error) {
+	raw, err := io.ReadAll(src)
+	if err != nil {
+		return nil, err
+	}
+	f.archive, f.ref = string(raw), tag
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	return []image.Image{{Reference: tag, Digest: "sha256:beef"}}, nil
 }
 
 func (f *fakeStores) PullImage(ctx context.Context, ref string) (image.Image, error) {
@@ -411,6 +426,45 @@ func TestPullingThroughARegistryFailureIsInternal(t *testing.T) {
 	status, body := send(t, s.server, http.MethodPost, "/v0/images/pull", `{"ref":"docker.io/library/alpine:3.20"}`)
 	if status != http.StatusInternalServerError || errorOf(t, body).code != "internal" {
 		t.Errorf("POST through a registry failure answered %d %v, want 500 internal", status, body)
+	}
+}
+
+// A load streams the tarball through to the store with the tag from the query, and answers every image it unpacked.
+func TestLoadingAnImageStreamsTheArchive(t *testing.T) {
+	s := seed(t)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.server.URL+"/v0/images/load?tag=app:v1", strings.NewReader("tar bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := s.server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var body struct {
+		Images []image.Image `json:"images"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || len(body.Images) != 1 || body.Images[0].Reference != "app:v1" {
+		t.Errorf("POST /v0/images/load answered %d %+v", resp.StatusCode, body)
+	}
+	if s.stores.archive != "tar bytes" || s.stores.ref != "app:v1" {
+		t.Errorf("the store got %q tagged %q, want the body tagged app:v1", s.stores.archive, s.stores.ref)
+	}
+}
+
+// An archive the store refuses is the caller's input, so the load is a 400 that keeps the reason.
+func TestLoadingABadArchiveIsABadRequest(t *testing.T) {
+	s := seed(t)
+	s.stores.err = &sandbox.RequestError{Err: image.ErrBadArchive}
+
+	status, body := send(t, s.server, http.MethodPost, "/v0/images/load", "not a tar")
+	if status != http.StatusBadRequest || errorOf(t, body).code != "invalid_request" || !strings.Contains(errorOf(t, body).message, "bad image archive") {
+		t.Errorf("POST of a bad archive answered %d %v, want 400 invalid_request naming the archive", status, body)
 	}
 }
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 
 	"github.com/presmihaylov/shard/models"
@@ -21,6 +22,7 @@ type Stores interface {
 	Secrets() ([]secret.Secret, error)
 	RemoveSecret(name string, force bool) error
 	PullImage(ctx context.Context, ref string) (image.Image, error)
+	LoadImage(ctx context.Context, src io.Reader, tag string) ([]image.Image, error)
 	Images() ([]image.Image, error)
 	RemoveImage(ctx context.Context, ref string, force bool) ([]string, error)
 	PruneImages(ctx context.Context) ([]string, []string, error)
@@ -41,6 +43,11 @@ type secretsResponse struct {
 type imagesResponse struct {
 	Images []image.Image `json:"images"`
 	Next   *string       `json:"next"`
+}
+
+// loadResponse is every image a load unpacked, one per tag the archive carried.
+type loadResponse struct {
+	Images []image.Image `json:"images"`
 }
 
 type pullRequest struct {
@@ -186,6 +193,18 @@ func (h *Handler) pullImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.writeJSON(w, http.StatusOK, img)
+}
+
+// loadImage unpacks the docker save tarball in the body; it streams, so no length is needed, and a stall still ends it.
+func (h *Handler) loadImage(w http.ResponseWriter, r *http.Request) {
+	images, err := h.stores.LoadImage(r.Context(), idleBounded(w, r), r.URL.Query().Get("tag"))
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	h.writeJSON(w, http.StatusOK, loadResponse{Images: images})
 }
 
 func (h *Handler) removeImage(w http.ResponseWriter, r *http.Request) {

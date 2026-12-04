@@ -487,6 +487,24 @@ var helps = map[string]verbHelp{
 		notes:    []note{hostOnlyNote},
 		examples: []string{"shard image list", "shard image list --format json"},
 	},
+	"image load": {
+		usage:   []string{"image load [OPTIONS]"},
+		summary: "load an image from a docker save archive",
+		about:   "Load the images of a docker save archive, so a sandbox can be created from them without a registry.",
+		flags: []flagHelp{
+			{"-i, --input <file>", "archive to read; standard input when absent", ""},
+			{"--tag <image>", "name for the archive's one image, or which of several to load", ""},
+		},
+		notes: []note{
+			para(
+				"Without --tag, every image is loaded under the tags it was saved with.",
+				"An image built for another platform is refused.",
+				"Prints the reference and digest of each loaded image.",
+			),
+			hostOnlyNote,
+		},
+		examples: []string{"docker save app:v1 -o app.tar && shard image load -i app.tar", "shard image load --tag app:v1 < app.tar"},
+	},
 	"image remove": {
 		usage:    []string{"image remove [OPTIONS] IMAGE"},
 		summary:  "delete a downloaded image",

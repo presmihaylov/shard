@@ -271,6 +271,7 @@ func (h *Handler) routeTable() []routeEntry {
 		public("DELETE", "/v0/secrets/{name}", Secret, operation("secrets", "remove-secret", "Remove a secret", 0), typed(h.removeSecret)),
 		local("GET", "/v0/images", h.listImages),
 		local("POST", "/v0/images/pull", h.pullImage),
+		local("POST", "/v0/images/load", h.loadImage),
 		local("POST", "/v0/images/prune", h.pruneImages),
 		// An image reference carries slashes, so it is the rest of the path and not one segment of it.
 		local("DELETE", "/v0/images/{ref...}", h.removeImage),

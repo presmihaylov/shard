@@ -222,7 +222,7 @@ func TestNoHelpLinePassesEightyColumns(t *testing.T) {
 // A noun with no subcommand, or one it does not take, names the ones it does, the same way for all four.
 func TestANounNamesItsSubcommands(t *testing.T) {
 	cases := map[string]string{
-		"image":  "list, remove or prune",
+		"image":  "list, load, remove or prune",
 		"secret": "set, list, remove, grant or ungrant",
 		"policy": "create, show, list, remove, attach, detach or logs",
 		"tokens": "mint, list, revoke or scopes",
