@@ -57,14 +57,19 @@ func TestEveryLinuxArchHasItsOwnPins(t *testing.T) {
 		if sum, err := hex.DecodeString(d.SHA256); err != nil || len(sum) != 32 {
 			t.Errorf("%s on %s pins sha256 %q", c.provider, c.arch, d.SHA256)
 		}
-		for _, f := range c.files {
-			if _, ok := d.Files[f]; !ok {
-				t.Errorf("%s on %s installs %v, without %s", c.provider, c.arch, d.Files, f)
-			}
-		}
+		assertArchiveFiles(t, d, c.files)
 	}
 	if gvisorRelease["amd64"].SHA256 == gvisorRelease["arm64"].SHA256 {
 		t.Fatal("the two gVisor pins share one sha256")
+	}
+}
+
+func assertArchiveFiles(t *testing.T, d *download, files []string) {
+	t.Helper()
+	for _, f := range files {
+		if _, ok := d.Files[f]; !ok {
+			t.Errorf("%s installs %v, without %s", d.URL, d.Files, f)
+		}
 	}
 }
 
