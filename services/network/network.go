@@ -199,8 +199,9 @@ func (s *Service) Ensure(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.manager.ApplyRuleset(ctx, s.ruleset(chains, leases)); err != nil {
-		return err
+	ruleset := s.ruleset(chains, leases)
+	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
+		return refused(err, ruleset)
 	}
 	if held != nil {
 		return held

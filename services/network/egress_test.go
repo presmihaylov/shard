@@ -49,7 +49,7 @@ func TestTheRulesetGivesEveryPolicyItsOwnChain(t *testing.T) {
 		"iifname \"shard0\" ip saddr 10.87.0.2 ip daddr 10.87.0.1 tcp dport { 30080, 30443 } ct count over 1024 drop\n\t\tiifname \"shard0\" ip saddr 10.87.0.2 ip daddr 10.87.0.1 tcp dport { 30080, 30443 } accept",
 		"iifname \"shard0\" ip saddr 10.87.0.3 ip daddr 10.87.0.1 tcp dport { 30080, 30443 } ct count over 1024 limit rate 2/second burst 10 packets log prefix \"shard-egress rule=limit \"\n\t\tiifname \"shard0\" ip saddr 10.87.0.3 ip daddr 10.87.0.1 tcp dport { 30080, 30443 } ct count over 1024 drop\n\t\tiifname \"shard0\" ip saddr 10.87.0.3 ip daddr 10.87.0.1 tcp dport { 30080, 30443 } accept\n\t\tiifname \"shard0\" ip daddr 10.87.0.1 udp dport 53 accept\n\t\tiifname \"shard0\" ip daddr 10.87.0.1 tcp dport 53 accept\n\t\tiifname \"shard0\" ip saddr 10.87.0.2 limit rate 2/second burst 10 packets log prefix \"shard-egress rule=local \"\n\t\tiifname \"shard0\" ip saddr 10.87.0.3 limit rate 2/second burst 10 packets log prefix \"shard-egress rule=local \"\n\t\tiifname \"shard0\" drop",
 		"table bridge shard\ndelete table bridge shard",
-		"table bridge shard {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tmeta ibrname \"shard0\" drop\n\t}",
+		"table bridge shard {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tiifname \"shardv*\" drop\n\t}",
 		"type filter hook prerouting priority filter; policy accept;\n\t\tiifname \"shardv2\" ether type ip6 limit rate 2/second burst 10 packets log prefix \"shard-egress rule=ipv6 \"\n\t\tiifname \"shardv2\" ether type ip6 drop\n\t\tiifname \"shardv2\" ether type ip ip saddr != 10.87.0.2 drop\n\t\tiifname \"shardv2\" arp saddr ip != 10.87.0.2 drop",
 		"iifname \"shardv3\" ether type ip ip saddr != 10.87.0.3 drop",
 		"ip saddr 10.87.0.2 ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10 } limit rate 2/second burst 10 packets log prefix \"shard-egress rule=private \"\n\t\tip saddr 10.87.0.3 ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10 } limit rate 2/second burst 10 packets log prefix \"shard-egress rule=private \"\n\t\tip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10 } drop\n\t\tip saddr 10.87.0.2 jump egress_shardv2",
@@ -158,5 +158,37 @@ func TestHeldReportedSwallowsOnlyAHeldCompile(t *testing.T) {
 	}
 	if err := heldReported(nil, report); err != nil || len(lines) != 1 {
 		t.Errorf("a clean apply reported %q", lines)
+	}
+}
+
+// AL2023 kernels build nf_tables bridge without NFT_BRIDGE_META, so a bridge meta key fails the whole load.
+func TestTheBridgeTableNeedsNoBridgeMeta(t *testing.T) {
+	got := newService(t, Config{}).ruleset(nil, []netip.Addr{netip.MustParseAddr("10.87.0.2")})
+
+	for _, key := range []string{"ibrname", "obrname", "ibrvproto", "ibrpvid", "ibridgename", "obridgename"} {
+		if strings.Contains(got, key) {
+			t.Errorf("the ruleset uses meta %s, which needs nft_meta_bridge:\n%s", key, got)
+		}
+	}
+}
+
+func TestARefusedBridgeLineNamesTheMissingSupport(t *testing.T) {
+	ruleset := newService(t, Config{}).ruleset(nil, []netip.Addr{netip.MustParseAddr("10.87.0.2")})
+	lines := strings.Split(ruleset, "\n")
+	bridge := 0
+	for i, line := range lines {
+		if strings.HasPrefix(line, "table bridge shard {") {
+			bridge = i + 3
+		}
+	}
+
+	err := refused(fmt.Errorf("nft -f -: /dev/stdin:%d:3-14: Error: Operation not supported", bridge), ruleset)
+	if !strings.Contains(err.Error(), "CONFIG_NF_TABLES_BRIDGE") {
+		t.Errorf("a refused bridge line is not explained: %v", err)
+	}
+
+	inet := errors.New("nft -f -: /dev/stdin:8:3-14: Error: Operation not supported")
+	if got := refused(inet, ruleset); strings.Contains(got.Error(), "CONFIG_NF_TABLES_BRIDGE") {
+		t.Errorf("a refused inet line was rewritten: %v", got)
 	}
 }
