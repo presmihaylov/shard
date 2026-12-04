@@ -234,7 +234,7 @@ func refused(err error, ruleset string) error {
 		return err
 	}
 
-	return fmt.Errorf("the kernel refused the bridge table that keeps sandboxes apart: it needs nf_tables bridge support (CONFIG_NF_TABLES_BRIDGE): %w", err)
+	return fmt.Errorf("the kernel refused a rule of the bridge table that keeps sandboxes apart: it lacks nf_tables bridge support (CONFIG_NF_TABLES_BRIDGE) or a module that rule needs: %w", err)
 }
 
 // bridgeLine reports whether line n of the ruleset, counted from 1, belongs to the bridge family.
