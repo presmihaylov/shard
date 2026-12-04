@@ -364,7 +364,7 @@ func parseDestination(text string) (models.Destination, error) {
 		return models.Destination{Kind: models.DestinationGroup, Value: text}, nil
 	}
 	if text == "private" || text == "group:private" {
-		return models.Destination{}, errors.New("the private ranges are always blocked, and no rule changes that")
+		return models.Destination{}, errors.New("a policy cannot open the private ranges; the host opens some with shard daemon --egress-allow-private, and a rule then names the address, prefix or host")
 	}
 	if _, err := netip.ParseAddr(text); err == nil {
 		return models.Destination{Kind: models.DestinationCIDR, Value: text}, nil

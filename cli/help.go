@@ -699,6 +699,8 @@ var helps = map[string]verbHelp{
 			{"--insecure-registry <host>", "allow HTTP for a registry; repeatable", ""},
 			{"--log <path>", "daemon log file (macOS only)", ""},
 			{"--storage-size <size>", "size of a new Firecracker data image", ""},
+			{"--egress-allow-private <cidr>[,...]", "open a private range to policy rules that name it; repeatable", ""},
+			{"--nameserver <ip>[,...]", "resolver for sandboxes and policy domains; repeatable", "1.1.1.1, 8.8.8.8"},
 		},
 		notes: []note{
 			para(
@@ -707,9 +709,15 @@ var helps = map[string]verbHelp{
 				"Use 'shard info' to see the default provider for this host.",
 				"A new Firecracker data image takes half the free space, at most 100GiB, unless --storage-size sets it. An existing one keeps its size, and the daemon refuses any other --storage-size.",
 			),
+			para(
+				"Sandboxes never reach private ranges by default.",
+				"--egress-allow-private opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and * never open it.",
+				"Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked.",
+				"With a private --nameserver, sandboxes resolve through the daemon.",
+			),
 			hostOnlyNote,
 		},
-		examples: []string{"shard daemon", "shard daemon --provider gvisor"},
+		examples: []string{"shard daemon", "shard daemon --provider gvisor", "shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2"},
 	},
 	"daemon status": {
 		usage:    []string{"daemon status [OPTIONS]"},

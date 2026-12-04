@@ -70,6 +70,43 @@ type deps struct {
 	unreadableLogSvc *sandboxstate.UnreadableLog
 	// states is the supervisor's live task registry, set once before the tasks run, so GET /v0/daemon reports it.
 	states *taskStates
+
+	// floor and nameservers are the operator's egress settings, parsed once at start; zero is the default of each.
+	floor       network.Floor
+	nameservers []netip.Addr
+}
+
+// parseEgress checks the operator's egress settings and says in the log what they open.
+func (d *deps) parseEgress() error {
+	opened, err := network.ParseOpened(d.cfg.AllowPrivate, netip.MustParsePrefix(network.DefaultSubnet))
+	if err != nil {
+		return err
+	}
+	nameservers, err := network.ParseNameservers(d.cfg.Nameservers)
+	if err != nil {
+		return err
+	}
+	d.floor = network.Floor{Opened: opened}
+	d.nameservers = nameservers
+
+	logger := d.logger()
+	for _, prefix := range opened {
+		logger.Printf("egress: %s is open to a sandbox whose policy names it", prefix)
+	}
+	if len(nameservers) != 0 {
+		logger.Printf("egress: sandboxes resolve through %v", nameservers)
+	}
+
+	return nil
+}
+
+// resolvers is what sandboxes and the host's name rules resolve through.
+func (d *deps) resolvers() []netip.Addr {
+	if len(d.nameservers) == 0 {
+		return network.DefaultNameservers
+	}
+
+	return d.nameservers
 }
 
 // hostNetwork leases every sandbox its address: the bridge on Linux, a pool alone on a VM host, and the proxy listens on its gateway.
@@ -229,7 +266,7 @@ func (d *deps) netLocked() (hostNetwork, error) {
 
 	// The provider says whether its sandboxes own their namespaces, and it is asked at the first
 	// Allocate, not here: the proxy builds the network at boot on a host that may have no substrate.
-	cfg := network.Config{Root: d.cfg.Root, Egress: source, Userns: d.userns, Report: d.logger().Printf, Firewall: hostfw.Local()}
+	cfg := network.Config{Root: d.cfg.Root, Nameservers: d.resolvers(), Floor: d.floor, Egress: source, Userns: d.userns, Report: d.logger().Printf, Firewall: hostfw.Local()}
 	// A microVM gets a tap beside its veth, inside the namespace its vmm joins.
 	cfg.Tap = d.providerName() == firecracker.Name
 	svc, err := network.New(cfg, manager)
@@ -277,7 +314,7 @@ func (d *deps) addressesLocked() (*network.Addresses, error) {
 	if err != nil {
 		return nil, err
 	}
-	svc, err := network.NewAddresses(network.Config{Root: d.cfg.Root, Egress: source, Report: d.logger().Printf})
+	svc, err := network.NewAddresses(network.Config{Root: d.cfg.Root, Floor: d.floor, Egress: source, Report: d.logger().Printf})
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +347,7 @@ func (d *deps) stackLocked() (*netstack.Stack, error) {
 		return nil, err
 	}
 	logger := log.New(d.cfg.Out, "", log.LstdFlags)
-	drops := &stackDrops{tailer: egress.NewTailer(d.cfg.Root, d.egressLogLocked(repo), repo, rules, d.unreadableLogLocked(), logger), gateway: gateway, out: logger}
+	drops := &stackDrops{tailer: egress.NewTailer(d.cfg.Root, d.egressLogLocked(repo), repo, rules, d.unreadableLogLocked(), logger), gateway: gateway, floor: d.floor, out: logger}
 	// The host chains dnat a fronted guest's 80 and 443 onto the proxy, and the stack does the same with its own table; every other flow is judged by the same chains.
 	stack, err := netstack.New(netstack.Config{
 		Address:    gateway,
@@ -333,13 +370,14 @@ type stackDrops struct {
 	mu      sync.Mutex
 	tailer  *egress.Tailer
 	gateway netip.Addr
+	floor   network.Floor
 	out     *log.Logger
 }
 
 func (s *stackDrops) report(d netstack.Drop) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.tailer.Drop(d.Guest, egress.StackDrop(s.gateway, d)); err != nil {
+	if err := s.tailer.Drop(d.Guest, egress.StackDrop(s.gateway, s.floor, d)); err != nil {
 		// The frame is refused already, so a log that cannot be written closes no door; the daemon log carries it.
 		s.out.Printf("egress log: sandbox at %s: %v", d.Guest, err)
 	}
@@ -664,7 +702,7 @@ func (d *deps) egressLocked() (*egress.Service, error) {
 		return nil, err
 	}
 
-	return egress.New(policies, repo, gateway, network.DefaultNameservers, nil), nil
+	return egress.New(policies, repo, gateway, d.resolvers(), nil).WithFloor(d.floor), nil
 }
 
 // egressLog is the decision log every fronted sandbox gets one file of, under its own state directory.

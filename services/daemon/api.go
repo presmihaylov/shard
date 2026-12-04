@@ -26,7 +26,6 @@ import (
 	"github.com/presmihaylov/shard/services/datadir"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
-	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/provider/vzvm"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/supervisor"
@@ -50,6 +49,10 @@ type Config struct {
 	LogPath string
 	// StorageMiB sizes a new Firecracker data image; nil sizes it by the free space.
 	StorageMiB *int64
+	// AllowPrivate opens these private ranges to a policy rule that names them; empty keeps the whole floor.
+	AllowPrivate []string
+	// Nameservers replaces the resolvers sandboxes and the host's name rules ask; empty is network.DefaultNameservers.
+	Nameservers []string
 }
 
 // checkStorage is the data image size a daemon was given, zero when none, held to the minimum before anything is written.
@@ -96,6 +99,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	d := &deps{cfg: cfg}
+	// Before anything is written, so a bad range refuses the daemon rather than a later create.
+	if err := d.parseEgress(); err != nil {
+		return err
+	}
 	// Before the lock: the lock file would be the first entry the xfs mount hides. The reflink probe writes a file under the root.
 	err = d.reserve().retry("the data dir check", func() error {
 		return datadir.Ensure(ctx, datadir.Config{Dir: cfg.Root, Provider: d.providerName(), ImageMiB: storageMiB, Out: cfg.Out})
@@ -928,8 +935,8 @@ func (t dnsTask) Run(ctx context.Context) error {
 	}
 
 	// The resolver forwards to the nameservers the host compiles a name rule through, so guest and host agree.
-	upstreams := make([]netip.AddrPort, 0, len(network.DefaultNameservers))
-	for _, nameserver := range network.DefaultNameservers {
+	upstreams := make([]netip.AddrPort, 0, len(t.deps.resolvers()))
+	for _, nameserver := range t.deps.resolvers() {
 		upstreams = append(upstreams, netip.AddrPortFrom(nameserver, dns.Port))
 	}
 

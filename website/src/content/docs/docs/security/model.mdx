@@ -150,7 +150,7 @@ For how the host guards a secret, see [secrets](/docs/security/secrets/). To gra
 
 A sandbox has no network rules of its own. The rules live on the host, so code in the sandbox cannot change them.
 
-Without a policy, a sandbox reaches the internet but nothing private: no private network, no cloud metadata address and no other sandbox. That floor holds under every policy. A policy narrows the rest to the hosts it allows, and a proxy on the host judges web traffic by host name.
+Without a policy, a sandbox reaches the internet but nothing private: no private network, no cloud metadata address and no other sandbox. That floor holds under every policy. Only the host operator can open a private range, with `shard daemon --egress-allow-private`, and then only to a policy rule that names it; loopback, cloud metadata and other sandboxes never open. A policy narrows the rest to the hosts it allows, and a proxy on the host judges web traffic by host name.
 
 For how the host enforces it, see [Network egress](/docs/security/egress/). To write a policy step by step, see [Lock down network access with a policy](/docs/essentials/network-policy/).
 

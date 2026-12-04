@@ -171,6 +171,14 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
 	// Every match below is v4 only, so a v6 packet would fall out of this chain and be forwarded.
 	fmt.Fprintf(&b, "\t\tmeta nfproto ipv6 %s\n", logStatement(RuleIPv6))
 	fmt.Fprintf(&b, "\t\tmeta nfproto ipv6 drop\n")
+	// An opened range goes to the sandbox's own private chain before the floor, which still drops it for a sandbox with no policy.
+	if opened := prefixList(s.cfg.Floor.Opened); opened != "" {
+		for _, chain := range chains {
+			if chain.Policy {
+				fmt.Fprintf(&b, "\t\tip saddr %s ip daddr { %s } jump %s\n", chain.Address, opened, privateChainName(s.hostInterface(chain.Address)))
+			}
+		}
+	}
 	// Each sandbox logs under its own limit, so one probing the floor never silences another's records (SHARD-628).
 	for _, address := range leases {
 		fmt.Fprintf(&b, "\t\tip saddr %s ip daddr { %s } %s\n", address, strings.Join(privateRanges, ", "), logStatement(RulePrivate))
@@ -188,6 +196,9 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
 	for _, chain := range chains {
 		if chain.Policy {
 			s.writePolicyChain(&b, chain)
+		}
+		if chain.Policy && len(s.cfg.Floor.Opened) != 0 {
+			s.writePrivateChain(&b, chain)
 		}
 	}
 
@@ -214,6 +225,17 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
 
 func chainName(host string) string { return "egress_" + host }
 
+func privateChainName(host string) string { return "private_" + host }
+
+func prefixList(prefixes []netip.Prefix) string {
+	cidrs := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		cidrs = append(cidrs, prefix.String())
+	}
+
+	return strings.Join(cidrs, ", ")
+}
+
 // writePolicyChain is one sandbox's policy: its rules in order, then the logged default drop.
 func (s *Service) writePolicyChain(b *strings.Builder, chain Chain) {
 	fmt.Fprintf(b, "\n\tchain %s {\n", chainName(s.hostInterface(chain.Address)))
@@ -223,6 +245,27 @@ func (s *Service) writePolicyChain(b *strings.Builder, chain Chain) {
 		}
 	}
 	fmt.Fprintf(b, "\t\t%s\n\t\tdrop\n\t}\n", logStatement(RuleDefault))
+}
+
+// writePrivateChain is the same policy for a destination the host opened: an allow counts only through a prefix that names private space, and what none allows drops as private.
+func (s *Service) writePrivateChain(b *strings.Builder, chain Chain) {
+	fmt.Fprintf(b, "\n\tchain %s {\n", privateChainName(s.hostInterface(chain.Address)))
+	for _, rule := range chain.Rules {
+		for _, line := range render(rule.reachingPrivate()) {
+			fmt.Fprintf(b, "\t\t%s\n", line)
+		}
+	}
+	fmt.Fprintf(b, "\t\t%s\n\t\tdrop\n\t}\n", logStatement(RulePrivate))
+}
+
+// reachingPrivate narrows an allow to the prefixes that name private space, so any or 0.0.0.0/0 never opens a range the host opened; a deny keeps all of its own.
+func (rule Compiled) reachingPrivate() Compiled {
+	if rule.Action != models.ActionAllow {
+		return rule
+	}
+	rule.Prefixes = slices.DeleteFunc(slices.Clone(rule.Prefixes), func(p netip.Prefix) bool { return !NamesPrivate(p) })
+
+	return rule
 }
 
 // render is one nft rule, and two when it drops: the verdict ends the packet, so the log goes on its own

@@ -35,7 +35,7 @@ func NewAddresses(cfg Config) (*Addresses, error) {
 		return nil, err
 	}
 
-	return &Addresses{pool: p, subnet: cfg.Subnet, gateway: gateway, egress: cfg.Egress, report: cfg.Report}, nil
+	return &Addresses{pool: p, subnet: cfg.Subnet, gateway: gateway, egress: cfg.Egress, report: cfg.Report, judge: Judge{Floor: cfg.Floor}}, nil
 }
 
 // Gateway is the one address the stack answers for.

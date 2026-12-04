@@ -35,6 +35,7 @@ type Service struct {
 	// gateway is where shard's resolver listens: the one DNS destination a policy sandbox may reach.
 	gateway netip.Addr
 	local   network.Local
+	floor   network.Floor
 
 	// mu guards good, the last chain each policy sandbox compiled whole, by id; it lives in memory, so a restart forgets it.
 	mu   sync.Mutex
@@ -54,6 +55,13 @@ func New(policies *Store, records Records, gateway netip.Addr, nameservers []net
 	}
 
 	return &Service{policies: policies, records: records, resolver: resolver, gateway: gateway, good: map[string]goodChain{}}
+}
+
+// WithFloor opens to the proxy the private ranges the host opened, which a policy rule must still name.
+func (s *Service) WithFloor(floor network.Floor) *Service {
+	s.floor = floor
+
+	return s
 }
 
 // dialNameservers sends every lookup to the sandbox nameservers, and not to whatever the host resolves through.
