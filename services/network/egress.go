@@ -171,14 +171,7 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
 	// Every match below is v4 only, so a v6 packet would fall out of this chain and be forwarded.
 	fmt.Fprintf(&b, "\t\tmeta nfproto ipv6 %s\n", logStatement(RuleIPv6))
 	fmt.Fprintf(&b, "\t\tmeta nfproto ipv6 drop\n")
-	// An opened range goes to the sandbox's own private chain before the floor, which still drops it for a sandbox with no policy.
-	if opened := prefixList(s.cfg.Floor.Opened); opened != "" {
-		for _, chain := range chains {
-			if chain.Policy {
-				fmt.Fprintf(&b, "\t\tip saddr %s ip daddr { %s } jump %s\n", chain.Address, opened, privateChainName(s.hostInterface(chain.Address)))
-			}
-		}
-	}
+	s.writePrivateJumps(&b, chains)
 	// Each sandbox logs under its own limit, so one probing the floor never silences another's records (SHARD-628).
 	for _, address := range leases {
 		fmt.Fprintf(&b, "\t\tip saddr %s ip daddr { %s } %s\n", address, strings.Join(privateRanges, ", "), logStatement(RulePrivate))
@@ -245,6 +238,20 @@ func (s *Service) writePolicyChain(b *strings.Builder, chain Chain) {
 		}
 	}
 	fmt.Fprintf(b, "\t\t%s\n\t\tdrop\n\t}\n", logStatement(RuleDefault))
+}
+
+// writePrivateJumps sends an opened range to the sandbox's own private chain before the floor, which still drops it for a sandbox with no policy.
+func (s *Service) writePrivateJumps(b *strings.Builder, chains []Chain) {
+	opened := prefixList(s.cfg.Floor.Opened)
+	if opened == "" {
+		return
+	}
+	for _, chain := range chains {
+		if !chain.Policy {
+			continue
+		}
+		fmt.Fprintf(b, "\t\tip saddr %s ip daddr { %s } jump %s\n", chain.Address, opened, privateChainName(s.hostInterface(chain.Address)))
+	}
 }
 
 // writePrivateChain is the same policy for a destination the host opened: an allow counts only through a prefix that names private space, and what none allows drops as private.
