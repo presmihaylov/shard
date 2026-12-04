@@ -50,7 +50,7 @@ Setup recommends the first of `vz`, `firecracker` and `gvisor` that runs on the 
 | | `firecracker` | `gvisor` | `vz` | `sysbox` | `runc` |
 | --- | --- | --- | --- | --- | --- |
 | Isolation | A microVM per sandbox | A user-space kernel, `runsc` | A VM per sandbox, through Virtualization.framework | `sysbox-runc`, with a user namespace and virtualized `/proc` and `/sys` | The host kernel, with no user namespace |
-| Host | Linux x86_64 with `/dev/kvm` | Linux x86_64 | Apple silicon, macOS 14 or later | Linux x86_64 | Linux x86_64 |
+| Host | Linux x86_64 with `/dev/kvm` | Linux x86_64 or arm64 | Apple silicon, macOS 14 or later | Linux x86_64 or arm64 | Linux x86_64 or arm64 |
 | File-heavy work (`npm install`, `git clone`) | Near native | Slower | Near native | Near native | Near native |
 | Docker inside | Yes | No | Yes | Yes | No |
 | Tenants on one host | Many | Many | Many | One | One, and only code you trust |

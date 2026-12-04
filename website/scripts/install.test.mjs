@@ -260,6 +260,16 @@ for (const shell of shells) {
 			assert.ok(result.stdout.includes('An Intel Mac can connect to a remote shard server. It cannot host sandboxes itself.'));
 		});
 
+		test('a Linux arm64 host gets the arm64 build', async () => {
+			reset();
+			publish('v0.2.0', { 'shard-linux-amd64': fakeShard('v0.2.0'), 'shard-linux-arm64': fakeShard('v0.2.0') });
+			const box = sandbox();
+			const result = await install(shell, box, { arch: 'aarch64' }).done;
+			assert.equal(result.code, 0, result.stderr);
+			assert.ok(downloads().includes('/gh/presmihaylov/shard/releases/download/v0.2.0/shard-linux-arm64'));
+			assert.equal(readFileSync(join(box.bin, 'shard'), 'utf8'), fakeShard('v0.2.0'));
+		});
+
 		test('a platform the release has no build for fails before the binary download', async () => {
 			reset();
 			const box = sandbox();

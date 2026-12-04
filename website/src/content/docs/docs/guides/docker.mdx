@@ -115,7 +115,7 @@ shard setup --local --provider sysbox --start-at-boot=true -y
 
 - **Setup never recommends Sysbox.** It serves one tenant per host, so you pick it yourself.
 - **Name the provider the first time.** A daemon started without `--provider` keeps Sysbox only for a data directory that already holds Sysbox sandboxes.
-- **Sysbox needs an x86_64 Linux host, root, and a kernel that Sysbox supports.** There is no fallback to another provider.
+- **Sysbox needs an x86_64 or arm64 Linux host, root, and a kernel that Sysbox supports.** There is no fallback to another provider.
 
 ## Why dockerd is a process
 

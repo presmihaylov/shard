@@ -33,7 +33,7 @@ Each sandbox is a Firecracker microVM. It boots a Linux kernel that shard ships,
 
 ## What you need
 
-- **Linux on x86_64.** A shard release ships its Linux build for x86_64 only.
+- **Linux on x86_64.** A release also ships a Linux arm64 build, but Firecracker is not tested on arm64 yet.
 - **`/dev/kvm`.** A bare-metal server has it. A cloud VM has it only when the cloud offers nested virtualization. Hetzner Cloud, for example, does not offer it.
 - **Room for the data directory.** `/var/lib/shard` on XFS or Btrfs, or 20 GiB free on its filesystem. See [The data directory](#the-data-directory).
 - **Enough memory.** A VM's memory is real memory on the host. Eight sandboxes of 512 MiB use 4 GiB.
