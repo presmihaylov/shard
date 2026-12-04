@@ -23,9 +23,12 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_SHA is not on main"; exit 1; }
 
   linux:
-    name: linux amd64
+    name: linux ${{ matrix.arch }}
     needs: on-main
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
 
@@ -35,20 +38,25 @@ jobs:
           cache: true
 
       - name: build
-        run: make build-linux build-shard-init-linux VERSION=${{ github.ref_name }} RELEASE=1
+        run: make build-linux build-shard-init-linux LINUX_ARCH=${{ matrix.arch }} VERSION=${{ github.ref_name }} RELEASE=1
 
-      # file(1) reads the ELF itself, so this proves RELEASE=1 and CGO_ENABLED=0 reached both links.
+      # file(1) reads the ELF itself, so this proves RELEASE=1, CGO_ENABLED=0 and the arch reached both links.
       - name: check the binaries
         run: |
-          for b in bin/shard-linux-amd64 bin/shard-init-linux-amd64; do
+          case "${{ matrix.arch }}" in
+          amd64) machine='x86-64' ;;
+          arm64) machine='ARM aarch64' ;;
+          esac
+          for b in bin/shard-linux-${{ matrix.arch }} bin/shard-init-linux-${{ matrix.arch }}; do
             file "$b" | grep -q ', stripped' || { echo "$b is not stripped"; exit 1; }
             file "$b" | grep -q 'statically linked' || { echo "$b is not statically linked"; exit 1; }
+            file "$b" | grep -q "$machine" || { echo "$b is not a $machine binary"; exit 1; }
           done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
-          path: bin/shard*-linux-amd64
+          name: linux-${{ matrix.arch }}
+          path: bin/shard*-linux-${{ matrix.arch }}
 
   darwin:
     name: darwin arm64 and amd64

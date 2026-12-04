@@ -44,13 +44,15 @@ type localHost struct {
 	answer map[string]string
 	// listenErr is what binding the HTTP API address returns, such as a port in use.
 	listenErr error
+	// arch is the GOARCH the host reports.
+	arch string
 }
 
 func newLocalHost(t *testing.T) *localHost {
 	t.Helper()
 	swap(t, &rootUID, os.Getuid())
-	l := &localHost{t: t, root: t.TempDir(), rs: newReleaseServer(t), env: map[string]string{}, fail: map[string]string{}, answer: map[string]string{}}
-	l.rs.add("v0.1.0", false, false, true, map[string]string{"shard-init-linux-amd64": "shard-init v0.1.0"})
+	l := &localHost{t: t, root: t.TempDir(), rs: newReleaseServer(t), env: map[string]string{}, fail: map[string]string{}, answer: map[string]string{}, arch: "amd64"}
+	l.rs.add("v0.1.0", false, false, true, map[string]string{"shard-init-linux-amd64": "shard-init v0.1.0", "shard-init-linux-arm64": "shard-init arm64 v0.1.0"})
 	for _, tool := range []string{"/usr/sbin/ip", "/usr/sbin/nft", "/usr/sbin/mkfs.ext4", "/usr/local/bin/runsc", "/usr/bin/systemctl", "/usr/bin/systemd-analyze", "/usr/bin/apt-get", "/usr/bin/sudo"} {
 		l.write(tool, "#!/bin/sh\n")
 	}
@@ -62,7 +64,7 @@ func newLocalHost(t *testing.T) *localHost {
 
 func (l *localHost) host() Host {
 	return Host{
-		Root: l.root, OS: "linux", Arch: "amd64", Version: "v0.1.0",
+		Root: l.root, OS: "linux", Arch: l.arch, Version: "v0.1.0",
 		Executable: filepath.Join(l.root, "/home/u/.local/bin/shard"),
 		Releases:   l.rs.URL + "/releases", Downloads: l.rs.URL + "/download", HTTP: l.rs.Client(),
 		Env: func(k string) string { return l.env[k] },
@@ -207,7 +209,7 @@ func (l *localHost) pinGVisor() {
 	archive := tarZstd(l.t, files)
 	sum := sha256.Sum256(archive)
 	l.rs.files["pins/gvisor.tar.zstd"] = string(archive)
-	swap(l.t, gvisorRelease, download{Title: "runsc", URL: l.rs.URL + "/download/pins/gvisor.tar.zstd", SHA256: hex.EncodeToString(sum[:]), Files: files})
+	swap(l.t, gvisorRelease[l.arch], download{Title: "runsc", URL: l.rs.URL + "/download/pins/gvisor.tar.zstd", SHA256: hex.EncodeToString(sum[:]), Files: files})
 	l.remove("/usr/local/bin/runsc")
 }
 
