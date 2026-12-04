@@ -268,6 +268,7 @@ func commands() []command {
 		{name: "pull", run: App.pull},
 		{name: "image", subs: []command{
 			{name: "list", aliases: []string{"ls"}, run: App.imageList},
+			{name: "load", run: App.imageLoad},
 			{name: "remove", aliases: []string{"rm"}, run: App.imageRemove},
 			{name: "prune", run: App.imagePrune},
 		}},

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ type SecretStore interface {
 // ImageStore is the part of image.Service the image verbs drive.
 type ImageStore interface {
 	Pull(ctx context.Context, ref string) (image.Image, error)
+	Load(ctx context.Context, src io.Reader, tag string) ([]image.Image, error)
 	List() ([]image.Image, error)
 	Orphaned(ref string) ([]string, error)
 	Remove(ctx context.Context, ref string, free func() error) error
@@ -342,6 +344,16 @@ func (s *Stores) PullImage(ctx context.Context, ref string) (image.Image, error)
 	}
 
 	return s.cfg.Images.Pull(ctx, ref)
+}
+
+// LoadImage unpacks the images of the docker save tarball src, under tag when it holds one image, so no registry is needed.
+func (s *Stores) LoadImage(ctx context.Context, src io.Reader, tag string) ([]image.Image, error) {
+	images, err := s.cfg.Images.Load(ctx, src, tag)
+	if errors.Is(err, image.ErrBadArchive) {
+		return nil, &RequestError{Err: err}
+	}
+
+	return images, err
 }
 
 func (s *Stores) Images() ([]image.Image, error) {

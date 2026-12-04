@@ -2,6 +2,9 @@ package client
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,6 +150,31 @@ func (c *Client) PullImage(ctx context.Context, ref string, report func(PullEven
 	}
 
 	return out, nil
+}
+
+// LoadImage sends the docker save tarball src and answers every image the daemon unpacked from it; tag names the archive's one image.
+func (c *Client) LoadImage(ctx context.Context, src io.Reader, tag string) ([]Image, error) {
+	query := url.Values{}
+	if tag != "" {
+		query.Set("tag", tag)
+	}
+
+	resp, err := c.streamRequest(ctx, http.MethodPost, "/v0/images/load", query, src, -1)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if err := c.refusal(resp); err != nil {
+		return nil, err
+	}
+
+	var out imagesResult
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode the answer to the image load: %w", err)
+	}
+
+	return out.Images, nil
 }
 
 // RemoveImage answers with the blobs the removal could not reclaim, which cost disk and nothing else.

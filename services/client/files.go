@@ -129,9 +129,13 @@ func (c *Client) GetArchive(ctx context.Context, ref, guestPath string) (models.
 	return stat, resp.Body, nil
 }
 
-// fileRequest sends one /files or /archive call with no deadline of its own, since a copy streams for as long as it takes; a size of -1 sends the body chunked.
+// fileRequest sends one /files or /archive call of a sandbox, since a copy streams for as long as it takes.
 func (c *Client) fileRequest(ctx context.Context, method, ref, route string, query url.Values, body io.Reader, size int64) (*http.Response, error) {
-	path := "/v0/sandboxes/" + url.PathEscape(ref) + "/" + route
+	return c.streamRequest(ctx, method, "/v0/sandboxes/"+url.PathEscape(ref)+"/"+route, query, body, size)
+}
+
+// streamRequest sends one call whose body streams, with no deadline of its own; a size of -1 sends the body chunked.
+func (c *Client) streamRequest(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64) (*http.Response, error) {
 	switch {
 	// net/http reads a zero length with a body as unknown and sends it chunked, which the daemon refuses.
 	case body != nil && size == 0:

@@ -28,6 +28,7 @@ import (
 // imageService is the part of image.Service the daemon drives, behind which a test puts a fake.
 type imageService interface {
 	Pull(ctx context.Context, ref string) (image.Image, error)
+	Load(ctx context.Context, src io.Reader, tag string) ([]image.Image, error)
 	Claim(ctx context.Context, ref string, record func(image.Image) error) (image.Image, error)
 	Lookup(ref string) (image.Image, bool, error)
 	List() ([]image.Image, error)

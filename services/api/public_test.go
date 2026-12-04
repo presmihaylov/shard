@@ -29,6 +29,7 @@ func TestEveryRouteIsPublicOrLocalAndTheLocalOnesAreTheHostOnes(t *testing.T) {
 		"GET /v0/daemon",
 		"GET /v0/images",
 		"POST /v0/images/pull",
+		"POST /v0/images/load",
 		"POST /v0/images/prune",
 		"DELETE /v0/images/{ref...}",
 	}

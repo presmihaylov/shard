@@ -2,12 +2,16 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/presmihaylov/shard/pkg/pty"
 	"github.com/presmihaylov/shard/services/client"
 )
 
@@ -129,6 +133,69 @@ func (a App) imageList(ctx context.Context, args []string) error {
 	}
 
 	return nil
+}
+
+// imageLoadOptions is one parsed shard image load invocation.
+type imageLoadOptions struct {
+	input string
+	tag   string
+}
+
+// imageLoad sends a docker save tarball to the daemon, which unpacks it as if it had been pulled.
+func (a App) imageLoad(ctx context.Context, args []string) error {
+	opts, err := parseImageLoad(args)
+	if err != nil {
+		return err
+	}
+
+	src := io.Reader(a.stdin())
+	if opts.input == "" && pty.IsTerminal(a.stdin()) {
+		return errors.New("image load reads the archive from --input or standard input: shard image load -i app.tar")
+	}
+	if opts.input != "" {
+		f, err := os.Open(opts.input)
+		if err != nil {
+			return fmt.Errorf("open the image archive: %w", err)
+		}
+		defer f.Close()
+		src = f
+	}
+
+	c, err := a.localClient("image load")
+	if err != nil {
+		return err
+	}
+
+	images, err := c.LoadImage(ctx, src, opts.tag)
+	if err != nil {
+		return err
+	}
+
+	for _, img := range images {
+		if err := a.print(fmt.Sprintf("%s %s", img.Reference, img.Digest)); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func parseImageLoad(args []string) (imageLoadOptions, error) {
+	var opts imageLoadOptions
+
+	flags := newFlags("image load")
+	flags.StringVar(&opts.input, "input", "", "")
+	flags.StringVar(&opts.input, "i", "", "")
+	flags.StringVar(&opts.tag, "tag", "", "")
+
+	if err := parseVerb(flags, args); err != nil {
+		return imageLoadOptions{}, err
+	}
+	if rest := flags.Args(); len(rest) != 0 {
+		return imageLoadOptions{}, fmt.Errorf("image load takes no arguments, got %s: pass the archive with --input", gotArgs(rest))
+	}
+
+	return opts, nil
 }
 
 // imageRemoveOptions is one parsed shard image remove invocation.
