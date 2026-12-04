@@ -115,14 +115,14 @@ func (s *Setup) runChecks(ctx context.Context, checks []check, l Local) (*findin
 	return nil, nil
 }
 
-// supportedPlatform is what a release ships for: shard and shard-init for Linux on x86_64, and the Mac build with VZ.
+// supportedPlatform is what a release ships for: shard and shard-init for Linux on x86_64 and arm64, and the Mac build with VZ.
 func supportedPlatform(_ context.Context, h Host, _ Local) *finding {
-	if h.OS == "linux" && h.Arch == "amd64" || h.OS == "darwin" && h.Arch == "arm64" {
+	if h.OS == "linux" && (h.Arch == "amd64" || h.Arch == "arm64") || h.OS == "darwin" && h.Arch == "arm64" {
 		return nil
 	}
 
 	return failed(
-		"Supported hosts: Linux on x86_64, and Macs with Apple silicon.",
+		"Supported hosts: Linux on x86_64 and arm64, and Macs with Apple silicon.",
 		fmt.Sprintf("This machine runs %s on %s.", osName(h.OS), h.Arch),
 	)
 }

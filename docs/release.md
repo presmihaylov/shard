@@ -40,7 +40,7 @@ room for them.
 
 Push a tag of the form `v*` on `main`. `release.yml` first checks that the tagged commit is on
 `main` and stops if it is not, so a tag pushed onto a feature head publishes nothing. It then builds
-`shard-linux-amd64` and `shard-init-linux-amd64` on a Linux runner, and `shard-darwin-arm64` and
+`shard-linux-amd64`, `shard-init-linux-amd64`, `shard-linux-arm64` and `shard-init-linux-arm64` on Linux runners, and `shard-darwin-arm64` and
 `shard-darwin-amd64` on a macOS runner, each with `RELEASE=1`. That builds with `-trimpath` and links
 with `-s -w`, so a release binary has no symbol table, no DWARF and no build paths. A panic still
 prints its stack. Both Linux binaries build with cgo off, so they link no libc and run on any

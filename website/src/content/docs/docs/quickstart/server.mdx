@@ -39,6 +39,7 @@ On a Mac, use `--provider vz`.
 | Host | Providers | Background service |
 | --- | --- | --- |
 | Linux, x86_64 | `firecracker` (needs `/dev/kvm`), `gvisor`, `sysbox`, `runc` | systemd |
+| Linux, arm64 | `gvisor`, `sysbox`, `runc` | systemd |
 | macOS 14 or later, Apple silicon | `vz` | launchd |
 
 Setup runs as you and asks for administrator access when a step needs it. An Intel Mac cannot host sandboxes, but it can connect to a remote server.

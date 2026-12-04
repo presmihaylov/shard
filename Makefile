@@ -24,6 +24,8 @@ ITEST_PKG ?= ./services/network/... ./services/provider/gvisor/... ./services/pr
 include packaging/kernel/version.mk
 # The guest kernel arch to build: arm64 or amd64.
 ARCH ?= arm64
+# The Linux arch build-linux and build-shard-init-linux target; the release builds amd64 and arm64.
+LINUX_ARCH ?= amd64
 # The Mac arch the darwin build targets; the release builds both on one arm64 Mac, one after the other.
 DARWIN_ARCH ?= $(shell go env GOARCH)
 KERNEL_OUT := bin/kernel
@@ -38,7 +40,7 @@ build:
 
 # Static, so a Linux runner's default cgo never ties the release binary to that runner's glibc.
 build-linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(TRIM) -ldflags "$(LDFLAGS)" -o $(BIN)-linux-amd64 ./cmd/shard
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) go build $(TRIM) -ldflags "$(LDFLAGS)" -o $(BIN)-linux-$(LINUX_ARCH) ./cmd/shard
 
 # The supervisor is PID 1 in the guest, so it is static: the image may be musl or have no libc.
 build-shard-init:
@@ -46,7 +48,7 @@ build-shard-init:
 
 # The guest arch must match the box that runs the sandbox, so this one ships beside shard.
 build-shard-init-linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(TRIM) -ldflags "$(STRIP)" -o $(SHARD_INIT_BIN)-linux-amd64 ./cmd/shard-init
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) go build $(TRIM) -ldflags "$(STRIP)" -o $(SHARD_INIT_BIN)-linux-$(LINUX_ARCH) ./cmd/shard-init
 
 # The shim holds one Virtualization.framework VM. It lands where pkg/vzshim embeds it, signed, so a direct run works too.
 build-shard-vz-shim:
@@ -71,9 +73,9 @@ test-integration:
 
 # The hardened sshd runs no sftp subsystem, so scp needs -O.
 devbox-sync: build-linux build-shard-init-linux
-	scp -O -q $(BIN)-linux-amd64 $(SHARD_INIT_BIN)-linux-amd64 $(DEVBOX):/tmp/
-	ssh $(DEVBOX) 'sudo install -m0755 /tmp/shard-linux-amd64 $(DEVBOX_PREFIX)/shard && \
-		sudo install -m0755 /tmp/shard-init-linux-amd64 $(DEVBOX_PREFIX)/shard-init'
+	scp -O -q $(BIN)-linux-$(LINUX_ARCH) $(SHARD_INIT_BIN)-linux-$(LINUX_ARCH) $(DEVBOX):/tmp/
+	ssh $(DEVBOX) 'sudo install -m0755 /tmp/shard-linux-$(LINUX_ARCH) $(DEVBOX_PREFIX)/shard && \
+		sudo install -m0755 /tmp/shard-init-linux-$(LINUX_ARCH) $(DEVBOX_PREFIX)/shard-init'
 	@installed=$$(ssh $(DEVBOX) $(DEVBOX_PREFIX)/shard version 2>/dev/null | sed -n 's/^client //p'); \
 		if [ "$$installed" != "$(VERSION)" ]; then \
 			echo "the devbox runs $$installed, not $(VERSION): the install did not land"; \

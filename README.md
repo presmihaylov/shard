@@ -89,6 +89,7 @@ pip install useshards   # Python
 | Host | Providers |
 | --- | --- |
 | Linux, x86_64 | gVisor, Sysbox, runc, and Firecracker with `/dev/kvm` |
+| Linux, arm64 | gVisor, Sysbox and runc; Firecracker is not tested on arm64 yet |
 | macOS 14 or later, Apple silicon | vz |
 
 **Limitations**

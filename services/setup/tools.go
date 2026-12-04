@@ -29,12 +29,27 @@ type download struct {
 
 func (d *download) deb() bool { return strings.HasSuffix(d.URL, ".deb") }
 
-// The pins: bump each one with its sha256 from the release page, never by name alone.
+// The pins, one per GOARCH: bump each one with its sha256 from the release page, never by name alone.
 var (
-	gvisorRelease = &download{
+	gvisorRelease = map[string]*download{
+		"amd64": gvisorDownload("x86_64", "1f2a732d12072eda6b8a64eccf9829fe9f4a1893d3292a7e8005a82089811d8d"),
+		"arm64": gvisorDownload("aarch64", "fc23acbf56a98f9e95267eec431870cff9354dca7e0620da48749f881eed85b6"),
+	}
+	firecrackerRelease = map[string]*download{
+		"amd64": firecrackerDownload("x86_64", "06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558"),
+		"arm64": firecrackerDownload("aarch64", "e351ebe4f7a16b5873bbd51005d2e6767103cff4d5ebc829df2d3f95a93e2256"),
+	}
+	sysboxRelease = map[string]*download{
+		"amd64": sysboxDownload("amd64", "9d6d5484f980d0a17f86c492c1262015c2afb66280bdb97215b79fde6a0261c5"),
+		"arm64": sysboxDownload("arm64", "04ca894ae0b53f0fa54eaacc173ce40363c9a95ea5450f773716a84ef650a69b"),
+	}
+)
+
+func gvisorDownload(arch, sha256 string) *download {
+	return &download{
 		Title:  "runsc",
-		URL:    "https://storage.googleapis.com/gvisor/releases/release/20260928.0/x86_64/gvisor.tar.zstd",
-		SHA256: "1f2a732d12072eda6b8a64eccf9829fe9f4a1893d3292a7e8005a82089811d8d",
+		URL:    "https://storage.googleapis.com/gvisor/releases/release/20260928.0/" + arch + "/gvisor.tar.zstd",
+		SHA256: sha256,
 		// runsc execs its sidecars from gvisor-bin beside itself, so they move together; the containerd shim is for containerd only.
 		Files: map[string]string{
 			"runsc":                              "/usr/local/bin/runsc",
@@ -45,21 +60,28 @@ var (
 			"gvisor-bin/runsc-metric-server":     "/usr/local/bin/gvisor-bin/runsc-metric-server",
 		},
 	}
-	firecrackerRelease = &download{
+}
+
+func firecrackerDownload(arch, sha256 string) *download {
+	dir := "release-v1.17.0-" + arch + "/"
+	return &download{
 		Title:  "firecracker",
-		URL:    "https://github.com/firecracker-microvm/firecracker/releases/download/v1.17.0/firecracker-v1.17.0-x86_64.tgz",
-		SHA256: "06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558",
+		URL:    "https://github.com/firecracker-microvm/firecracker/releases/download/v1.17.0/firecracker-v1.17.0-" + arch + ".tgz",
+		SHA256: sha256,
 		Files: map[string]string{
-			"release-v1.17.0-x86_64/firecracker-v1.17.0-x86_64": "/usr/local/bin/firecracker",
-			"release-v1.17.0-x86_64/jailer-v1.17.0-x86_64":      "/usr/local/bin/jailer",
+			dir + "firecracker-v1.17.0-" + arch: "/usr/local/bin/firecracker",
+			dir + "jailer-v1.17.0-" + arch:      "/usr/local/bin/jailer",
 		},
 	}
-	sysboxRelease = &download{
+}
+
+func sysboxDownload(arch, sha256 string) *download {
+	return &download{
 		Title:  "sysbox",
-		URL:    "https://github.com/nestybox/sysbox/releases/download/v0.7.1/sysbox-ce_0.7.1.linux_amd64.deb",
-		SHA256: "9d6d5484f980d0a17f86c492c1262015c2afb66280bdb97215b79fde6a0261c5",
+		URL:    "https://github.com/nestybox/sysbox/releases/download/v0.7.1/sysbox-ce_0.7.1.linux_" + arch + ".deb",
+		SHA256: sha256,
 	}
-)
+}
 
 // linuxTools are what every Linux provider runs: the sandbox network, its policy and the sandbox disks.
 var linuxTools = []tool{
@@ -68,19 +90,21 @@ var linuxTools = []tool{
 	{Name: "mkfs.ext4", Package: "e2fsprogs"},
 }
 
-// providerTools are what the daemon of each provider runs beyond linuxTools.
-var providerTools = map[string][]tool{
-	Firecracker: {
-		{Name: "firecracker", Download: firecrackerRelease},
-		{Name: "jailer", Download: firecrackerRelease},
-		{Name: "mkfs.erofs", Package: "erofs-utils"},
-		{Name: "mkfs.xfs", Package: "xfsprogs"},
-	},
-	GVisor: {{Name: "runsc", Download: gvisorRelease}},
-	Sysbox: {{Name: "sysbox-runc", Download: sysboxRelease}},
-	Runc:   {{Name: "runc", Package: "runc"}},
-	// codesign signs the VM shim on first use, and it ships with macOS.
-	VZ: {{Name: "codesign"}},
+// providerTools are what the daemon of each provider runs beyond linuxTools, with the pins of arch.
+func providerTools(arch string) map[string][]tool {
+	return map[string][]tool{
+		Firecracker: {
+			{Name: "firecracker", Download: firecrackerRelease[arch]},
+			{Name: "jailer", Download: firecrackerRelease[arch]},
+			{Name: "mkfs.erofs", Package: "erofs-utils"},
+			{Name: "mkfs.xfs", Package: "xfsprogs"},
+		},
+		GVisor: {{Name: "runsc", Download: gvisorRelease[arch]}},
+		Sysbox: {{Name: "sysbox-runc", Download: sysboxRelease[arch]}},
+		Runc:   {{Name: "runc", Package: "runc"}},
+		// codesign signs the VM shim on first use, and it ships with macOS.
+		VZ: {{Name: "codesign"}},
+	}
 }
 
 // apparmorTool loads the profile runc confines a sandbox with, on a kernel that enforces AppArmor.
@@ -92,7 +116,7 @@ func toolsFor(h Host, provider string) []tool {
 	if provider != VZ {
 		tools = append(tools, linuxTools...)
 	}
-	tools = append(tools, providerTools[provider]...)
+	tools = append(tools, providerTools(h.Arch)[provider]...)
 	if provider == Runc && apparmorEnabled(h) {
 		tools = append(tools, apparmorTool)
 	}

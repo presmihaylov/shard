@@ -62,13 +62,13 @@ func TestPreflightPassesAReadyHost(t *testing.T) {
 func TestPreflightStopsAtTheFirstFailure(t *testing.T) {
 	l := newLocalHost(t)
 	h := l.host()
-	h.Arch = "arm64"
+	h.Arch = "riscv64"
 
 	f, list := preflightOn(t, h, Local{Provider: GVisor, StartAtBoot: true})
 
 	wantFinding(t, f, "Supported operating system and CPU", false,
-		"Supported hosts: Linux on x86_64, and Macs with Apple silicon.", "This machine runs Linux on arm64.")
-	want := []string{"start 0", "fail 0: Supported hosts: Linux on x86_64, and Macs with Apple silicon. / This machine runs Linux on arm64."}
+		"Supported hosts: Linux on x86_64 and arm64, and Macs with Apple silicon.", "This machine runs Linux on riscv64.")
+	want := []string{"start 0", "fail 0: Supported hosts: Linux on x86_64 and arm64, and Macs with Apple silicon. / This machine runs Linux on riscv64."}
 	if !slices.Equal(list.marks, want) {
 		t.Fatalf("marks %q, want %q", list.marks, want)
 	}
@@ -332,7 +332,7 @@ func TestPreflightDownloadAccess(t *testing.T) {
 	t.Run("a pinned tool the server lacks", func(t *testing.T) {
 		l := newLocalHost(t)
 		l.remove("/usr/local/bin/runsc")
-		swap(t, gvisorRelease, download{Title: "runsc", URL: l.rs.URL + "/download/pins/gvisor.tar.zstd"})
+		swap(t, gvisorRelease["amd64"], download{Title: "runsc", URL: l.rs.URL + "/download/pins/gvisor.tar.zstd"})
 
 		f, _ := preflightOn(t, l.host(), Local{Provider: GVisor})
 
