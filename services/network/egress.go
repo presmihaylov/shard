@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,8 +200,8 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
 
 	fmt.Fprintf(&b, "table %s %s {\n", bridgeFamily, tableName)
 
-	// One sandbox never reaches another, whatever its policy says, and ARP is what would find it.
-	fmt.Fprintf(&b, "\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tmeta ibrname %q drop\n\t}\n\n", s.cfg.Bridge)
+	// One sandbox never reaches another; the port prefix is core meta, as meta ibrname needs nft_meta_bridge, which AL2023 kernels lack.
+	fmt.Fprintf(&b, "\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t\tiifname %q drop\n\t}\n\n", hostInterfacePrefix+"*")
 
 	// Every leased port is pinned to its address, in IP and in ARP, so no sandbox can send as another.
 	fmt.Fprintf(&b, "\tchain prerouting {\n\t\ttype filter hook prerouting priority filter; policy accept;\n")
@@ -214,6 +215,42 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
 	b.WriteString("\t}\n}\n")
 
 	return b.String()
+}
+
+// nftLine is where nft names the line of its stdin it refused.
+var nftLine = regexp.MustCompile(`/dev/stdin:(\d+):`)
+
+// refused says when the line nft refused is in the bridge table, the one part of the ruleset a kernel without nf_tables bridge support cannot load.
+func refused(err error, ruleset string) error {
+	match := nftLine.FindStringSubmatch(err.Error())
+	if match == nil {
+		return err
+	}
+	line, convErr := strconv.Atoi(match[1])
+	if convErr != nil {
+		return errors.Join(err, fmt.Errorf("read the line nft refused: %w", convErr))
+	}
+	if !bridgeLine(ruleset, line) {
+		return err
+	}
+
+	return fmt.Errorf("the kernel refused a rule of the bridge table that keeps sandboxes apart: it lacks nf_tables bridge support (CONFIG_NF_TABLES_BRIDGE) or a module that rule needs: %w", err)
+}
+
+// bridgeLine reports whether line n of the ruleset, counted from 1, belongs to the bridge family.
+func bridgeLine(ruleset string, n int) bool {
+	lines := strings.Split(ruleset, "\n")
+	if n < 1 || n > len(lines) {
+		return false
+	}
+
+	header := fmt.Sprintf("table %s %s", bridgeFamily, tableName)
+	if strings.HasPrefix(lines[n-1], header) || strings.HasPrefix(lines[n-1], "delete "+header) {
+		return true
+	}
+	start := slices.Index(lines, header+" {")
+
+	return start >= 0 && n-1 > start
 }
 
 func chainName(host string) string { return "egress_" + host }
