@@ -1,6 +1,6 @@
 module github.com/presmihaylov/shard
 
-go 1.26.10
+go 1.26.11
 
 // The website's node_modules may ship .go files, and ./... must never walk them.
 ignore ./website
@@ -14,7 +14,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/go-containerregistry v0.21.9
 	github.com/google/nftables v0.3.0
-	github.com/klauspost/compress v1.19.1
+	github.com/klauspost/compress v1.20.2
 	github.com/moby/profiles/apparmor v0.2.3
 	github.com/moby/profiles/seccomp v0.2.4
 	github.com/opencontainers/runtime-spec v1.3.0
