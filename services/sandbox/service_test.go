@@ -962,7 +962,7 @@ func TestTheVerbsOnOneSandboxAreSerialized(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := svc.Stop(t.Context(), "sandbox1")
+		_, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 		stopped <- err
 	}()
 
@@ -1005,7 +1005,7 @@ func TestAVerbStopsWaitingForTheSandboxWhenItsContextEnds(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	_, err := svc.Stop(ctx, "sandbox1")
+	_, err := svc.Stop(ctx, "sandbox1", sandbox.StopRequest{})
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "busy with another verb") {
 		t.Errorf("stop = %v, want the busy sandbox and the deadline", err)
 	}
@@ -1071,7 +1071,7 @@ func TestStopEndsTheCreateStillPulling(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	_, err := svc.Stop(ctx, "sandbox1")
+	_, err := svc.Stop(ctx, "sandbox1", sandbox.StopRequest{})
 	var state *sandbox.StateError
 	if !errors.As(err, &state) || state.Code != models.CodeSandboxFailed || !strings.Contains(err.Error(), "cancelled by shard stop") {
 		t.Errorf("stop = %v, want the failed sandbox and the stop that cancelled it", err)
@@ -1116,7 +1116,7 @@ func TestStopBeforeTheCreateTakesTheSandboxBuildsNothing(t *testing.T) {
 		t.Fatalf("prepare: %v", err)
 	}
 
-	_, err = svc.Stop(t.Context(), sb.ID)
+	_, err = svc.Stop(t.Context(), sb.ID, sandbox.StopRequest{})
 	var state *sandbox.StateError
 	if !errors.As(err, &state) || state.Code != models.CodeSandboxFailed || !strings.Contains(err.Error(), "cancelled by shard stop") {
 		t.Errorf("stop = %v, want the failed sandbox and the stop that cancelled it", err)
@@ -1156,7 +1156,7 @@ func TestStopWhileTheCreateWaitsForTheSandboxBuildsNothing(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := svc.Stop(t.Context(), sb.ID)
+		_, err := svc.Stop(t.Context(), sb.ID, sandbox.StopRequest{})
 		stopped <- err
 	}()
 	waitForWaiters(t, svc, sb.ID, 3)
@@ -1199,7 +1199,7 @@ func TestStopKeepsWhatOnlyRmFrees(t *testing.T) {
 	r := &recorder{}
 	svc, l := newService(t, r, running())
 
-	sb, err := svc.Stop(t.Context(), "sandbox1")
+	sb, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	if err != nil {
 		t.Fatalf("stop: %v", err)
 	}
@@ -1240,7 +1240,7 @@ func TestStopRecordsEachProcessThatRanAsStoppedWithItsExit(t *testing.T) {
 	svc, l := newService(t, &recorder{}, supervised())
 	guestOf(l, supervised())
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 
@@ -1264,7 +1264,7 @@ func TestStopRecordsTheReasonOfAShardInitThatDied(t *testing.T) {
 	why := "supervisor: forward the stop to the entrypoint: operation not permitted"
 	l.provider.failsOnStop = why
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 
@@ -1281,7 +1281,7 @@ func TestStopRecordsNoExitWhenTheSandboxWasKilled(t *testing.T) {
 	guestOf(l, supervised())
 	l.provider.stopKills = true
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 
@@ -1297,7 +1297,7 @@ func TestStopIsIdempotent(t *testing.T) {
 	r := &recorder{}
 	svc, l := newService(t, r, sb)
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("the second stop: %v", err)
 	}
 
@@ -1314,7 +1314,7 @@ func TestStopRefusesAnIDThatNeverExisted(t *testing.T) {
 	svc, l := newService(t, r, running())
 	l.repo.missing = true
 
-	_, err := svc.Stop(t.Context(), "sandbox1")
+	_, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	if !errors.Is(err, sandboxstate.ErrNotFound) || !strings.Contains(err.Error(), "sandbox1") {
 		t.Errorf("stop failed with %v, want not found naming the id", err)
 	}
@@ -1323,16 +1323,16 @@ func TestStopRefusesAnIDThatNeverExisted(t *testing.T) {
 	}
 }
 
-// The grace is fixed, so every stop hands the provider the one constant and nothing a caller chose (SHARD-460).
-func TestStopGivesTheProviderTheFixedGrace(t *testing.T) {
+// A sandbox and a stop that name no grace give the provider the daemon default (SHARD-460).
+func TestStopGivesTheProviderTheDefaultGrace(t *testing.T) {
 	svc, l := newService(t, &recorder{}, running())
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 
 	if got := l.provider.grace; got != models.StopGrace {
-		t.Errorf("the provider got the grace %s, want the fixed %s", got, models.StopGrace)
+		t.Errorf("the provider got the grace %s, want the default %s", got, models.StopGrace)
 	}
 }
 
@@ -1340,7 +1340,7 @@ func TestStopGivesTheProviderTheFixedGrace(t *testing.T) {
 func TestStopReportsARecordWriteThatFailed(t *testing.T) {
 	svc, _ := newService(t, &recorder{fail: []string{"repo.Update"}}, running())
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err == nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err == nil {
 		t.Fatal("a forced failure returned no error")
 	}
 }
@@ -1349,7 +1349,7 @@ func TestStopReportsATableItCannotRead(t *testing.T) {
 	svc, l := newService(t, &recorder{}, supervised())
 	l.provider.tableErr = errors.New("read the process table: input/output error")
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err == nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err == nil {
 		t.Fatal("an unreadable process table returned no error")
 	}
 }
@@ -1360,7 +1360,7 @@ func TestStopWaitsForTheSubstrateToReportTheSandboxGone(t *testing.T) {
 	svc, l := newService(t, r, running())
 	l.provider.aliveAfterStop = 3
 
-	sb, err := svc.Stop(t.Context(), "sandbox1")
+	sb, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	if err != nil {
 		t.Fatalf("stop: %v", err)
 	}
@@ -1382,7 +1382,7 @@ func TestStopRefusesASandboxThatNeverSettles(t *testing.T) {
 	svc, l := newService(t, r, running(), func(cfg *sandbox.Config) { cfg.StopSettle = 20 * time.Millisecond })
 	l.provider.aliveAfterStop = -1
 
-	_, err := svc.Stop(t.Context(), "sandbox1")
+	_, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	if err == nil {
 		t.Fatal("a sandbox that never settles returned no error")
 	}
@@ -1401,7 +1401,7 @@ func TestStopEndsTheWaitWhenTheContextIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, err := svc.Stop(ctx, "sandbox1"); !errors.Is(err, context.Canceled) {
+	if _, err := svc.Stop(ctx, "sandbox1", sandbox.StopRequest{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stop answered %v, want the context's own error", err)
 	}
 }
@@ -1415,7 +1415,7 @@ func TestStopEndsASandboxWhoseRecordSaysStopped(t *testing.T) {
 	svc, l := newService(t, r, sb)
 	l.provider.status = models.Status{Exists: true, State: models.StateRunning, PID: 9}
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if !l.provider.stopped {
@@ -1516,7 +1516,7 @@ func TestRemoveForceStopsThenRemoves(t *testing.T) {
 		t.Errorf("rm --force stopped=%v removed=%v, want both", l.provider.stopped, l.provider.removed)
 	}
 	if l.provider.grace != models.StopGrace {
-		t.Errorf("the stop under rm --force got the grace %s, want the fixed %s a stop gives", l.provider.grace, models.StopGrace)
+		t.Errorf("the stop under rm --force got the grace %s, want the default %s a stop gives", l.provider.grace, models.StopGrace)
 	}
 
 	stopped := slices.Index(r.calls, "provider.Stop")

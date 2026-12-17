@@ -24,7 +24,7 @@ shard.create(options?: CreateOptions): Promise<Sandbox>
 ```python
 shard.create(image=None, *, snapshot=None, name=None, env=None, workdir=None, user=None,
              secrets=None, policy=None, memory_mib=None, vcpus=None, disk_mib=None,
-             swap_mib=None, ports=None) -> Sandbox
+             swap_mib=None, ports=None, stop_grace_seconds=None) -> Sandbox
 ```
 
 </TabItem>
@@ -70,6 +70,7 @@ worker = shard.create("python:3.12", secrets=["API_TOKEN"], policy="api-only")
 | `diskMiB` | `disk_mib` | disk limit; the daemon's default, or a snapshot's own disk size |
 | `swapMiB` | `swap_mib` | swap file inside the disk limit; 2048 MiB by default on Firecracker and vz |
 | `ports` | `ports` | host ports to forward from the first start, as `{ hostPort, guestPort, public }` or `PortForward(host_port, guest_port, public=False)` |
+| `stopGraceSeconds` | `stop_grace_seconds` | seconds every stop, forced remove and kill gives a process to exit before the kill, from 0 to 900; 30 by default |
 
 Give an image or a snapshot, not both. The call can take minutes while the server pulls the image. It returns a sandbox in state `running`. When the create fails, it raises an error, or it returns a sandbox in state `failed` with the reason in `info.failedReason` (`info.failed_reason` in Python).
 
@@ -232,14 +233,14 @@ Stop the sandbox and preserve its files.
 <TabItem label="TypeScript">
 
 ```ts
-sandbox.stop(): Promise<void>
+sandbox.stop(options?: { graceSeconds?: number }): Promise<void>
 ```
 
 </TabItem>
 <TabItem label="Python">
 
 ```python
-sandbox.stop() -> None
+sandbox.stop(*, grace_seconds=None) -> None
 ```
 
 </TabItem>
@@ -252,6 +253,7 @@ sandbox.stop() -> None
 
 ```ts
 await sandbox.stop();
+await sandbox.stop({ graceSeconds: 0 });
 ```
 
 </TabItem>
@@ -259,12 +261,19 @@ await sandbox.stop();
 
 ```python
 sandbox.stop()
+sandbox.stop(grace_seconds=0)
 ```
 
 </TabItem>
 </Tabs>
 
-Each process has up to 30 seconds to exit before it is terminated. Files remain available, but memory and process state are lost.
+**Options**
+
+| TypeScript | Python | Description |
+| --- | --- | --- |
+| `graceSeconds` | `grace_seconds` | seconds each process gets to exit before it is terminated, from 0 to 900; the sandbox's own grace by default |
+
+Each process has the sandbox's grace to exit before it is terminated: the create's `stopGraceSeconds` (`stop_grace_seconds` in Python), else 30 seconds. `info.stopGraceSeconds` holds it. A paused sandbox runs nothing, so it stops at once. Files remain available, but memory and process state are lost.
 
 Use [`sandbox.start`](#sandboxstart) to start the sandbox again. Use [`shard.snapshots.create`](/docs/reference/sdks/snapshots/#shardsnapshotscreate) to save its files as a snapshot.
 

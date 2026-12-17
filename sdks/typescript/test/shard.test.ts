@@ -97,6 +97,13 @@ test("a create sends a swap of 0, which is no swap, and leaves an absent one to 
   assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes").body).resources, { vcpus: 0, disk_mib: 0, swap_mib: 0 });
 });
 
+test("a create sends a stop grace of 0, which kills at once, and leaves an absent one to the daemon", async () => {
+  await shard.create({ image: "alpine", stopGraceSeconds: 0 });
+  assert.equal(JSON.parse(sent("POST", "/v0/sandboxes").body).stop_grace_seconds, 0);
+  await shard.create({ image: "alpine" });
+  assert.equal("stop_grace_seconds" in JSON.parse(sent("POST", "/v0/sandboxes", 1).body), false);
+});
+
 test("a create names an image or a snapshot, exactly one", async () => {
   await assert.rejects(shard.create({}), TypeError);
   await assert.rejects(shard.create({ image: "alpine", snapshot: "snap" }), TypeError);

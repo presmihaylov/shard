@@ -32,7 +32,7 @@ type Lifecycle interface {
 	// WaitState blocks until the sandbox leaves pending, so a get with ?wait sees running or failed.
 	WaitState(ctx context.Context, ref string) error
 	Start(ctx context.Context, ref string) (models.Sandbox, error)
-	Stop(ctx context.Context, ref string) (models.Sandbox, error)
+	Stop(ctx context.Context, ref string, req sandbox.StopRequest) (models.Sandbox, error)
 	Remove(ctx context.Context, ref string, force bool) error
 	Pause(ctx context.Context, ref string) (models.Sandbox, error)
 	Resume(ctx context.Context, ref string) (models.Sandbox, error)
@@ -665,11 +665,8 @@ func (h *Handler) startSandbox(ctx context.Context, in *sandboxPath) (*reply[San
 	return publicReply(sb, err)
 }
 
-// stopRequest is the body of a stop, which carries nothing.
-type stopRequest struct{}
-
-func (h *Handler) stopSandbox(ctx context.Context, in *sandboxBody[stopRequest]) (*reply[Sandbox], error) {
-	return publicReply(h.lifecycle.Stop(ctx, in.ID))
+func (h *Handler) stopSandbox(ctx context.Context, in *sandboxBody[sandbox.StopRequest]) (*reply[Sandbox], error) {
+	return publicReply(h.lifecycle.Stop(ctx, in.ID, value(in.Body)))
 }
 
 type removeInput struct {

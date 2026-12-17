@@ -115,6 +115,7 @@ var sandboxFlagHelps = []flagHelp{
 	{"--vcpus <n>", "CPU count; 0 uses all available host CPUs, up to 32 on Firecracker", ""},
 	{"--disk <size>", "disk limit; 0 uses the default", ""},
 	{"--swap <size>", "swap file inside the disk limit; 2GiB by default on Firecracker and vz, 0 for none", ""},
+	{"--stop-grace <duration>", "time each process gets to exit on stop, remove --force and kill, up to " + short(models.MaxStopGrace), short(models.StopGrace)},
 }
 
 // The flags more than one verb takes.
@@ -311,7 +312,7 @@ var helps = map[string]verbHelp{
 		args:    []row{sandboxArg, processArg},
 		flags:   []flagHelp{{"--force", "kill at once instead of asking the process to exit", ""}},
 		notes: []note{para(
-			"The process has up to "+strconv.Itoa(int(models.StopGrace/time.Second))+" seconds to exit before it is terminated.",
+			"The process gets the sandbox's --stop-grace from create, else "+short(models.StopGrace)+", to exit before it is terminated.",
 			"The sandbox stays running, and only an always policy brings the process back.",
 			"Use 'shard run' with the same name to start it again.",
 		)},
@@ -325,18 +326,21 @@ var helps = map[string]verbHelp{
 		examples: []string{"shard inspect web", "shard inspect --format table web"},
 	},
 	"stop": {
-		usage:   []string{"stop SANDBOX [SANDBOX...]"},
+		usage:   []string{"stop [OPTIONS] SANDBOX [SANDBOX...]"},
 		summary: "stop sandboxes and preserve their files",
 		args:    []row{sandboxesArg},
+		flags:   []flagHelp{{"--grace <duration>", "time each process gets to exit, up to " + short(models.MaxStopGrace) + "; 0s kills at once", ""}},
 		notes: []note{
 			para(
-				"Each process has up to "+strconv.Itoa(int(models.StopGrace/time.Second))+" seconds to exit before it is terminated.",
+				"Each process gets a grace to exit before it is terminated: --grace,",
+				"else the sandbox's --stop-grace from create, else "+short(models.StopGrace)+".",
+				"A paused sandbox runs nothing, so it ends at once, with its files as they were at the pause.",
 				"Files remain available, but memory and process state are lost.",
 			),
 			para("Use 'shard start' to start the sandbox again.", "Use 'shard snapshot create' to save its files as a snapshot."),
 			manyNote,
 		},
-		examples: []string{"shard stop web", "shard stop web worker", "shard stop $(shard list -q)"},
+		examples: []string{"shard stop web", "shard stop --grace 2m web", "shard stop web worker", "shard stop $(shard list -q)"},
 	},
 	"start": {
 		usage:    []string{"start SANDBOX"},

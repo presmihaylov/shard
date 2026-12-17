@@ -8,10 +8,27 @@ import (
 	"github.com/presmihaylov/shard/models"
 )
 
-// The ticket fixes the grace at 30 seconds, and every stop path reads this one constant (SHARD-460).
-func TestStopGraceIsThirtySeconds(t *testing.T) {
-	if models.StopGrace != 30*time.Second {
-		t.Errorf("StopGrace is %s, want 30s", models.StopGrace)
+// The daemon default stays 30 seconds (SHARD-460), and a sandbox or a stop may name up to 15 minutes.
+func TestStopGraceIsThirtySecondsUpToFifteenMinutes(t *testing.T) {
+	if models.StopGrace != 30*time.Second || models.MaxStopGrace != 15*time.Minute {
+		t.Errorf("StopGrace is %s and MaxStopGrace %s, want 30s and 15m", models.StopGrace, models.MaxStopGrace)
+	}
+}
+
+// A record from before the setting, or a create that named none, takes the default; a named 0 kills at once.
+func TestASandboxGraceIsTheDefaultUnlessCreateNamedOne(t *testing.T) {
+	cases := []struct {
+		seconds *int
+		want    time.Duration
+	}{
+		{nil, models.StopGrace},
+		{new(0), 0},
+		{new(120), 2 * time.Minute},
+	}
+	for _, c := range cases {
+		if got := (models.Sandbox{StopGraceSeconds: c.seconds}).StopGrace(); got != c.want {
+			t.Errorf("StopGrace of %v = %s, want %s", c.seconds, got, c.want)
+		}
 	}
 }
 

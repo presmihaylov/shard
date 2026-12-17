@@ -345,6 +345,8 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		Policy:     src.Policy,
 		Processes:  slices.Clone(src.Processes),
 		Kernel:     src.Kernel,
+		// The fork runs the source's processes, so they keep the grace they were given to flush in.
+		StopGraceSeconds: clonePtr(src.StopGraceSeconds),
 	})
 	defer claim.unlock()
 

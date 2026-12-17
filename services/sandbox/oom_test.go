@@ -142,7 +142,7 @@ func TestAnOOMAfterAHealthyRunStartsTheBackoffOver(t *testing.T) {
 func TestAStopCallsOffTheStartAgainAndTheReasonStays(t *testing.T) {
 	lab := newLivenessLab(t, owed(killedAt.Add(time.Minute), 2), oomKilled())
 
-	if _, err := lab.svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := lab.svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 	got := lab.l.repo.sb

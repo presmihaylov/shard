@@ -33,20 +33,21 @@ shard create --name web --port 8000 python:3.12
 
 **Options**
 
-| Option | Description |
-| --- | --- |
-| `--name <name>` | sandbox name to use instead of its ID |
-| `--env KEY=VALUE` | set an environment variable; repeatable |
-| `--secret <NAME>` | let the sandbox use a stored secret; repeatable |
-| `--policy <name>` | outbound network policy |
-| `--workdir <dir>` | default directory for commands |
-| `--user <user>` | default user for commands |
-| `--memory <size>` | memory limit; 512MiB by default on Firecracker and vz, none on gVisor, runc and Sysbox |
-| `--vcpus <n>` | CPU count; 0 uses all available host CPUs, up to 32 on Firecracker |
-| `--disk <size>` | disk limit; 0 uses the default |
-| `--swap <size>` | swap file inside the disk limit; 2GiB by default on Firecracker and vz, 0 for none |
-| `--snapshot <id\|name>` | create from a filesystem snapshot instead of an image |
-| `--port [HOST:]GUEST` | forward a port on the host's 127.0.0.1 to the sandbox; repeatable |
+| Option | Description | Default |
+| --- | --- | --- |
+| `--name <name>` | sandbox name to use instead of its ID |  |
+| `--env KEY=VALUE` | set an environment variable; repeatable |  |
+| `--secret <NAME>` | let the sandbox use a stored secret; repeatable |  |
+| `--policy <name>` | outbound network policy |  |
+| `--workdir <dir>` | default directory for commands |  |
+| `--user <user>` | default user for commands |  |
+| `--memory <size>` | memory limit; 512MiB by default on Firecracker and vz, none on gVisor, runc and Sysbox |  |
+| `--vcpus <n>` | CPU count; 0 uses all available host CPUs, up to 32 on Firecracker |  |
+| `--disk <size>` | disk limit; 0 uses the default |  |
+| `--swap <size>` | swap file inside the disk limit; 2GiB by default on Firecracker and vz, 0 for none |  |
+| `--stop-grace <duration>` | time each process gets to exit on stop, remove `--force` and kill, up to 15m | `30s` |
+| `--snapshot <id\|name>` | create from a filesystem snapshot instead of an image |  |
+| `--port [HOST:]GUEST` | forward a port on the host's 127.0.0.1 to the sandbox; repeatable |  |
 
 The sandbox starts with no processes. Use `shard run` to start a supervised process in it, or `shard exec` for a one-off command. The sandbox stays active until stopped.
 
@@ -303,7 +304,7 @@ shard kill web api --force
 | --- | --- |
 | `--force` | kill at once instead of asking the process to exit |
 
-The process has up to 30 seconds to exit before it is terminated. The sandbox stays running, and only an always policy brings the process back. Use `shard run` with the same name to start it again.
+The process gets the sandbox's `--stop-grace` from create, else 30s, to exit before it is terminated. The sandbox stays running, and only an always policy brings the process back. Use `shard run` with the same name to start it again.
 
 ## shard inspect
 
@@ -337,13 +338,14 @@ shard inspect --format table web
 Stop sandboxes and preserve their files.
 
 ```text
-shard stop SANDBOX [SANDBOX...]
+shard stop [OPTIONS] SANDBOX [SANDBOX...]
 ```
 
 **Examples**
 
 ```sh
 shard stop web
+shard stop --grace 2m web
 shard stop web worker
 shard stop $(shard list -q)
 ```
@@ -354,7 +356,13 @@ shard stop $(shard list -q)
 | --- | --- |
 | `SANDBOX` | sandbox ID or name; repeatable |
 
-Each process has up to 30 seconds to exit before it is terminated. Files remain available, but memory and process state are lost.
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `--grace <duration>` | time each process gets to exit, up to 15m; 0s kills at once |
+
+Each process gets a grace to exit before it is terminated: `--grace`, else the sandbox's `--stop-grace` from create, else 30s. A paused sandbox runs nothing, so it ends at once, with its files as they were at the pause. Files remain available, but memory and process state are lost.
 
 Use `shard start` to start the sandbox again. Use `shard snapshot create` to save its files as a snapshot.
 

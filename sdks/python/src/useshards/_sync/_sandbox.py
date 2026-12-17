@@ -166,9 +166,10 @@ class Sandbox:
         """start a supervised process in a running sandbox"""
         return self.processes.run(command, name=name, env=env, workdir=workdir, user=user, restart=restart)
 
-    def stop(self) -> None:
-        """stop a sandbox and preserve its files"""
-        self._verb(lambda: stop_sandbox.sync_detailed(self.id, client=self._transport.api))
+    def stop(self, *, grace_seconds: int | None = None) -> None:
+        """stop a sandbox and preserve its files; grace_seconds, 0 to 900, replaces the sandbox's own for this stop"""
+        body = UNSET if grace_seconds is None else models.StopRequest(grace_seconds=grace_seconds)
+        self._verb(lambda: stop_sandbox.sync_detailed(self.id, client=self._transport.api, body=body))
 
     def start(self) -> None:
         """start a stopped sandbox with its saved files"""

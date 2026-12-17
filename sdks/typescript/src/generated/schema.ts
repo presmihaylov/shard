@@ -666,6 +666,8 @@ export interface components {
             secrets?: string[];
             /** @description The snapshot id or name to create from. A create names exactly one of image and snapshot. */
             snapshot?: string;
+            /** @description How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once (int64). */
+            stop_grace_seconds?: number;
             user?: string;
             workdir?: string;
         };
@@ -832,6 +834,8 @@ export interface components {
             started_at?: string;
             /** @enum {string} */
             state: "pending" | "created" | "running" | "paused" | "unresponsive" | "stopped" | "failed";
+            /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30 (int64). */
+            stop_grace_seconds?: number;
             stopped_reason?: string;
         };
         KillRequest: {
@@ -1020,6 +1024,8 @@ export interface components {
             started_at?: string;
             /** @enum {string} */
             state: "pending" | "created" | "running" | "paused" | "unresponsive" | "stopped" | "failed";
+            /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30 (int64). */
+            stop_grace_seconds?: number;
             stopped_reason?: string;
         };
         SandboxesResponse: {
@@ -1077,7 +1083,10 @@ export interface components {
             next: string | null;
             snapshots: components["schemas"]["Snapshot"][];
         };
-        StopRequest: Record<string, never>;
+        StopRequest: {
+            /** @description How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds (int64). */
+            grace_seconds?: number;
+        };
         TerminalSize: {
             /** Format: int32 */
             cols?: number;

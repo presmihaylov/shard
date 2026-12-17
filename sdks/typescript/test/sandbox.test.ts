@@ -69,6 +69,16 @@ test("a resize sends only the bounds it names and keeps the handle's info curren
   assert.deepEqual(sandbox.info.resources, { memoryMiB: 1024, vcpus: 2, diskMiB: 1024, swapMiB: 0 });
 });
 
+test("a stop sends a body only when it names a grace", async () => {
+  routes.set("POST /v0/sandboxes/sb_1/stop", () => ({ status: 200, json: sandboxRecord({ state: "stopped", stop_grace_seconds: 120 }) }));
+  await sandbox.stop();
+  assert.equal(sent("POST", "/v0/sandboxes/sb_1/stop").body, "");
+  daemon.requests.length = 0;
+  await sandbox.stop({ graceSeconds: 0 });
+  assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes/sb_1/stop").body), { grace_seconds: 0 });
+  assert.equal(sandbox.info.stopGraceSeconds, 120);
+});
+
 test("info carries the memory kills and the start again the daemon owes", async () => {
   const oom = { kills: 2, killed_at: "2026-10-07T12:00:00Z", restart_at: "2026-10-07T12:00:10Z" };
   routes.set("GET /v0/sandboxes/sb_1", () => ({ status: 200, json: sandboxRecord({ state: "stopped", stopped_reason: "ran out of memory and the host ended it", oom }) }));

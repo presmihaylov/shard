@@ -93,7 +93,7 @@ func TestStopAndStartAgainNeverTripOverTheLinkTheOtherTook(t *testing.T) {
 }
 
 // TestStopKillsAProcessThatIgnoresTheSignal is the other half of the grace: a process that
-// never answers is killed once the fixed grace runs out, and nothing then records how it ended.
+// never answers is killed once the default grace runs out, and nothing then records how it ended.
 func TestStopKillsAProcessThatIgnoresTheSignal(t *testing.T) {
 	app, out := newCreateApp(t)
 
@@ -124,6 +124,27 @@ func TestStopKillsAProcessThatIgnoresTheSignal(t *testing.T) {
 	// The kill takes the supervisor too, so nothing was left to report how the process ended.
 	if p := processOf(t, sb); p.Status.State != models.ProcessStopped || p.Status.Exit != nil {
 		t.Errorf("the record holds the process %+v, want it stopped with no exit status", p.Status)
+	}
+}
+
+// TestStopWithAGraceKillsAtThatGrace: --grace replaces the sandbox's grace for one stop, so a stubborn process dies at it.
+func TestStopWithAGraceKillsAtThatGrace(t *testing.T) {
+	app, out := newCreateApp(t)
+
+	id := runDetached(t, app, out, stubbornProcess...)
+	t.Cleanup(func() { cleanUp(t, app, id) })
+
+	const grace = 3 * time.Second
+	started := time.Now()
+	if err := app.Run(t.Context(), []string{"stop", "--grace", grace.String(), id}); err != nil {
+		t.Fatalf("stop --grace %s: %v", grace, err)
+	}
+
+	if took := time.Since(started); took < grace || took > grace+15*time.Second {
+		t.Errorf("the stop took %s, want it to wait out the %s grace and then kill", took, grace)
+	}
+	if sb := record(t, app, id); sb.State != models.StateStopped {
+		t.Errorf("the record says %q, want stopped", sb.State)
 	}
 }
 

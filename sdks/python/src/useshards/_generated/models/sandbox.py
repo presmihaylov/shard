@@ -40,6 +40,7 @@ class Sandbox:
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
     started_at: datetime.datetime | Unset = UNSET
+    stop_grace_seconds: int | Unset = UNSET
     stopped_reason: str | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -100,6 +101,8 @@ class Sandbox:
         if not isinstance(self.started_at, Unset):
             started_at = self.started_at.isoformat()
 
+        stop_grace_seconds = self.stop_grace_seconds
+
         stopped_reason = self.stopped_reason
 
         field_dict: dict[str, Any] = {}
@@ -138,6 +141,8 @@ class Sandbox:
             field_dict["snapshot"] = snapshot
         if started_at is not UNSET:
             field_dict["started_at"] = started_at
+        if stop_grace_seconds is not UNSET:
+            field_dict["stop_grace_seconds"] = stop_grace_seconds
         if stopped_reason is not UNSET:
             field_dict["stopped_reason"] = stopped_reason
 
@@ -211,6 +216,8 @@ class Sandbox:
         else:
             started_at = datetime.datetime.fromisoformat(_started_at)
 
+        stop_grace_seconds = d.pop("stop_grace_seconds", UNSET)
+
         stopped_reason = d.pop("stopped_reason", UNSET)
 
         sandbox = cls(
@@ -232,6 +239,7 @@ class Sandbox:
             secrets=secrets,
             snapshot=snapshot,
             started_at=started_at,
+            stop_grace_seconds=stop_grace_seconds,
             stopped_reason=stopped_reason,
         )
 

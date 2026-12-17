@@ -56,7 +56,7 @@ func TestForkCheckUsesTheLockedSourceBeforeAnyClaim(t *testing.T) {
 		}
 		busy, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 		defer cancel()
-		if _, err := svc.Stop(busy, "sandbox1"); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := svc.Stop(busy, "sandbox1", sandbox.StopRequest{}); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("the source was not locked during the check: %v", err)
 		}
 		return denied

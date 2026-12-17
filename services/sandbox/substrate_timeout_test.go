@@ -76,7 +76,7 @@ func TestStopFallsThroughToTheKillWhenAStoppedRecordStillLies(t *testing.T) {
 	l.provider.stopUnwedges = true
 
 	start := time.Now()
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("Stop returned %v, want the kill path to complete", err)
 	}
 	bounded(t, start, "stop")
@@ -233,7 +233,7 @@ func TestStopIsBoundedWhenTheSubstrateNeverSettles(t *testing.T) {
 	l.provider.aliveAfterStop = -1
 
 	start := time.Now()
-	_, err := svc.Stop(t.Context(), "sandbox1")
+	_, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	bounded(t, start, "stop")
 
 	if err == nil || !strings.Contains(err.Error(), "did not stop within") {
@@ -251,7 +251,7 @@ func TestStopFailsFastWhenTheSubstrateDoesNotAnswer(t *testing.T) {
 	l.provider.statusGate = make(chan struct{})
 
 	start := time.Now()
-	_, err := svc.Stop(t.Context(), "sandbox1")
+	_, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	bounded(t, start, "stop")
 
 	var timeout *sandbox.SubstrateTimeoutError

@@ -62,8 +62,9 @@ func (c *Client) Kill(ctx context.Context, ref, name string, force bool) (models
 		Force bool `json:"force,omitempty"`
 	}{Force: force}
 
+	// The TERM waits out the sandbox's grace, which only the daemon knows and may be the longest one.
 	var out models.Process
-	if err := c.call(ctx, http.MethodPost, processPath(ref, name)+"/kill", req, &out, c.plus(models.StopGrace)); err != nil {
+	if err := c.call(ctx, http.MethodPost, processPath(ref, name)+"/kill", req, &out, c.plus(models.MaxStopGrace)); err != nil {
 		return models.Process{}, missing(ref, err)
 	}
 

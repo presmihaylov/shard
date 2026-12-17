@@ -165,9 +165,10 @@ class AsyncSandbox:
         """start a supervised process in a running sandbox"""
         return await self.processes.run(command, name=name, env=env, workdir=workdir, user=user, restart=restart)
 
-    async def stop(self) -> None:
-        """stop a sandbox and preserve its files"""
-        await self._verb(lambda: stop_sandbox.asyncio_detailed(self.id, client=self._transport.api))
+    async def stop(self, *, grace_seconds: int | None = None) -> None:
+        """stop a sandbox and preserve its files; grace_seconds, 0 to 900, replaces the sandbox's own for this stop"""
+        body = UNSET if grace_seconds is None else models.StopRequest(grace_seconds=grace_seconds)
+        await self._verb(lambda: stop_sandbox.asyncio_detailed(self.id, client=self._transport.api, body=body))
 
     async def start(self) -> None:
         """start a stopped sandbox with its saved files"""

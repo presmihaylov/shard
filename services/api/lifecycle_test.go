@@ -45,6 +45,8 @@ type fakeLifecycle struct {
 	// attached is the policy the attach named.
 	attached string
 	force    bool
+	// stopped is the body a stop sent.
+	stopped sandbox.StopRequest
 
 	// exec is the request the client sent, and input what it typed at the command.
 	exec   sandbox.ExecRequest
@@ -327,8 +329,8 @@ func (f *fakeLifecycle) ListPorts(_ context.Context, ref string) ([]models.Port,
 	return f.ports, f.err
 }
 
-func (f *fakeLifecycle) Stop(_ context.Context, ref string) (models.Sandbox, error) {
-	f.ref = ref
+func (f *fakeLifecycle) Stop(_ context.Context, ref string, req sandbox.StopRequest) (models.Sandbox, error) {
+	f.ref, f.stopped = ref, req
 
 	return models.Sandbox{ID: ref, State: models.StateStopped}, f.err
 }
@@ -1074,6 +1076,46 @@ func TestStopAnswers200WithTheRecordForAnEmptyBody(t *testing.T) {
 	status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes/sandbox1/stop", "")
 	if status != http.StatusOK || got["state"] != "stopped" || s.verbs.ref != "sandbox1" {
 		t.Errorf("POST stop answered %d %v for %q, want 200 with the record of sandbox1", status, got, s.verbs.ref)
+	}
+}
+
+func TestStopPassesTheGraceItWasSent(t *testing.T) {
+	s := seed(t)
+
+	status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes/sandbox1/stop", `{"grace_seconds":120}`)
+	if status != http.StatusOK || s.verbs.stopped.GraceSeconds == nil || *s.verbs.stopped.GraceSeconds != 120 {
+		t.Errorf("POST stop with grace_seconds 120 answered %d %v and passed %+v, want 200 and the grace", status, got, s.verbs.stopped)
+	}
+}
+
+// A grace outside 0 to 900 seconds is refused before the orchestrator, and the refusal names the field.
+func TestStopIs400ForAGraceOutOfRange(t *testing.T) {
+	for _, body := range []string{`{"grace_seconds":-1}`, `{"grace_seconds":901}`} {
+		s := seed(t)
+
+		status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes/sandbox1/stop", body)
+		refusal := errorOf(t, got)
+		if status != http.StatusBadRequest || refusal.code != "invalid_request" || !strings.Contains(refusal.message, "grace_seconds") {
+			t.Errorf("POST stop with %s answered %d %v, want 400 naming grace_seconds", body, status, got)
+		}
+		if s.verbs.ref != "" {
+			t.Errorf("a stop with %s still reached the orchestrator", body)
+		}
+	}
+}
+
+func TestCreateIs400ForAStopGraceOutOfRange(t *testing.T) {
+	for _, body := range []string{`{"image":"alpine:3.20","stop_grace_seconds":-1}`, `{"image":"alpine:3.20","stop_grace_seconds":901}`} {
+		s := seed(t)
+
+		status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes", body)
+		refusal := errorOf(t, got)
+		if status != http.StatusBadRequest || refusal.code != "invalid_request" || !strings.Contains(refusal.message, "stop_grace_seconds") {
+			t.Errorf("POST create with %s answered %d %v, want 400 naming stop_grace_seconds", body, status, got)
+		}
+		if s.verbs.created.Image != "" {
+			t.Errorf("a create with %s still reached the orchestrator", body)
+		}
 	}
 }
 

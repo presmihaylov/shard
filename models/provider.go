@@ -8,8 +8,11 @@ import (
 	"time"
 )
 
-// StopGrace is how long a stop, an rm --force or a kill gives a process after SIGTERM before the kill; it is fixed, never a setting (SHARD-460).
+// StopGrace is how long a stop, an rm --force or a kill gives a process after SIGTERM before the kill, unless the sandbox or the stop names its own.
 const StopGrace = 30 * time.Second
+
+// MaxStopGrace is the longest grace a sandbox or a stop may name, so no client waits on a stop without end.
+const MaxStopGrace = 15 * time.Minute
 
 // Provider runs sandboxes on one substrate. Every verb below means the same thing on every substrate,
 // and the conformance suite is where that is enforced. It is v0 and still changes with each substrate.
