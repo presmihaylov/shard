@@ -30,10 +30,9 @@ type Records interface {
 	Generation() uint64
 }
 
-// Secrets is the part of the secret store the broker reads. Value is read per request and held for that request only.
+// Secrets is the part of the secret store the broker reads. A value is read per request and held for that request only.
 type Secrets interface {
-	Get(name string) (secret.Secret, error)
-	Value(name string) (string, error)
+	Redeem(name string) (secret.Secret, string, error)
 }
 
 // Log is where every decision goes. A decision that cannot be written closes the door.
@@ -197,7 +196,8 @@ func (b *Broker) Rewrite(_ context.Context, req proxy.Request, out *http.Request
 	swaps := make([]swap, 0, len(sb.Secrets))
 
 	for _, name := range sb.Secrets {
-		sec, err := b.secrets.Get(name)
+		// One read for the grant and the value: a rotation between two reads could pair an old every-host grant with a new value.
+		sec, value, err := b.secrets.Redeem(name)
 		if errors.Is(err, secret.ErrNotFound) {
 			// A secret removed with --force leaves a placeholder no request can redeem, and it goes out as it is.
 			placeholder := secret.DefaultPlaceholder(name)
@@ -213,11 +213,6 @@ func (b *Broker) Rewrite(_ context.Context, req proxy.Request, out *http.Request
 			swaps = append(swaps, swap{sec.Placeholder, sec.Placeholder})
 
 			continue
-		}
-
-		value, err := b.secrets.Value(name)
-		if err != nil {
-			return nil, err
 		}
 
 		swaps = append(swaps, swap{sec.Placeholder, value})

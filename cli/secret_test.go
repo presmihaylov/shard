@@ -275,7 +275,7 @@ func TestSecretSetKeepsTheStoredValueWhenAFlagFollowsTheName(t *testing.T) {
 		t.Fatal("secret set KEY --placeholder=... was taken")
 	}
 
-	got, err := store.Value("KEY")
+	_, got, err := store.Redeem("KEY")
 	if err != nil || got != "synthetic-before" {
 		t.Errorf("the stored value is %q, %v, want it unchanged", got, err)
 	}

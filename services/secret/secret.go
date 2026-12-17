@@ -299,14 +299,15 @@ func (s *Store) Get(name string) (Secret, error) {
 	return rec.public(name), nil
 }
 
-// Value reads the value. Only the proxy calls it, per request, so a rotation lands at once.
-func (s *Store) Value(name string) (string, error) {
+// Redeem reads a secret and its value from one record, so a rotation can never pair one revision's destinations with
+// another's value. Only the proxy calls it, per request, so a rotation lands at once.
+func (s *Store) Redeem(name string) (Secret, string, error) {
 	rec, err := s.read(name)
 	if err != nil {
-		return "", err
+		return Secret{}, "", err
 	}
 
-	return rec.Value, nil
+	return rec.public(name), rec.Value, nil
 }
 
 // List names every secret, sorted, with its destinations and never a value.

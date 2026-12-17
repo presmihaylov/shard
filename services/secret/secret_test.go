@@ -54,9 +54,9 @@ func TestSetWritesOneFileNobodyElseCanRead(t *testing.T) {
 		t.Errorf("the secret file is %o, want 0600", got)
 	}
 
-	value, err := s.Value("API_KEY")
+	_, value, err := s.Redeem("API_KEY")
 	if err != nil {
-		t.Fatalf("Value: %v", err)
+		t.Fatalf("Redeem: %v", err)
 	}
 	if value != "sk-live-1234567890" {
 		t.Errorf("Value read back %q", value)
@@ -125,7 +125,7 @@ func TestSetReplacesAndRemoveIsIdempotent(t *testing.T) {
 		t.Errorf("the second set did not replace the first: %+v", sec)
 	}
 
-	value, err := s.Value("TOKEN")
+	_, value, err := s.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestSetWithOnlyAValueRotatesAndKeepsTheRest(t *testing.T) {
 		t.Errorf("the rotation moved the placeholder to %q", sec.Placeholder)
 	}
 
-	value, err := s.Value("TOKEN")
+	_, value, err := s.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestSetRefusesToMoveAPlaceholderASandboxHolds(t *testing.T) {
 		t.Errorf("the refusal is %T, want a HeldError naming sandbox1", err)
 	}
 
-	value, err := held.Value("TOKEN")
+	_, value, err := held.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestARotationRefusesAValueInsideTheRetainedPlaceholder(t *testing.T) {
 		t.Errorf("the refusal echoes the value or the placeholder: %v", err)
 	}
 
-	value, err := s.Value("TOKEN")
+	_, value, err := s.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}

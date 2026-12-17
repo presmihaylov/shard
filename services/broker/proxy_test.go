@@ -175,30 +175,40 @@ func newStack(t *testing.T, sandboxes []models.Sandbox, policies ...models.Polic
 
 	s := &stack{secrets: secrets, ca: ca, fronts: map[string]*front{}}
 	for _, sb := range sandboxes {
-		f := &front{director: &pinned{Broker: b, source: sb.Address.Addr(), upstream: upstream}}
-		for _, l := range []*net.Listener{&f.plain, &f.secure} {
-			if *l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		server, err := proxy.New(proxy.Config{Address: netip.MustParseAddr("127.0.0.1"), CA: ca, Director: f.director, Log: log.New(io.Discard, "", 0)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- server.Serve(ctx, f.plain, f.secure) }()
-		t.Cleanup(func() {
-			cancel()
-			if err := <-done; err != nil {
-				t.Errorf("Serve: %v", err)
-			}
-		})
-		s.fronts[sb.ID] = f
+		s.fronts[sb.ID] = newFront(t, ca, &pinned{Broker: b, source: sb.Address.Addr(), upstream: upstream})
 	}
 
 	return s
+}
+
+// newFront serves the proxy for one sandbox on two listeners of its own, until the test ends.
+func newFront(t *testing.T, ca *proxy.CA, director *pinned) *front {
+	t.Helper()
+
+	plain, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secure, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server, err := proxy.New(proxy.Config{Address: netip.MustParseAddr("127.0.0.1"), CA: ca, Director: director, Log: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx, plain, secure) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+
+	return &front{director: director, plain: plain, secure: secure}
 }
 
 // send makes one request from the sandbox as a guest that trusts the proxy CA would, and answers the status the guest got

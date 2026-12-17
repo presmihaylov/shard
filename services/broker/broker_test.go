@@ -74,36 +74,50 @@ func (c *countingRecords) bump(sandboxes []models.Sandbox) {
 
 type fakeSecrets map[string]secret.Secret
 
-func (f fakeSecrets) Get(name string) (secret.Secret, error) {
+func (f fakeSecrets) Redeem(name string) (secret.Secret, string, error) {
 	sec, ok := f[name]
 	if !ok {
-		return secret.Secret{}, secret.ErrNotFound
+		return secret.Secret{}, "", secret.ErrNotFound
 	}
 
-	return sec, nil
+	return sec, "real-" + name, nil
 }
 
-func (f fakeSecrets) Value(name string) (string, error) {
-	if _, ok := f[name]; !ok {
-		return "", secret.ErrNotFound
-	}
-
-	return "real-" + name, nil
-}
-
-// fixedSecrets answers Value from its own map, for a case where "real-" + name would hide a wrong substitution.
+// fixedSecrets answers the value from its own map, for a case where "real-" + name would hide a wrong substitution.
 type fixedSecrets struct {
 	fakeSecrets
 	values map[string]string
 }
 
-func (f fixedSecrets) Value(name string) (string, error) {
+func (f fixedSecrets) Redeem(name string) (secret.Secret, string, error) {
+	sec, _, err := f.fakeSecrets.Redeem(name)
+	if err != nil {
+		return secret.Secret{}, "", err
+	}
 	value, ok := f.values[name]
 	if !ok {
-		return "", secret.ErrNotFound
+		return secret.Secret{}, "", secret.ErrNotFound
 	}
 
-	return value, nil
+	return sec, value, nil
+}
+
+// rotating is a store that a rotation rewrites after every read, between an every-host revision and one narrowed to a host.
+type rotating struct {
+	mu    sync.Mutex
+	reads int
+}
+
+func (r *rotating) Redeem(name string) (secret.Secret, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.reads++
+	if r.reads%2 == 1 {
+		return secret.Secret{Name: name, Placeholder: "mock-" + name, AnyDestination: true}, "wide-value", nil
+	}
+
+	return secret.Secret{Name: name, Placeholder: "mock-" + name, Destinations: []string{"api.example.com"}}, "narrow-value", nil
 }
 
 type fakeResolver map[string][]netip.Addr
@@ -1016,6 +1030,28 @@ func TestRewritePutsAnAnyDestinationValueInOnEveryTLSHost(t *testing.T) {
 	}
 	if out.Header.Get("Authorization") != "Bearer mock-TOKEN" {
 		t.Errorf("a sandbox with no grant redeemed an every-host secret: %v", out.Header)
+	}
+}
+
+// A rotation that narrows an every-host secret lands between any two reads; the value that goes out is always the one its own revision lets go there.
+func TestARotationNeverPairsAnEveryHostGrantWithANarrowedValue(t *testing.T) {
+	records := fakeRecords{sandboxes: []models.Sandbox{{ID: "holder", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")}}}
+	store := &rotating{}
+	b := newBroker(t, records, store)
+
+	for i := range 8 {
+		out := request(t, http.MethodPost, "https://evil.example.net/v1")
+		out.Header.Set("Authorization", "Bearer mock-TOKEN")
+		if _, err := b.Rewrite(t.Context(), proxy.Request{Source: source, Host: "evil.example.net", Port: 443, TLS: true}, out, nil, unlimited); err != nil {
+			t.Fatalf("Rewrite: %v", err)
+		}
+		got := out.Header.Get("Authorization")
+		if got != "Bearer wide-value" && got != "Bearer mock-TOKEN" {
+			t.Fatalf("request %d to a host outside the narrowed list went out as %q", i, got)
+		}
+		if got == "Bearer mock-TOKEN" && i%2 == 0 {
+			t.Errorf("request %d read the every-host revision and still sent the placeholder", i)
+		}
 	}
 }
 
