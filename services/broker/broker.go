@@ -255,6 +255,9 @@ func (b *Broker) sandbox(source netip.Addr) (models.Sandbox, error) {
 	if !ok {
 		return models.Sandbox{}, fmt.Errorf("no sandbox holds the address %s", source)
 	}
+	if sb.ID == "" {
+		return models.Sandbox{}, fmt.Errorf("more than one sandbox record holds the address %s: remove the one that is gone", source)
+	}
 
 	return sb, nil
 }
@@ -270,9 +273,16 @@ func (b *Broker) addresses() (map[netip.Addr]models.Sandbox, error) {
 	byAddr := make(map[netip.Addr]models.Sandbox, len(sandboxes))
 	for _, sb := range sandboxes {
 		// A failed create keeps the address its teardown gave back, and the next create may hold it now (SHARD-545).
-		if sb.Address.IsValid() && sb.State != models.StateFailed {
-			byAddr[sb.Address.Addr()] = sb
+		if !sb.Address.IsValid() || sb.State == models.StateFailed {
+			continue
 		}
+		// A remove that gave the lease back and then failed to delete its record leaves two owners; the zero record serves neither.
+		if _, taken := byAddr[sb.Address.Addr()]; taken {
+			byAddr[sb.Address.Addr()] = models.Sandbox{}
+
+			continue
+		}
+		byAddr[sb.Address.Addr()] = sb
 	}
 
 	return byAddr, nil

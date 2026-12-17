@@ -109,31 +109,48 @@ func (s *Service) GrantSecret(ctx context.Context, ref, name string, req GrantRe
 		return models.Sandbox{}, &RequestError{Err: fmt.Errorf("sandbox %s holds secret %s already, in another variable: ungrant it first", nameOf(id, sb), name)}
 	}
 
-	sec, err := s.cfg.Secrets.Get(name)
-	if errors.Is(err, secret.ErrNotFound) {
-		return models.Sandbox{}, &RequestError{Err: fmt.Errorf("secret %s does not exist: run shard secret set --destination <host> %s first", name, name)}
-	}
-	if err != nil {
+	// Until the record names the grant, nothing stops a set from moving the placeholder the check just passed.
+	if err := s.cfg.Secrets.Freeze(func() error { return s.commitGrant(id, sb, name, variable) }); err != nil {
 		return models.Sandbox{}, err
 	}
 
+	// Only a grant that fronts the sandbox changes a host rule; one already fronted, as every live one is, has taken effect.
+	if !egress.Fronted(sb) {
+		if err := s.cfg.Network.Reapply(ctx, id); err != nil {
+			return models.Sandbox{}, err
+		}
+	}
+
+	return s.record(id)
+}
+
+// commitGrant checks the secret's placeholder and variable against the sandbox's other grants, and writes the grant.
+func (s *Service) commitGrant(id string, sb models.Sandbox, name, variable string) error {
+	sec, err := s.cfg.Secrets.Get(name)
+	if errors.Is(err, secret.ErrNotFound) {
+		return &RequestError{Err: fmt.Errorf("secret %s does not exist: run shard secret set --destination <host> %s first", name, name)}
+	}
+	if err != nil {
+		return err
+	}
+
 	if err := s.placeholderFree(sb.Secrets, name, sec.Placeholder); err != nil {
-		return models.Sandbox{}, err
+		return err
 	}
 	for _, held := range sb.Secrets {
 		if variable != "" && SecretVariable(sb.SecretEnv, held) == variable {
-			return models.Sandbox{}, &RequestError{Err: fmt.Errorf("sandbox %s holds secret %s in $%s already: grant %s under another variable", nameOf(id, sb), held, variable, name)}
+			return &RequestError{Err: fmt.Errorf("sandbox %s holds secret %s in $%s already: grant %s under another variable", nameOf(id, sb), held, variable, name)}
 		}
 	}
 
 	// A live guest already trusts the proxy and its environment is fixed, so the record is the whole grant.
 	if settled(sb.State) {
 		if err := s.plant(id, sb, name, variable, sec.Placeholder); err != nil {
-			return models.Sandbox{}, err
+			return err
 		}
 	}
 
-	err = s.cfg.Repo.Update(id, func(sb *models.Sandbox) error {
+	return s.cfg.Repo.Update(id, func(sb *models.Sandbox) error {
 		if !slices.Contains(sb.Secrets, name) {
 			sb.Secrets = append(sb.Secrets, name)
 		}
@@ -146,16 +163,6 @@ func (s *Service) GrantSecret(ctx context.Context, ref, name string, req GrantRe
 
 		return nil
 	})
-	if err != nil {
-		return models.Sandbox{}, err
-	}
-
-	// The grant fronts the sandbox, so its web ports must reach the proxy before the guest runs again.
-	if err := s.cfg.Network.Reapply(ctx, id); err != nil {
-		return models.Sandbox{}, err
-	}
-
-	return s.record(id)
 }
 
 // UngrantSecret takes the placeholder back. The proxy CA stays: it is the image roots plus one
@@ -205,12 +212,19 @@ func (s *Service) UngrantSecret(ctx context.Context, ref, name string) (models.S
 		return models.Sandbox{}, err
 	}
 
-	// The sandbox may hold nothing now, and then the host has a DNAT rule to take off it.
+	after, err := s.record(id)
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+	// Only a sandbox the ungrant leaves unfronted has a DNAT rule to take off; one still fronted has no rule to change.
+	if egress.Fronted(after) {
+		return after, nil
+	}
 	if err := s.cfg.Network.Reapply(ctx, id); err != nil {
 		return models.Sandbox{}, err
 	}
 
-	return s.record(id)
+	return after, nil
 }
 
 // plant writes what a grant puts in a sandbox that is not running: the proxy CA, and the placeholder unless the grant sets no variable.
@@ -254,10 +268,9 @@ func (s *Service) placeholderFree(held []string, name, placeholder string) error
 		}
 
 		sec, err := s.cfg.Secrets.Get(other)
-		// A secret removed with --force still leaves its holder the default placeholder.
+		// A secret removed with --force leaves its placeholder, custom or not, in the guest, and nothing records which it was.
 		if errors.Is(err, secret.ErrNotFound) {
-			sec = secret.Secret{Name: other, Placeholder: secret.DefaultPlaceholder(other)}
-			err = nil
+			return &RequestError{Err: fmt.Errorf("secret %s was removed while granted, and the sandbox may still send its placeholder: ungrant %s before granting %s", other, other, name)}
 		}
 		if err != nil {
 			return err

@@ -75,9 +75,10 @@ type Network interface {
 	ReapplyAll(ctx context.Context) error
 }
 
-// Secrets is the part of secret.Store a create reads. No verb reads a value: that is the proxy's.
+// Secrets is the part of secret.Store a create and a grant read. No verb reads a value: that is the proxy's.
 type Secrets interface {
 	Get(name string) (secret.Secret, error)
+	Freeze(fn func() error) error
 }
 
 // Policies is the part of egress.Store a create reads.

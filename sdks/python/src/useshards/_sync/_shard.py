@@ -264,9 +264,7 @@ class Secrets:
         )
 
     def grant(self, sandbox: SandboxRef, name: str, *, env: str | None = None, no_env: bool = False) -> SandboxInfo:
-        """Let the sandbox send the secret to its destinations; the sandbox must not be running. env puts the
-        placeholder in that variable instead of one of the secret's name. no_env sets no variable, and then the sandbox
-        may be running or paused if a policy or a secret already puts it behind the proxy."""
+        """env names the placeholder variable. Only no_env works on a running or paused sandbox behind the proxy."""
         body = models.GrantRequest(env=env or UNSET, no_env=no_env or UNSET) if env or no_env else UNSET
         return _changed(
             self._transport,

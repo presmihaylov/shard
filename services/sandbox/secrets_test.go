@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/bundle"
@@ -22,7 +23,14 @@ const imageRoots = "-----BEGIN CERTIFICATE-----\nimage-root\n-----END CERTIFICAT
 func granted(t *testing.T, r *recorder, sb models.Sandbox, env ...string) (*sandbox.Service, layers, bundle.Bundle) {
 	t.Helper()
 
-	svc, l := newService(t, r, sb)
+	return grantedWith(t, r, sb, nil, env...)
+}
+
+// grantedWith is granted over a service that tune adjusts first.
+func grantedWith(t *testing.T, r *recorder, sb models.Sandbox, tune []func(*sandbox.Config), env ...string) (*sandbox.Service, layers, bundle.Bundle) {
+	t.Helper()
+
+	svc, l := newService(t, r, sb, tune...)
 	l.repo.stateDir = t.TempDir()
 
 	rootfs := filepath.Join(t.TempDir(), "rootfs")
@@ -448,31 +456,132 @@ func TestGrantSecretRefusesASecondSecretOfOnePlaceholder(t *testing.T) {
 // A grant with no variable writes nothing in the guest, so a live or paused sandbox already behind the proxy takes it at once, and gives it back.
 func TestAGrantWithNoVariableTakesALiveSandboxBehindTheProxy(t *testing.T) {
 	for name, sb := range map[string]models.Sandbox{"running": running(), "paused": pausedSandbox()} {
-		t.Run(name, func(t *testing.T) {
-			sb.Policy = "locked"
-			r := &recorder{}
-			svc, l, _ := granted(t, r, sb)
+		t.Run(name, func(t *testing.T) { grantAndUngrantLive(t, sb) })
+	}
+}
 
-			got, err := svc.GrantSecret(t.Context(), "sandbox1", "TOKEN", sandbox.GrantRequest{NoEnv: true})
-			if err != nil {
-				t.Fatalf("GrantSecret: %v", err)
-			}
-			variable, ok := got.SecretEnv["TOKEN"]
-			if !slices.Contains(got.Secrets, "TOKEN") || !ok || variable != "" {
-				t.Errorf("the record holds %v %v, want TOKEN with no variable", got.Secrets, got.SecretEnv)
-			}
-			if !slices.Contains(l.repo.sb.Secrets, "TOKEN") {
-				t.Errorf("the stored record holds %v", l.repo.sb.Secrets)
-			}
+// grantAndUngrantLive grants TOKEN with no variable to a sandbox a policy fronts and takes it back, on a host whose
+// rules cannot be reapplied: a sandbox that stays fronted changes no rule, so neither verb may report a failure.
+func grantAndUngrantLive(t *testing.T, sb models.Sandbox) {
+	t.Helper()
 
-			got, err = svc.UngrantSecret(t.Context(), "sandbox1", "TOKEN")
-			if err != nil {
-				t.Fatalf("UngrantSecret: %v", err)
+	sb.Policy = "locked"
+	r := &recorder{fail: []string{"net.Reapply"}}
+	svc, l, _ := granted(t, r, sb)
+
+	got, err := svc.GrantSecret(t.Context(), "sandbox1", "TOKEN", sandbox.GrantRequest{NoEnv: true})
+	if err != nil {
+		t.Fatalf("GrantSecret: %v", err)
+	}
+	if variable, ok := got.SecretEnv["TOKEN"]; !slices.Contains(got.Secrets, "TOKEN") || !ok || variable != "" {
+		t.Errorf("the record holds %v %v, want TOKEN with no variable", got.Secrets, got.SecretEnv)
+	}
+	if !slices.Contains(l.repo.sb.Secrets, "TOKEN") {
+		t.Errorf("the stored record holds %v", l.repo.sb.Secrets)
+	}
+
+	got, err = svc.UngrantSecret(t.Context(), "sandbox1", "TOKEN")
+	if err != nil {
+		t.Fatalf("UngrantSecret: %v", err)
+	}
+	if len(got.Secrets) != 0 || got.SecretEnv != nil {
+		t.Errorf("the record holds %v %v after the ungrant", got.Secrets, got.SecretEnv)
+	}
+	if slices.Contains(r.calls, "net.Reapply") {
+		t.Errorf("a sandbox that stayed fronted had its rules reapplied: %v", r.calls)
+	}
+}
+
+// A forced removal leaves the guest its custom placeholder; a grant of another secret under it waits for the ungrant.
+func TestAGrantWaitsForASecretRemovedWhileGrantedToBeUngranted(t *testing.T) {
+	svc, l, _ := granted(t, &recorder{}, stopped())
+	for _, name := range []string{"OLD", "NEW"} {
+		if _, err := l.secrets.Set(name, "value-of-"+name, []string{"api.example.com"}, "ghp_shared01"); err != nil {
+			t.Fatal(err)
+		}
+		if name == "OLD" {
+			grantNoEnv(t, svc, "OLD")
+			if err := l.secrets.Remove("OLD"); err != nil {
+				t.Fatal(err)
 			}
-			if len(got.Secrets) != 0 || got.SecretEnv != nil {
-				t.Errorf("the record holds %v %v after the ungrant", got.Secrets, got.SecretEnv)
-			}
-		})
+		}
+	}
+
+	_, err := svc.GrantSecret(t.Context(), "sandbox1", "NEW", sandbox.GrantRequest{NoEnv: true})
+	if !isRequestError(err) || !strings.Contains(err.Error(), "ungrant OLD") {
+		t.Fatalf("a grant beside a secret removed while granted = %v, want a refusal that names the ungrant", err)
+	}
+
+	if _, err := svc.UngrantSecret(t.Context(), "sandbox1", "OLD"); err != nil {
+		t.Fatalf("UngrantSecret: %v", err)
+	}
+	grantNoEnv(t, svc, "NEW")
+}
+
+// A set that would move the placeholder of a secret being granted onto one the sandbox holds waits out the grant,
+// then sees it and refuses, so one sandbox never holds two secrets of one placeholder.
+func TestAPlaceholderMoveWaitsOutAGrantAndIsRefused(t *testing.T) {
+	sb := stopped()
+	sb.Secrets = []string{"OLD"}
+	// The holders read no record until both secrets exist, as a store that knew them before the grant would.
+	var repo *fakeRepo
+	store, err := secret.New(filepath.Join(t.TempDir(), "secrets"), func(name string) ([]string, error) {
+		if repo != nil && slices.Contains(repo.sb.Secrets, name) {
+			return []string{"sandbox1"}, nil
+		}
+
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, l, _ := grantedWith(t, &recorder{}, sb, []func(*sandbox.Config){func(cfg *sandbox.Config) { cfg.Secrets = store }})
+	for name, placeholder := range map[string]string{"OLD": "ghp_shared01", "NEW": "ghp_other01"} {
+		if _, err := store.Set(name, "value-of-"+name, []string{"api.example.com"}, placeholder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo = l.repo
+
+	moved, early := raceAMoveIntoTheCommit(l.repo, store)
+	grantNoEnv(t, svc, "NEW")
+	if *early {
+		t.Fatal("the placeholder move landed between the grant's check and its record")
+	}
+
+	var held *secret.HeldError
+	if err := <-moved; !errors.As(err, &held) {
+		t.Errorf("the move after the grant = %v, want a refusal that names the holder", err)
+	}
+}
+
+// raceAMoveIntoTheCommit starts a set that moves NEW onto OLD's placeholder as the grant commits, and says whether it
+// finished before the commit did.
+func raceAMoveIntoTheCommit(repo *fakeRepo, store *secret.Store) (chan error, *bool) {
+	moved := make(chan error, 1)
+	early := new(bool)
+	repo.onUpdate = func() {
+		repo.onUpdate = nil
+		go func() {
+			_, err := store.Set("NEW", "value-of-NEW", nil, "ghp_shared01")
+			moved <- err
+		}()
+		select {
+		case err := <-moved:
+			*early = true
+			moved <- err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	return moved, early
+}
+
+func grantNoEnv(t *testing.T, svc *sandbox.Service, name string) {
+	t.Helper()
+
+	if _, err := svc.GrantSecret(t.Context(), "sandbox1", name, sandbox.GrantRequest{NoEnv: true}); err != nil {
+		t.Fatalf("GrantSecret %s: %v", name, err)
 	}
 }
 

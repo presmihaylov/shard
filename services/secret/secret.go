@@ -99,7 +99,7 @@ type record struct {
 type Store struct {
 	dir     string
 	holders Holders
-	// mu makes each write's read, checks and write one step, so a rotation never writes back what a set just replaced.
+	// mu makes each write's read, checks and write one step; Freeze holds it, so a placeholder move sees a grant made under it.
 	mu sync.Mutex
 }
 
@@ -271,6 +271,14 @@ func (s *Store) Get(name string) (Secret, error) {
 	}
 
 	return rec.public(name), nil
+}
+
+// Freeze runs fn while no set and no remove can land, so a placeholder check and the grant it allows see one store.
+func (s *Store) Freeze(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return fn()
 }
 
 // Redeem reads a secret and its value from one record, so a rotation can never pair one revision's destinations with

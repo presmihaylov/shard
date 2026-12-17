@@ -1779,27 +1779,29 @@ func TestCreateRefusesASecretEnvItCannotHonourBeforeThePull(t *testing.T) {
 		"two secrets of one placeholder":      {Secrets: []string{"A_TOKEN", "SAME_TOKEN"}},
 	}
 	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			r := &recorder{}
-			svc, l := newService(t, r, models.Sandbox{})
-			for _, secretName := range []string{"A_TOKEN", "B_TOKEN"} {
-				if _, err := l.secrets.Set(secretName, "value-of-"+secretName, []string{"api.example.com"}, ""); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if _, err := l.secrets.Set("SAME_TOKEN", "value-of-same", []string{"api.example.com"}, "mock-A_TOKEN"); err != nil {
-				t.Fatal(err)
-			}
+		t.Run(name, func(t *testing.T) { assertRefusedBeforeThePull(t, c) })
+	}
+}
 
-			req := alpine()
-			req.Secrets, req.SecretEnv, req.Env = c.Secrets, c.SecretEnv, c.Env
-			_, err := svc.Create(t.Context(), req)
-			if !isRequestError(err) {
-				t.Fatalf("create = %v, want a request error", err)
-			}
-			if slices.Contains(r.calls, "images.Pull") {
-				t.Errorf("a refused secret_env still cost a pull: %v", r.calls)
-			}
-		})
+// assertRefusedBeforeThePull creates over A_TOKEN, B_TOKEN and SAME_TOKEN, which shares A_TOKEN's placeholder, and
+// wants a request error that costs no pull.
+func assertRefusedBeforeThePull(t *testing.T, c sandbox.CreateRequest) {
+	t.Helper()
+
+	r := &recorder{}
+	svc, l := newService(t, r, models.Sandbox{})
+	for name, placeholder := range map[string]string{"A_TOKEN": "", "B_TOKEN": "", "SAME_TOKEN": "mock-A_TOKEN"} {
+		if _, err := l.secrets.Set(name, "value-of-"+name, []string{"api.example.com"}, placeholder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := alpine()
+	req.Secrets, req.SecretEnv, req.Env = c.Secrets, c.SecretEnv, c.Env
+	if _, err := svc.Create(t.Context(), req); !isRequestError(err) {
+		t.Fatalf("create = %v, want a request error", err)
+	}
+	if slices.Contains(r.calls, "images.Pull") {
+		t.Errorf("a refused secret_env still cost a pull: %v", r.calls)
 	}
 }

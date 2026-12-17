@@ -168,12 +168,14 @@ func checkSandbox(flags *flag.FlagSet, req sandbox.CreateRequest) error {
 	}
 
 	// An --env of the same name would either hide the placeholder or be hidden by it, and either is a surprise.
+	secretOf := make(map[string]string, len(req.Secrets))
+	for _, name := range req.Secrets {
+		secretOf[sandbox.SecretVariable(req.SecretEnv, name)] = name
+	}
 	for _, entry := range req.Env {
 		key, _, _ := strings.Cut(entry, "=")
-		for _, name := range req.Secrets {
-			if sandbox.SecretVariable(req.SecretEnv, name) == key {
-				return fmt.Errorf("--secret %s and --env %s name the same variable: the sandbox gets the placeholder as $%s, so drop the --env", name, key, key)
-			}
+		if name, ok := secretOf[key]; ok {
+			return fmt.Errorf("--secret %s and --env %s name the same variable: the sandbox gets the placeholder as $%s, so drop the --env", name, key, key)
 		}
 	}
 

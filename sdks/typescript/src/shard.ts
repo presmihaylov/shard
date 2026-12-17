@@ -204,11 +204,7 @@ export class Secrets {
     await this.transport.api.DELETE("/v0/secrets/{name}", { params: { path: { name }, query: { force: options.force || undefined } } });
   }
 
-  /**
-   * grant lets the sandbox send the secret to its destinations; the sandbox must not be running. env puts the placeholder
-   * in that variable instead of one of the secret's name. noEnv sets no variable, and then the sandbox may be running or
-   * paused if a policy or a secret already puts it behind the proxy.
-   */
+  /** env names the placeholder variable. Only noEnv works on a running or paused sandbox already behind the proxy. */
   grant(sandbox: SandboxRef, name: string, options: GrantOptions = {}): Promise<SandboxInfo> {
     const body = options.env || options.noEnv ? { env: options.env || undefined, no_env: options.noEnv || undefined } : undefined;
 
