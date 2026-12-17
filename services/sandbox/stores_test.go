@@ -208,6 +208,33 @@ func TestSecretRemoveRefusesWhileARecordDoesNotReadBack(t *testing.T) {
 	}
 }
 
+// any_destination is the store's every-host set, and a request that also names hosts is refused before the store.
+func TestSetSecretTakesAnyDestinationAlone(t *testing.T) {
+	secrets, err := secret.New(filepath.Join(t.TempDir(), "secrets"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := sandbox.NewStores(sandbox.StoresConfig{Repo: &fakeRepo{r: &recorder{}}, Secrets: secrets})
+
+	_, err = stores.SetSecret("TOKEN", sandbox.SecretRequest{Value: "synthetic-value", Destinations: []string{"a.example.com"}, AnyDestination: true})
+	if _, ok := errors.AsType[*sandbox.RequestError](err); !ok {
+		t.Errorf("SetSecret with both = %v, want a request error", err)
+	}
+	if _, err := secrets.Get("TOKEN"); !errors.Is(err, secret.ErrNotFound) {
+		t.Errorf("the refused set stored the secret: %v", err)
+	}
+
+	sec, err := stores.SetSecret("TOKEN", sandbox.SecretRequest{Value: "synthetic-value", AnyDestination: true})
+	if err != nil || !sec.AnyDestination || len(sec.Destinations) != 0 {
+		t.Errorf("SetSecret = %+v, %v, want every host", sec, err)
+	}
+
+	_, err = stores.SetSecret("OTHER", sandbox.SecretRequest{Value: "synthetic-value", Destinations: []string{"*"}})
+	if _, ok := errors.AsType[*sandbox.RequestError](err); !ok || !strings.Contains(err.Error(), "--any-destination") {
+		t.Errorf("SetSecret with a bare * = %v, want a request error that names the opt-in", err)
+	}
+}
+
 // The policy is stored by the time the holders are read, so the failure says so rather than leaving the
 // operator to guess whether it landed.
 func TestSetPolicySaysThePolicyLandedWhenItCannotTellWhoHoldsIt(t *testing.T) {

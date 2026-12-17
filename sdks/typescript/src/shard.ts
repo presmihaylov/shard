@@ -59,6 +59,8 @@ export interface PortOptions {
 export interface SecretOptions {
   value: string;
   destinations?: string[];
+  /** Send the value to every HTTPS host, never with destinations; a bare "*" destination is refused. */
+  anyDestination?: boolean;
   /** What the sandbox holds in the value's place; the daemon picks one when left out. */
   placeholder?: string;
 }
@@ -176,8 +178,8 @@ export class Secrets {
 
   /** set stores the secret, or replaces its value. A sandbox sees only the placeholder, and the proxy puts the value in; the SDK never reads the value back. */
   async set(name: string, options: SecretOptions): Promise<SecretInfo> {
-    const { value, destinations, placeholder } = options;
-    const body = { value, destinations, placeholder };
+    const { value, destinations, anyDestination, placeholder } = options;
+    const body = { value, destinations, any_destination: anyDestination || undefined, placeholder };
     const { data } = await this.transport.api.PUT("/v0/secrets/{name}", { params: { path: { name } }, body });
 
     return records.secretInfo(data);

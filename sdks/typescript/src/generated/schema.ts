@@ -1035,6 +1035,8 @@ export interface components {
             scopes: components["schemas"]["Scope"][];
         };
         Secret: {
+            /** @description The value goes to every host over HTTPS, and destinations is empty. */
+            any_destination?: boolean;
             destinations: string[];
             name: string;
             placeholder: string;
@@ -1042,7 +1044,9 @@ export interface components {
             updated_at: string;
         };
         SecretRequest: {
-            /** @description The hosts the secret goes to. The first put of a name needs one; a rotation with none keeps the old ones. */
+            /** @description Send the value to every host over HTTPS. A put that sets it names no destinations, and the policy still decides which hosts the sandbox reaches. */
+            any_destination?: boolean;
+            /** @description The hosts the secret goes to. The first put of a name needs one or any_destination; a rotation with neither keeps the old ones. A bare * is refused. */
             destinations?: string[];
             placeholder?: string;
             value: string;

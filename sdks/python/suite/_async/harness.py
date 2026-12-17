@@ -116,8 +116,12 @@ class AsyncContext:
         self.defer(f"remove policy {name}", lambda: self.shard.policies.remove(name))
         return policy
 
-    async def secret(self, name: str, value: str, destinations: Sequence[str]) -> None:
-        await self.shard.secrets.set(name, value=value, destinations=destinations)
+    async def secret(
+        self, name: str, value: str, destinations: Sequence[str] = (), *, any_destination: bool = False
+    ) -> None:
+        await self.shard.secrets.set(
+            name, value=value, destinations=destinations or None, any_destination=any_destination
+        )
         self.defer(f"remove secret {name}", lambda: self.shard.secrets.remove(name, force=True))
 
     async def snapshot(self, source: AsyncSandbox) -> Snapshot:

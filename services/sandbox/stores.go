@@ -27,6 +27,7 @@ type PolicyStore interface {
 // SecretStore is the part of secret.Store the secret verbs drive. No verb reads a value.
 type SecretStore interface {
 	Set(name, value string, destinations []string, placeholder string) (secret.Secret, error)
+	SetAnyDestination(name, value, placeholder string) (secret.Secret, error)
 	Get(name string) (secret.Secret, error)
 	List() ([]secret.Secret, error)
 	Remove(name string) error
@@ -110,8 +111,9 @@ type PolicyRequest struct {
 
 // SecretRequest is the body of a secret PUT. The value crosses the socket here and nowhere else.
 type SecretRequest struct {
-	Value        string   `json:"value" minLength:"1"`
-	Destinations []string `json:"destinations,omitempty" doc:"The hosts the secret goes to. The first put of a name needs one; a rotation with none keeps the old ones."`
+	Value          string   `json:"value" minLength:"1"`
+	Destinations   []string `json:"destinations,omitempty" doc:"The hosts the secret goes to. The first put of a name needs one or any_destination; a rotation with neither keeps the old ones. A bare * is refused."`
+	AnyDestination bool     `json:"any_destination,omitempty" doc:"Send the value to every host over HTTPS. A put that sets it names no destinations, and the policy still decides which hosts the sandbox reaches."`
 	// Placeholder overrides the default; empty on a rotation keeps the one the secret already has.
 	Placeholder string `json:"placeholder,omitempty"`
 }
@@ -271,7 +273,11 @@ func (s *Stores) SetSecret(name string, req SecretRequest) (secret.Secret, error
 		return secret.Secret{}, &RequestError{Err: fmt.Errorf("secret %s has no value", name)}
 	}
 
-	sec, err := s.cfg.Secrets.Set(name, req.Value, req.Destinations, req.Placeholder)
+	if req.AnyDestination && len(req.Destinations) != 0 {
+		return secret.Secret{}, &RequestError{Err: fmt.Errorf("secret %s names destinations and any_destination: it goes to the hosts it names or to every host, not both", name)}
+	}
+
+	sec, err := s.putSecret(name, req)
 	var held *secret.HeldError
 	if errors.As(err, &held) {
 		fix := "ungrant it first: a granted secret cannot change its placeholder"
@@ -288,6 +294,15 @@ func (s *Stores) SetSecret(name string, req SecretRequest) (secret.Secret, error
 	}
 
 	return sec, nil
+}
+
+// putSecret takes the opt-in at its word: only any_destination reaches the store's every-host set.
+func (s *Stores) putSecret(name string, req SecretRequest) (secret.Secret, error) {
+	if req.AnyDestination {
+		return s.cfg.Secrets.SetAnyDestination(name, req.Value, req.Placeholder)
+	}
+
+	return s.cfg.Secrets.Set(name, req.Value, req.Destinations, req.Placeholder)
 }
 
 func (s *Stores) Secrets() ([]secret.Secret, error) {

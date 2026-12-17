@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from useshards import ConflictError, NotFoundError
+from useshards import ConflictError, InvalidRequestError, NotFoundError
 
 from .._shared import equal, ok
 from .harness import Check, Context, rejects
@@ -58,7 +58,27 @@ def grant_ungrant(ctx: Context) -> None:
     equal((holder.exec(f"printenv {name}")).stdout, f"mock-{name}\n", "a create grants it too")
 
 
+def any_destination(ctx: Context) -> None:
+    name = ctx.variable("anywhere")
+    secret = value()
+    ctx.secret(name, secret, any_destination=True)
+    entry = next((each for each in (ctx.shard.secrets.list()).secrets if each.name == name), None)
+    if entry is None:
+        raise AssertionError("list holds the secret")
+    equal((entry.any_destination, entry.destinations), (True, ()), "list says the value goes to every host")
+    rotated = ctx.shard.secrets.set(name, value=f"{secret}-rotated")
+    ok(rotated.any_destination, "a rotation keeps every host")
+    rejects(
+        InvalidRequestError,
+        lambda: ctx.shard.secrets.set(name, value=secret, destinations=DESTINATIONS, any_destination=True),
+    )
+    rejects(InvalidRequestError, lambda: ctx.shard.secrets.set(ctx.variable("bare"), value=secret, destinations=("*",)))
+    listed = ctx.shard.secrets.set(name, value=secret, destinations=DESTINATIONS)
+    equal((listed.any_destination, listed.destinations), (False, DESTINATIONS), "a set with hosts replaces every host")
+
+
 CHECKS = [
     Check("secrets.set_list_remove", set_list_remove),
     Check("secrets.grant_ungrant", grant_ungrant),
+    Check("secrets.any_destination", any_destination),
 ]

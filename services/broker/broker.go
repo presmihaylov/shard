@@ -284,6 +284,9 @@ func (b *Broker) addresses() (map[netip.Addr]models.Sandbox, error) {
 }
 
 func granted(sec secret.Secret, host string) bool {
+	if sec.AnyDestination {
+		return true
+	}
 	for _, dest := range sec.Destinations {
 		if egress.MatchHost(dest, host) {
 			return true

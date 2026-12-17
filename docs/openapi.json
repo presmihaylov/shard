@@ -1503,6 +1503,10 @@
       "Secret": {
         "additionalProperties": false,
         "properties": {
+          "any_destination": {
+            "description": "The value goes to every host over HTTPS, and destinations is empty.",
+            "type": "boolean"
+          },
           "destinations": {
             "items": {
               "type": "string"
@@ -1531,8 +1535,12 @@
       "SecretRequest": {
         "additionalProperties": false,
         "properties": {
+          "any_destination": {
+            "description": "Send the value to every host over HTTPS. A put that sets it names no destinations, and the policy still decides which hosts the sandbox reaches.",
+            "type": "boolean"
+          },
           "destinations": {
-            "description": "The hosts the secret goes to. The first put of a name needs one; a rotation with none keeps the old ones.",
+            "description": "The hosts the secret goes to. The first put of a name needs one or any_destination; a rotation with neither keeps the old ones. A bare * is refused.",
             "items": {
               "type": "string"
             },

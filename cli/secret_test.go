@@ -331,6 +331,48 @@ func TestParseSecretSetTakesDestAsDestination(t *testing.T) {
 	}
 }
 
+// --any-destination is the one way to every host: it reaches the store, lists as * (any), and a bare * or both flags are refused.
+func TestSecretSetAnyDestinationRoundTrip(t *testing.T) {
+	var out bytes.Buffer
+
+	app, _ := newSecretApp(t, &out, "value-123456\n", &fakeLifecycleRepo{r: &recorder{}})
+
+	if err := app.Run(t.Context(), []string{"secret", "set", "--any-destination", "TOKEN"}); err != nil {
+		t.Fatalf("secret set --any-destination: %v", err)
+	}
+
+	out.Reset()
+	if err := app.Run(t.Context(), []string{"secret", "list"}); err != nil {
+		t.Fatalf("secret list: %v", err)
+	}
+	if !strings.Contains(out.String(), "* (any)") {
+		t.Errorf("list printed:\n%s\nwant * (any) for the every-host secret", out.String())
+	}
+
+	out.Reset()
+	if err := app.Run(t.Context(), []string{"secret", "list", "--format", "json"}); err != nil {
+		t.Fatalf("secret list: %v", err)
+	}
+	if !strings.Contains(out.String(), `"any_destination": true`) {
+		t.Errorf("list --format json printed:\n%s\nwant any_destination", out.String())
+	}
+
+	app, _ = newSecretApp(t, &out, "value-123456\n", &fakeLifecycleRepo{r: &recorder{}})
+	err := app.Run(t.Context(), []string{"secret", "set", "--destination", "*", "KEY"})
+	if err == nil || !strings.Contains(err.Error(), "--any-destination") {
+		t.Errorf("set with a bare * = %v, want a refusal that names --any-destination", err)
+	}
+
+	_, err = parseSecretSet([]string{"--any-destination", "--destination", "api.example.com", "KEY"})
+	if err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Errorf("parseSecretSet with both = %v, want a refusal", err)
+	}
+	opts, err := parseSecretSet([]string{"--any-destination", "KEY", "--", "-value"})
+	if err != nil || !opts.anyDestination || opts.value != "-value" {
+		t.Errorf("parseSecretSet = %+v, %v, want the opt-in and the guarded value", opts, err)
+	}
+}
+
 // Every other verb echoes the arguments it refused, but one of these is the secret value.
 func TestParseSecretSetCountsTooManyArgumentsWithoutTheValue(t *testing.T) {
 	_, err := parseSecretSet([]string{"--destination", "api.example.com", "KEY", "s3cr3t-value", "extra"})

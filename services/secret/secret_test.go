@@ -429,7 +429,7 @@ func TestSetRefusals(t *testing.T) {
 		{"port in destination", "KEY", "v-1234567", []string{"example.com:443"}, "", "no scheme"},
 		{"address destination", "KEY", "v-1234567", []string{"10.0.0.1"}, "", "is an address"},
 		{"bare label", "KEY", "v-1234567", []string{"localhost"}, "", "has no dot"},
-		{"bare wildcard", "KEY", "v-1234567", []string{"*"}, "", "has no dot"},
+		{"bare wildcard", "KEY", "v-1234567", []string{"*"}, "", "--any-destination"},
 		{"wildcard both labels", "KEY", "v-1234567", []string{"*.*"}, "", "past the leftmost label"},
 		{"wildcard apex only", "KEY", "v-1234567", []string{"*.com"}, "", "public suffix"},
 		{"wildcard over a public suffix", "KEY", "v-1234567", []string{"*.co.uk"}, "", "public suffix"},
@@ -749,5 +749,57 @@ func TestRedactFailsOnARecordItCannotRead(t *testing.T) {
 
 	if got, err := s.Redact("a line"); err == nil {
 		t.Errorf("redact over an unreadable record = %q, want an error, since that record may hold a value in the line", got)
+	}
+}
+
+// Every host is an explicit opt-in: a rotation keeps it, a list of hosts replaces it, and a bare * never reaches it.
+func TestAnyDestinationIsItsOwnOptIn(t *testing.T) {
+	s, _ := newStore(t)
+
+	sec, err := s.SetAnyDestination("TOKEN", "first-value-1", "")
+	if err != nil {
+		t.Fatalf("SetAnyDestination: %v", err)
+	}
+	if !sec.AnyDestination || len(sec.Destinations) != 0 || sec.Placeholder != "mock-TOKEN" {
+		t.Errorf("SetAnyDestination = %+v, want every host and no listed destination", sec)
+	}
+
+	if _, err := s.Set("TOKEN", "second-value-2", nil, ""); err != nil {
+		t.Fatalf("a rotation: %v", err)
+	}
+	if sec, err = s.Get("TOKEN"); err != nil || !sec.AnyDestination {
+		t.Errorf("the rotation dropped the opt-in: %+v, %v", sec, err)
+	}
+
+	if _, err := s.Set("TOKEN", "third-value-3", []string{"api.example.com"}, ""); err != nil {
+		t.Fatalf("a set with a host: %v", err)
+	}
+	if sec, err = s.Get("TOKEN"); err != nil || sec.AnyDestination || !slices.Equal(sec.Destinations, []string{"api.example.com"}) {
+		t.Errorf("a set with a host left %+v, %v, want that host alone", sec, err)
+	}
+
+	for _, dest := range []string{"*", "*.", "*.*"} {
+		_, err := s.Set("OTHER", "some-value-123", []string{"api.example.com", dest}, "")
+		if _, ok := errors.AsType[*InvalidError](err); !ok {
+			t.Errorf("Set(%q) = %v, want a refusal", dest, err)
+		}
+	}
+	if _, err := s.Set("OTHER", "some-value-123", []string{"*"}, ""); err == nil || !strings.Contains(err.Error(), "--any-destination") {
+		t.Errorf("a bare * = %v, want a refusal that names the opt-in", err)
+	}
+	if _, err := s.Get("OTHER"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a refused bare * stored the secret: %v", err)
+	}
+}
+
+// The guest still sees only the placeholder, so its rules hold for the every-host opt-in too.
+func TestAnyDestinationKeepsThePlaceholderRules(t *testing.T) {
+	s, _ := newStore(t)
+
+	if _, err := s.SetAnyDestination("TOKEN", "x-mock-TOKEN-x", ""); err == nil {
+		t.Error("an every-host secret took a value that holds its placeholder")
+	}
+	if _, err := s.SetAnyDestination("TOKEN", "some-value-123", "short"); err == nil {
+		t.Error("an every-host secret took a placeholder shorter than the rule")
 	}
 }

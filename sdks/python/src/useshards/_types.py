@@ -302,6 +302,8 @@ class SecretInfo:
     destinations: tuple[str, ...]
     placeholder: str
     updated_at: datetime.datetime
+    any_destination: bool = False
+    """The value goes to every HTTPS host, and destinations is empty."""
 
 
 @dataclass(frozen=True)
@@ -453,6 +455,7 @@ def secret_info(record: models.Secret) -> SecretInfo:
         destinations=tuple(record.destinations),
         placeholder=record.placeholder,
         updated_at=record.updated_at,
+        any_destination=record.any_destination is True,
     )
 
 
