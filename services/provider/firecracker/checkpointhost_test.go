@@ -13,6 +13,7 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/hostinfo"
 	"github.com/presmihaylov/shard/services/checkpointhost"
+	"github.com/presmihaylov/shard/services/provider/firecracker"
 	"github.com/presmihaylov/shard/services/supervisor"
 )
 
@@ -159,6 +160,12 @@ func TestAResumeOnAnotherKernelOrCPUIsRefusedByName(t *testing.T) {
 			c.change(&changed)
 			h.provider.SetHost(hostOf(changed))
 
+			// The orchestrator asks first, before it rebuilds the network, and gets the refusal the resume gives.
+			checked, ok := errors.AsType[*models.CheckpointIncompatibleError](h.provider.CheckResume(spec.ID, dir))
+			if !ok || len(checked.Changes) != 1 || checked.Changes[0].What != c.what {
+				t.Fatalf("CheckResume = %+v, want a refusal that names the %s alone", checked, c.what)
+			}
+			requireUntouched(t, h, spec, dir, before)
 			err := h.provider.Resume(t.Context(), spec.ID, dir)
 			refused, ok := errors.AsType[*models.CheckpointIncompatibleError](err)
 			if !ok || len(refused.Changes) != 1 || refused.Changes[0].What != c.what {
@@ -196,12 +203,49 @@ func TestACheckpointFromBeforeTheRecordResumesAsBefore(t *testing.T) {
 
 	t.Setenv(fakeVersionEnv, "1.18.0")
 	h.reopen(t)
+	// Nothing is compared, so a host that cannot be read must not fail the resume either.
+	h.provider.SetHost(func() (hostinfo.Host, error) {
+		return hostinfo.Host{}, errors.New("open /proc/cpuinfo: no such file or directory")
+	})
+	if err := h.provider.CheckResume(spec.ID, dir); err != nil {
+		t.Fatalf("CheckResume of a checkpoint with no host = %v, want nil", err)
+	}
 	if err := h.provider.Resume(t.Context(), spec.ID, dir); err != nil {
 		t.Fatalf("Resume of a checkpoint with no host = %v, want it resumed as before", err)
 	}
 	status, err := h.provider.Status(t.Context(), spec.ID)
 	if err != nil || !status.Alive() {
 		t.Fatalf("Status after the resume = %+v, %v, want alive", status, err)
+	}
+}
+
+// An upgrade that replaces the binary while the daemon copies it in runs as the copy, so the version a resume compares against is the copy's.
+func TestTheVersionAResumeComparesIsTheCopyTheJailsRun(t *testing.T) {
+	h := newHarness(t)
+	spec, dir := pauseOnFakeHost(t, h)
+	// The copy lands as firecracker under the provider's directory; by that name the binary answers as the upgrade.
+	binary := filepath.Join(t.TempDir(), "firecracker-on-disk")
+	script := "#!/bin/sh\ncase \"$0\" in */firecracker) echo 'Firecracker v1.18.0' ;; *) echo 'Firecracker v1.17.0' ;; esac\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.provider.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config := h.config()
+	config.Binary = binary
+	p, err := firecracker.New(config)
+	if err != nil {
+		t.Fatalf("New over the replaced binary: %v", err)
+	}
+	p.SetOwners(h.own, func(string, string, int, int) error { return nil })
+	p.SetCgroupRoot("")
+	p.SetHost(hostOf(fakeHost()))
+	h.provider = p
+
+	err = p.Resume(t.Context(), spec.ID, dir)
+	if refused, ok := errors.AsType[*models.CheckpointIncompatibleError](err); !ok || refused.Changes[0].Detail != "was firecracker 1.17.0, now firecracker 1.18.0" {
+		t.Fatalf("Resume of a 1.17.0 checkpoint under a 1.18.0 copy = %v, want the refusal", err)
 	}
 }
 

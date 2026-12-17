@@ -237,6 +237,26 @@ func (p *Provider) redial(m *machine, verb string) error {
 }
 
 // installStaged finishes a pause that crashed after its record: a staged checkpoint newer than the one in dir goes in, an older one goes.
+// winner is the save a resume loads: the staged one when a cut pause left a newer complete one beside dir. It writes nothing.
+func winner(dir string) (checkpoint, error) {
+	staged, err := readCheckpoint(dir + ".tmp")
+	if errors.Is(err, fs.ErrNotExist) {
+		return readCheckpoint(dir)
+	}
+	if err != nil {
+		return checkpoint{}, err
+	}
+	current, err := readCheckpoint(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return checkpoint{}, err
+	}
+	if err == nil && current.Pause >= staged.Pause {
+		return current, nil
+	}
+
+	return staged, nil
+}
+
 func installStaged(dir string) error {
 	tmp := dir + ".tmp"
 	staged, err := readCheckpoint(tmp)
@@ -273,19 +293,15 @@ func (p *Provider) Resume(ctx context.Context, id string, dir string) error {
 	if !r.Paused {
 		return fmt.Errorf("sandbox %s is not paused on %s", id, Name)
 	}
+	// The refusal comes before anything is touched, the staged save included, so the sandbox stays paused over both saves and its disk.
+	if err := p.CheckResume(id, dir); err != nil {
+		return err
+	}
 	if err := installStaged(dir); err != nil {
 		return fmt.Errorf("sandbox %s: %w", id, err)
 	}
 	snap, err := readCheckpoint(dir)
 	if err != nil {
-		return err
-	}
-	// The refusal comes before anything is touched, so the sandbox stays paused over its save and its disk.
-	now, err := p.host()
-	if err != nil {
-		return fmt.Errorf("sandbox %s: %w", id, err)
-	}
-	if err := checkpointhost.Check(id, Name, snap.Host, now); err != nil {
 		return err
 	}
 	// A shim still up under a paused record is what a pause that crashed before its end left, and the save is the truth.
@@ -326,6 +342,24 @@ func restoreDisk(id, dir, disk string) error {
 	}
 
 	return nil
+}
+
+// CheckResume answers the refusal Resume gives a save this Mac cannot load, and touches nothing, so the orchestrator asks before it builds the network.
+func (p *Provider) CheckResume(id, dir string) error {
+	snap, err := winner(dir)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+	// A save with no record loads as before, with no probe that could fail it.
+	if snap.Host == nil {
+		return nil
+	}
+	now, err := p.host()
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return checkpointhost.Check(id, Name, snap.Host, now)
 }
 
 // host is what a save leans on: Apple documents no restore across macOS releases, and the framework ships with macOS, so its build is the runtime.

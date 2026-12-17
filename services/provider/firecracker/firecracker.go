@@ -215,12 +215,6 @@ func New(cfg Config) (*Provider, error) {
 	if cfg.Binary == "" || cfg.Jailer == "" || cfg.Kernel == "" || cfg.Init == "" || cfg.Dir == "" || cfg.JailBase == "" || cfg.Dirs == nil || cfg.Checkpoints == nil {
 		return nil, errors.New("the firecracker provider needs a binary, a jailer, a kernel, a shard-init, a directory, a jail base, a state directory lookup and a checkpoint directory lookup")
 	}
-	// Every load turns the dirty-page log on, which only firecracker 1.13 and newer take (SHARD-458).
-	version, err := fcapi.CheckVersion(cfg.Binary)
-	if err != nil {
-		return nil, err
-	}
-
 	// The directory is the provider's own, so a fresh data root gets it here and not from every caller.
 	if err := os.MkdirAll(cfg.Dir, 0o750); err != nil {
 		return nil, fmt.Errorf("create the firecracker directory: %w", err)
@@ -235,6 +229,11 @@ func New(cfg Config) (*Provider, error) {
 	// The jailer copies the exec file into each jail with its mode, and the vmm runs it as a uid that owns nothing else.
 	exec := filepath.Join(cfg.Dir, execFile)
 	if err := copyIn(cfg.Binary, exec, 0o755); err != nil {
+		return nil, err
+	}
+	// Every load turns the dirty-page log on, which only firecracker 1.13 and newer take (SHARD-458); the copy is what runs, so an upgrade that lands mid-copy is the version read.
+	version, err := fcapi.CheckVersion(exec)
+	if err != nil {
 		return nil, err
 	}
 	kernel := filepath.Join(cfg.Dir, kernelFile)

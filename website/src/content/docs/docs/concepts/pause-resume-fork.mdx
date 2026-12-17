@@ -143,13 +143,15 @@ To keep a pool of warm sandboxes, prepare one sandbox, then fork it once for eac
 
 ## Upgrades and paused sandboxes
 
-The saved memory of a paused sandbox loads only under the runtime and on the host that saved it. So at each pause, shard records what the resume depends on:
+Shard resumes the saved memory of a paused sandbox only under the runtime and on the host that saved it. So at each pause, shard records what the resume depends on:
 
 | Provider | Recorded at the pause |
 | --- | --- |
 | `firecracker` | The Firecracker version, the host kernel release, the CPU model and its flags |
 | `vz` | The macOS version and build, and the chip |
 | `gvisor` | Nothing more: runsc writes its own version into the checkpoint and refuses a restore under another, which the daemon answers as `internal` |
+
+For Firecracker, the exact version match is shard's own rule. Firecracker versions its snapshot format apart from its releases and names no range of releases that load each other's snapshots.
 
 A resume compares that record with the host. If anything differs, the resume fails with `checkpoint_incompatible` and changes nothing. The sandbox stays paused, with its checkpoint and its files. The message names what changed:
 

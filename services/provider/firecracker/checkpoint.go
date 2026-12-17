@@ -322,11 +322,7 @@ func (p *Provider) Resume(ctx context.Context, id string, dir string) error {
 		return fmt.Errorf("sandbox %s: %w", id, err)
 	}
 	// The refusal comes before anything is touched, so the sandbox stays paused over its checkpoint and its disk.
-	now, err := p.host(p.version)
-	if err != nil {
-		return fmt.Errorf("sandbox %s: %w", id, err)
-	}
-	if err := checkpointhost.Check(id, Name, snap.Host, now); err != nil {
+	if err := p.checkHost(id, snap.Host); err != nil {
 		return err
 	}
 	m, err := p.lookup(ctx, id, stateDir, r)
@@ -434,7 +430,30 @@ func (p *Provider) restore(ctx context.Context, id, stateDir string, r record, d
 	return m, nil
 }
 
-// host is what a snapshot of a vmm of version leans on: Firecracker loads one only under the same version, host kernel and CPU model (docs/snapshotting/versioning.md).
+// CheckResume answers the refusal Resume gives a checkpoint this host cannot load, and touches nothing, so the orchestrator asks before it rebuilds the network.
+func (p *Provider) CheckResume(id, dir string) error {
+	snap, err := readCheckpoint(dir)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return p.checkHost(id, snap.Host)
+}
+
+// checkHost refuses a checkpoint saved under another vmm or host; one with no record loads as before, with no probe that could fail it.
+func (p *Provider) checkHost(id string, saved *checkpointhost.Host) error {
+	if saved == nil {
+		return nil
+	}
+	now, err := p.host(p.version)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return checkpointhost.Check(id, Name, saved, now)
+}
+
+// host is what a snapshot of a vmm of version leans on; shard requires an exact match because Firecracker guarantees no safe upgrade range (docs/snapshotting/versioning.md).
 func (p *Provider) host(version string) (checkpointhost.Host, error) {
 	h, err := p.readHost()
 	if err != nil {

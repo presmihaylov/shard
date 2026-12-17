@@ -2,8 +2,12 @@ package vzvm_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -157,10 +161,72 @@ func TestAResumeOnAnotherMacIsRefusedByItsCPU(t *testing.T) {
 	other.CPU = "Example Chip B"
 	h.provider.SetHost(macOf(other))
 
+	// The orchestrator asks first, before it builds the network, and gets the refusal the resume gives.
+	if checked, ok := errors.AsType[*models.CheckpointIncompatibleError](h.provider.CheckResume(spec.ID, snap)); !ok || checked.Changes[0].What != "host CPU" {
+		t.Fatalf("CheckResume on another Mac = %+v, want the host CPU refusal", checked)
+	}
 	err := h.provider.Resume(t.Context(), spec.ID, snap)
 	if refused, ok := errors.AsType[*models.CheckpointIncompatibleError](err); !ok || len(refused.Changes) != 1 || refused.Changes[0].What != "host CPU" {
 		t.Fatalf("Resume on another Mac = %v, want a refusal that names the host CPU alone", err)
 	}
+}
+
+// A cut pause can leave a newer complete save staged beside the last one, and a refused resume swaps and drops neither.
+func TestARefusedResumeLeavesTheStagedSaveAndTheLastOneAsTheyWere(t *testing.T) {
+	h := newHarness(t)
+	spec, snap := pauseOnFakeMac(t, h)
+	if err := h.provider.Resume(t.Context(), spec.ID, snap); err != nil {
+		t.Fatal(err)
+	}
+	// The second pause stands in for one a crash cut after its stage was complete and before its swap.
+	second := filepath.Join(t.TempDir(), "second")
+	if err := h.provider.Pause(t.Context(), spec.ID, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(second, snap+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	last, staged := digests(t, snap), digests(t, snap+".tmp")
+	updated := fakeMac()
+	updated.OS = "macOS 27.3 (26D50)"
+	h.provider.SetHost(macOf(updated))
+
+	if _, ok := errors.AsType[*models.CheckpointIncompatibleError](h.provider.CheckResume(spec.ID, snap)); !ok {
+		t.Fatal("CheckResume of the staged save from before the update did not refuse it")
+	}
+	if _, ok := errors.AsType[*models.CheckpointIncompatibleError](h.provider.Resume(t.Context(), spec.ID, snap)); !ok {
+		t.Fatal("Resume of the staged save from before the update did not refuse it")
+	}
+	if got := digests(t, snap); !maps.Equal(got, last) {
+		t.Errorf("the last save after the refusal is %v, want it as it was, %v", got, last)
+	}
+	if got := digests(t, snap+".tmp"); !maps.Equal(got, staged) {
+		t.Errorf("the staged save after the refusal is %v, want it as it was, %v", got, staged)
+	}
+}
+
+// digests is every file under dir by its sha256, which a byte-for-byte comparison of two moments reads.
+func digests(t *testing.T, dir string) map[string]string {
+	t.Helper()
+
+	sums := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		blob, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		sums[strings.TrimPrefix(path, dir)] = fmt.Sprintf("%x", sha256.Sum256(blob))
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sums
 }
 
 // A checkpoint from before the record names no host, so its resume is tried as before.
@@ -184,10 +250,13 @@ func TestACheckpointFromBeforeTheRecordResumesAsBefore(t *testing.T) {
 	if err := os.WriteFile(meta, legacy, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	updated := fakeMac()
-	updated.OS = "macOS 27.3 (26D50)"
-	h.provider.SetHost(macOf(updated))
-
+	// Nothing is compared, so a Mac that cannot be read must not fail the resume either.
+	h.provider.SetHost(func() (hostinfo.Host, error) {
+		return hostinfo.Host{}, errors.New("sysctl kern.osproductversion: operation not permitted")
+	})
+	if err := h.provider.CheckResume(spec.ID, snap); err != nil {
+		t.Fatalf("CheckResume of a checkpoint with no host = %v, want nil", err)
+	}
 	if err := h.provider.Resume(t.Context(), spec.ID, snap); err != nil {
 		t.Fatalf("Resume of a checkpoint with no host = %v, want it resumed as before", err)
 	}

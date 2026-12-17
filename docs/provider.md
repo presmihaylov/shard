@@ -240,7 +240,8 @@ copy reads a `/dev/urandom` byte of the saved key (SHARD-310). Apple documents a
 when the save does not fit the configuration, and promises nothing across macOS releases. So `pause`
 writes the macOS version and build, the arch and the chip into `checkpoint.json`, and `resume`
 refuses any change as `checkpoint_incompatible` before it touches the save, as Firecracker does
-below. The three resource bounds below hold
+below. Where a cut pause left a newer complete save staged beside the last one, the check reads the
+save the resume would load and installs it only once that save passes. The three resource bounds below hold
 on the container substrates. `vz` has no host cgroup, and `firecracker` has one for memory only, so
 each section says what the VM does instead.
 
@@ -362,20 +363,23 @@ limit is that the vmm's state names each drive by its path in the jail, so a loa
 sandbox's own `overlay.raw`. A checkpoint taken before the jail existed names host paths instead, and
 `resume` refuses it. To recover, start the sandbox and pause it again.
 
-A checkpoint loads only under the Firecracker and on the host that wrote it. Firecracker promises no
-range: each version reads only its own snapshot format (`docs/snapshotting/versioning.md`), a load
-across host kernels is unstable, and one across CPU models is not supported unless the CPU features
-the guest sees are the same (`docs/snapshotting/snapshot-support.md`). So `pause` writes into
-`checkpoint.json` the version the vmm answers on `GET /`, the host kernel release, the arch, and the
-CPU model and flags from `/proc/cpuinfo`. `resume` compares them with the binary the daemon runs and
-the host before it touches anything, and any difference is a `models.CheckpointIncompatibleError`,
+Shard resumes a checkpoint only under the Firecracker version and on the host that wrote it. That
+exact match is shard's policy, not a Firecracker rule. Firecracker versions its snapshot data format
+apart from its own releases and checks only that format on a load
+(`docs/snapshotting/versioning.md`), so it guarantees no range of releases that a checkpoint is safe
+across. A load across host kernels is unstable, and one across CPU models is not supported unless
+the CPU features the guest sees are the same (`docs/snapshotting/snapshot-support.md`). So `pause`
+writes into `checkpoint.json` the version the vmm answers on `GET /`, the host kernel release, the
+arch, and the CPU model and flags from `/proc/cpuinfo`. `resume` compares them with the version of
+the daemon's copy of the binary, the one every jail runs, and with the host. It does so before the
+orchestrator builds the network again and before the provider touches anything, and any difference is a `models.CheckpointIncompatibleError`,
 which the API answers as 409 `checkpoint_incompatible` naming each change. The sandbox stays paused,
 and a `stop` and a `start` boot a fresh vmm over its own `overlay.raw`, which holds the files of the
 pause. The record names the vmm's version, not the binary's, because a vmm adopted across a daemon
 restart keeps the binary it was spawned from. A checkpoint from before the record, and a fork's
-capture, carry none and load as before. Refusing them would strand every paused sandbox on an
-upgrade of shard alone, which changes neither Firecracker nor the kernel, and a format Firecracker
-cannot read still fails the load itself.
+capture, carry none and load as before, with no read of the host. Refusing them would strand every
+paused sandbox on an upgrade of shard alone, which changes neither Firecracker nor the kernel, and a
+format Firecracker cannot read still fails the load itself.
 
 Every writable drive runs with the cache type `Writeback`, so a guest `fsync` returns only once the
 vmm has flushed the data to the host disk. The firecracker default, `Unsafe`, drops the flush. The
