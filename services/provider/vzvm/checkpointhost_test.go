@@ -186,6 +186,8 @@ func TestARefusedResumeLeavesTheStagedSaveAndTheLastOneAsTheyWere(t *testing.T) 
 	if err := os.Rename(second, snap+".tmp"); err != nil {
 		t.Fatal(err)
 	}
+	// The installed save names no host and would pass, so only a check of the staged one refuses.
+	dropHost(t, snap)
 	last, staged := digests(t, snap), digests(t, snap+".tmp")
 	updated := fakeMac()
 	updated.OS = "macOS 27.3 (26D50)"
@@ -202,6 +204,29 @@ func TestARefusedResumeLeavesTheStagedSaveAndTheLastOneAsTheyWere(t *testing.T) 
 	}
 	if got := digests(t, snap+".tmp"); !maps.Equal(got, staged) {
 		t.Errorf("the staged save after the refusal is %v, want it as it was, %v", got, staged)
+	}
+}
+
+// dropHost makes the save in dir one from before the record, which names no host.
+func dropHost(t *testing.T, dir string) {
+	t.Helper()
+
+	meta := filepath.Join(dir, "checkpoint.json")
+	blob, err := os.ReadFile(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(blob, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "host")
+	legacy, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(meta, legacy, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -233,23 +258,7 @@ func digests(t *testing.T, dir string) map[string]string {
 func TestACheckpointFromBeforeTheRecordResumesAsBefore(t *testing.T) {
 	h := newHarness(t)
 	spec, snap := pauseOnFakeMac(t, h)
-	meta := filepath.Join(snap, "checkpoint.json")
-	blob, err := os.ReadFile(meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(blob, &fields); err != nil {
-		t.Fatal(err)
-	}
-	delete(fields, "host")
-	legacy, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(meta, legacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dropHost(t, snap)
 	// Nothing is compared, so a Mac that cannot be read must not fail the resume either.
 	h.provider.SetHost(func() (hostinfo.Host, error) {
 		return hostinfo.Host{}, errors.New("sysctl kern.osproductversion: operation not permitted")
