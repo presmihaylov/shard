@@ -63,6 +63,18 @@ func answer(status int, body string) http.HandlerFunc {
 	}
 }
 
+// graceResponses serves record as the one listed sandbox, and as the inspected one with its egress.
+func graceResponses(record string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v0/sandboxes" {
+			answer(http.StatusOK, `{"sandboxes":[`+record+`]}`)(w, r)
+
+			return
+		}
+		answer(http.StatusOK, strings.TrimSuffix(record, "}")+`,"egress":{"missing":true}}`)(w, r)
+	}
+}
+
 func TestVersionReadsWhatTheDaemonReports(t *testing.T) {
 	c := serve(t, shortRoot(t), answer(http.StatusOK, `{"version":"v-test"}`))
 
@@ -83,15 +95,7 @@ func TestReadsTellAGraceADaemonLeftOutFromAnExplicitZero(t *testing.T) {
 		{name: "named", field: `,"stop_grace_seconds":90`, want: 90},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			record := `{"id":"sb-1","state":"running"` + c.field + `}`
-			cl := serve(t, shortRoot(t), func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v0/sandboxes" {
-					answer(http.StatusOK, `{"sandboxes":[`+record+`]}`)(w, r)
-
-					return
-				}
-				answer(http.StatusOK, strings.TrimSuffix(record, "}")+`,"egress":{"missing":true}}`)(w, r)
-			})
+			cl := serve(t, shortRoot(t), graceResponses(`{"id":"sb-1","state":"running"`+c.field+`}`))
 
 			list, err := cl.ListSandboxes(t.Context(), false)
 			if err != nil || len(list.Sandboxes) != 1 || list.Sandboxes[0].StopGraceSeconds != c.want {
