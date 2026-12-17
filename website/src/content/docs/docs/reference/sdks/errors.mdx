@@ -77,6 +77,7 @@ Both SDKs export the same classes from `useshards`. Every error from the server,
 | `PermissionDeniedError` | 403 | The key's scopes do not cover the request, or the request is for the server's host only. |
 | `NotFoundError` | 404 | The sandbox, snapshot, command, process, file, secret or policy does not exist. |
 | `ConflictError` | 409 | The request conflicts with the current state, such as a snapshot of a running sandbox. |
+| `CheckpointIncompatibleError` | 409 | A subclass of `ConflictError`: the runtime or the host changed since the pause, so `resume()` cannot load the saved memory. Stop the sandbox and start it to boot it from its disk. |
 | `UnsupportedError` | 409 | The provider does not support the verb. The message names the provider and the verb. |
 | `ServerError` | 5xx | The daemon or the provider failed. |
 
@@ -89,6 +90,7 @@ The text of an `APIError` is `<status> <code>: <message>`. Match on `code` rathe
 [Errors and exit codes](/docs/reference/errors/#error-codes) lists every code the daemon sends, with its status and the requests that cause it. The SDK picks the class from the code first, then from the status:
 
 - `unsupported` raises `UnsupportedError`.
+- `checkpoint_incompatible` raises `CheckpointIncompatibleError`.
 - `command_not_started` raises `CommandNotStartedError`.
 - Any other code raises the subclass for its status, from the table above. For example, `sandbox_live` (409) raises `ConflictError`, and `exec_limit` (429) raises a plain `APIError`.
 

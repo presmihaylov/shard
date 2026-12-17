@@ -34,6 +34,7 @@ export type { TerminalSize } from "./wire.js";
 export {
   APIError,
   AuthenticationError,
+  CheckpointIncompatibleError,
   CommandNotStartedError,
   ConfigurationError,
   ConflictError,

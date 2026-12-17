@@ -70,6 +70,9 @@ export class InvalidRequestError extends APIError {}
 /** ConflictError is a 409: the request does not fit the current state, as a snapshot of a running sandbox. */
 export class ConflictError extends APIError {}
 
+/** CheckpointIncompatibleError is a resume refused because the runtime or the host changed since the pause. Stop the sandbox and start it again to boot it from its disk. */
+export class CheckpointIncompatibleError extends ConflictError {}
+
 /** UnsupportedError is a verb the provider does not have. The message names the provider and the verb. */
 export class UnsupportedError extends APIError {}
 
@@ -100,6 +103,7 @@ const codeStatus: ReadonlyMap<string, number> = new Map([
   ["sandbox_live", 409],
   ["sandbox_failed", 409],
   ["no_checkpoint", 409],
+  ["checkpoint_incompatible", 409],
   ["unsupported", 409],
   ["in_use", 409],
   ["name_taken", 409],
@@ -136,6 +140,9 @@ export function failureError(code: string, detail: string): APIError {
 function classified(status: number, code: string, detail: string, holders?: string[]): APIError {
   if (code === "unsupported") {
     return new UnsupportedError(status, code, detail, holders);
+  }
+  if (code === "checkpoint_incompatible") {
+    return new CheckpointIncompatibleError(status, code, detail, holders);
   }
   const Class = byStatus.get(status) ?? (status >= 500 ? ServerError : APIError);
 

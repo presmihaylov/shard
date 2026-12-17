@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // ErrUnsupported is the sentinel behind every refused verb. Match it with errors.Is.
@@ -130,6 +131,53 @@ func (e *LostError) Unwrap() error { return e.Err }
 
 func (e *LostError) Public() string {
 	return fmt.Sprintf("sandbox %s is lost; remove it and create another sandbox", e.Sandbox)
+}
+
+// CheckpointChange is one thing a resume leans on that differs from what the pause recorded.
+type CheckpointChange struct {
+	// What names it, the one part a public route answers: the runtime, the host kernel, the host CPU.
+	What string
+	// Detail is what it was at the pause and what it is now, which can name host configuration.
+	Detail string
+}
+
+// CheckpointIncompatibleError is a resume refused before it changed anything, because the runtime or the host is no longer the one the pause saved the memory under.
+type CheckpointIncompatibleError struct {
+	Sandbox  string
+	Provider string
+	Changes  []CheckpointChange
+}
+
+func (e *CheckpointIncompatibleError) Error() string {
+	parts := make([]string, 0, len(e.Changes))
+	for _, c := range e.Changes {
+		parts = append(parts, fmt.Sprintf("the %s changed since its pause (%s)", c.What, c.Detail))
+	}
+
+	return fmt.Sprintf("sandbox %s cannot resume on %s: %s: %s", e.Sandbox, e.Provider, strings.Join(parts, ", and "), e.fix())
+}
+
+// Public names what changed and leaves out its values, which are host configuration.
+func (e *CheckpointIncompatibleError) Public() string {
+	whats := make([]string, 0, len(e.Changes))
+	for _, c := range e.Changes {
+		whats = append(whats, "the "+c.What)
+	}
+
+	return fmt.Sprintf("sandbox %s cannot resume on %s: %s changed since its pause: %s", e.Sandbox, e.Provider, joinAnd(whats), e.fix())
+}
+
+func (e *CheckpointIncompatibleError) fix() string {
+	return fmt.Sprintf("stop it with shard stop %s, then start it with shard start %s, which boots it from its disk without the memory the pause saved", e.Sandbox, e.Sandbox)
+}
+
+// joinAnd lists words as a sentence does: a, b and c.
+func joinAnd(words []string) string {
+	if len(words) < 2 {
+		return strings.Join(words, "")
+	}
+
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 // ErrProcessRunning is a StartProcess of a name the guest still runs or restarts.

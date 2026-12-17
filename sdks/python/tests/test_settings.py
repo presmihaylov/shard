@@ -12,6 +12,7 @@ from useshards._config import PLAIN_WARNING, resolve
 from useshards._wire import STDERR, STDOUT
 from useshards.errors import (
     APIError,
+    CheckpointIncompatibleError,
     CommandNotStartedError,
     ConfigurationError,
     ConflictError,
@@ -141,6 +142,15 @@ def test_refusal_by_code_then_status() -> None:
     assert isinstance(
         api_error(409, b'{"error":{"code":"unsupported","message":"sysbox has no pause"}}'), UnsupportedError
     )
+
+
+def test_a_checkpoint_from_another_host_is_its_own_conflict() -> None:
+    body = b'{"error":{"code":"checkpoint_incompatible","message":"sandbox web cannot resume on firecracker"}}'
+    err = api_error(409, body)
+    assert isinstance(err, CheckpointIncompatibleError)
+    assert isinstance(err, ConflictError), "a caller that catches every conflict still catches it"
+    assert (err.status, err.code) == (409, "checkpoint_incompatible")
+    assert isinstance(failure_error("checkpoint_incompatible", "m"), CheckpointIncompatibleError)
 
 
 def test_refusal_that_is_not_json() -> None:

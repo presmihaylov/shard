@@ -185,6 +185,10 @@ func TestAdoptFindsTheRunningVmmAndKillEndsIt(t *testing.T) {
 	if again != info {
 		t.Fatalf("Adopt reported %+v, want %+v", again, info)
 	}
+	// A checkpoint records the version of the vmm that wrote it, which GET / names.
+	if info.Version != "0.0.0" {
+		t.Errorf("the vmm's version = %q, want the 0.0.0 the fake answers on GET /", info.Version)
+	}
 	if _, err := adopted.Connect(echoPort); err != nil {
 		t.Fatalf("Connect over the adopted client = %v", err)
 	}

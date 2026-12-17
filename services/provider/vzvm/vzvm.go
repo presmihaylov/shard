@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/hostinfo"
 	"github.com/presmihaylov/shard/pkg/netstack"
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/pkg/vz"
 	"github.com/presmihaylov/shard/services/bundle"
+	"github.com/presmihaylov/shard/services/checkpointhost"
 	"github.com/presmihaylov/shard/services/supervisor"
 )
 
@@ -114,6 +116,8 @@ var _ models.Provider = (*Provider)(nil)
 type Provider struct {
 	cfg    Config
 	initrd string
+	// readHost reports the macOS build and the CPU a save is written and restored on; a test swaps it for a host that changed.
+	readHost func() (hostinfo.Host, error)
 
 	mu sync.Mutex
 	// machines is every shim this daemon has spoken to; a shim it has not is adopted by its socket.
@@ -139,7 +143,7 @@ func New(cfg Config) (*Provider, error) {
 		cfg.Log = log.New(io.Discard, "", 0)
 	}
 
-	return &Provider{cfg: cfg, initrd: initrd, machines: map[string]*machine{}, unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{}}, nil
+	return &Provider{cfg: cfg, initrd: initrd, readHost: hostinfo.Read, machines: map[string]*machine{}, unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{}}, nil
 }
 
 func (p *Provider) Name() string { return Name }
@@ -217,6 +221,8 @@ type checkpoint struct {
 	Roots     *bundle.Roots    `json:"roots,omitempty"`
 	Resources models.Resources `json:"resources"`
 	Run       supervisor.Base  `json:"run"`
+	// Host is the macOS and the Mac a pause saved under, which a resume must match; a fork's capture and a pause from before the record have none.
+	Host *checkpointhost.Host `json:"host,omitempty"`
 }
 
 func (p *Provider) dir(id string) (string, error) {

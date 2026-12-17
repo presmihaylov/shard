@@ -8,6 +8,7 @@ from collections.abc import Mapping
 __all__ = [
     "APIError",
     "AuthenticationError",
+    "CheckpointIncompatibleError",
     "CommandNotStartedError",
     "ConfigurationError",
     "ConflictError",
@@ -97,6 +98,11 @@ class ConflictError(APIError):
     """409: the request does not fit the current state, as a snapshot of a running sandbox."""
 
 
+class CheckpointIncompatibleError(ConflictError):
+    """A resume refused because the runtime or the host changed since the pause. Stop the sandbox and start it
+    again to boot it from its disk."""
+
+
 class UnsupportedError(APIError):
     """The provider has no such verb. The message names the provider and the verb."""
 
@@ -127,6 +133,7 @@ _CODE_STATUS: Mapping[str, int] = {
     "sandbox_live": 409,
     "sandbox_failed": 409,
     "no_checkpoint": 409,
+    "checkpoint_incompatible": 409,
     "unsupported": 409,
     "in_use": 409,
     "name_taken": 409,
@@ -157,6 +164,8 @@ def failure_error(code: str, message: str) -> APIError:
 def _classified(status: int, code: str, message: str, holders: list[str] | None = None) -> APIError:
     if code == "unsupported":
         return UnsupportedError(status, code, message, holders)
+    if code == "checkpoint_incompatible":
+        return CheckpointIncompatibleError(status, code, message, holders)
     cls = _CLASSES.get(status, ServerError if status >= 500 else APIError)
     return cls(status, code, message, holders)
 

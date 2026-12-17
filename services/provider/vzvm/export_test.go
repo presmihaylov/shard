@@ -6,8 +6,14 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/hostinfo"
 	"github.com/presmihaylov/shard/pkg/vz"
 )
+
+// SetHost stands in for the macOS build and the CPU the host reports, which a test cannot change under itself.
+func (p *Provider) SetHost(read func() (hostinfo.Host, error)) {
+	p.readHost = read
+}
 
 // SupervisorFailedFile holds shard-init's reason for its own death, which a test turns into a fifo to hold the report's write.
 const SupervisorFailedFile = supervisorFailedFile

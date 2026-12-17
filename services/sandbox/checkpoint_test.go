@@ -497,6 +497,46 @@ func TestResumeKeepsTheRecordPausedWhenTheProviderFails(t *testing.T) {
 	}
 }
 
+// A checkpoint the host can no longer load is refused by type, the sandbox stays paused, and a stop and a start bring it back cold.
+func TestAResumeRefusedForAChangedHostKeepsThePauseAndAStopAndStartBringItBack(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "checkpoint.img"), []byte("memory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paused := pausedSandbox()
+	paused.Checkpoint = dir
+	svc, l := newService(t, &recorder{}, paused)
+	l.repo.checkpointDir = dir
+	l.provider.status = models.Status{}
+	l.provider.resumeErr = &models.CheckpointIncompatibleError{Sandbox: "sandbox1", Provider: "fake", Changes: []models.CheckpointChange{{What: "host kernel", Detail: "was 6.1.0-28-amd64, now 6.1.0-31-amd64"}}}
+
+	_, err := svc.Resume(t.Context(), "web")
+	refused, ok := errors.AsType[*models.CheckpointIncompatibleError](err)
+	if !ok {
+		t.Fatalf("resume = %v, want a CheckpointIncompatibleError", err)
+	}
+	if refused.Sandbox != "web" || !strings.Contains(err.Error(), "shard stop web, then start it with shard start web") {
+		t.Errorf("the refusal %q names %q, want the name the caller knows", err, refused.Sandbox)
+	}
+	if sb := l.repo.sb; sb.State != models.StatePaused || sb.Checkpoint != dir {
+		t.Fatalf("the record is %s with checkpoint %q after the refusal, want paused with its checkpoint", sb.State, sb.Checkpoint)
+	}
+
+	if _, err := svc.Stop(t.Context(), "web"); err != nil {
+		t.Fatalf("stop of the paused sandbox: %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the checkpoint survived the stop: %v", err)
+	}
+	sb, err := svc.Start(t.Context(), "web")
+	if err != nil {
+		t.Fatalf("start after the stop: %v", err)
+	}
+	if sb.State != models.StateRunning || !l.provider.started {
+		t.Errorf("start answered %s with the provider started %v, want a cold start of the substrate", sb.State, l.provider.started)
+	}
+}
+
 // The sandbox is up when the rules fail, and only stop ends one, so the record must say running.
 func TestResumeRecordsTheSandboxWhenTheRulesFail(t *testing.T) {
 	svc, l := newService(t, &recorder{fail: []string{"net.Reapply"}}, pausedSandbox())

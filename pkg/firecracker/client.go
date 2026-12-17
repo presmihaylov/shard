@@ -345,7 +345,7 @@ func (c *Client) StatePinned(ctx context.Context) (Info, *pidpin.Process, error)
 	err = request(ctx, conn, http.MethodGet, "/", nil, &got)
 	// Only a peer that still holds the connection answers or lets the request time out, so either way it outlived the pin, which is therefore that vmm.
 	if err == nil {
-		return Info{State: got.State, PID: pid}, pin, nil
+		return Info{State: got.State, PID: pid, Version: got.Version}, pin, nil
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return Info{PID: pid}, pin, err
@@ -362,7 +362,7 @@ func (c *Client) State(ctx context.Context) (Info, error) {
 		return Info{PID: pid}, err
 	}
 
-	return Info{State: got.State, PID: pid}, nil
+	return Info{State: got.State, PID: pid, Version: got.Version}, nil
 }
 
 // Kill ends the vmm by the pid behind its socket, the only forced stop firecracker has; a socket nobody listens on is already ended.

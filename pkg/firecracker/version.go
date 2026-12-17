@@ -26,14 +26,20 @@ func (v version) older(than version) bool {
 
 var versionLine = regexp.MustCompile(`Firecracker v(\d+)\.(\d+)\.(\d+)`)
 
-// CheckVersion refuses a firecracker binary older than 1.13.0, by the version the binary names itself.
-func CheckVersion(binary string) error {
+// versionWord is the whole version the binary names itself, a suffix such as -dev included, as GET / names it in vmm_version.
+var versionWord = regexp.MustCompile(`Firecracker v(\S+)`)
+
+// CheckVersion refuses a firecracker binary older than 1.13.0, by the version the binary names itself, and answers that version as Info.Version words it.
+func CheckVersion(binary string) (string, error) {
 	out, err := exec.Command(binary, "--version").Output()
 	if err != nil {
-		return fmt.Errorf("read the version of %s: %w", binary, err)
+		return "", fmt.Errorf("read the version of %s: %w", binary, err)
+	}
+	if err := CheckVersionOutput(binary, out); err != nil {
+		return "", err
 	}
 
-	return CheckVersionOutput(binary, out)
+	return versionWord.FindStringSubmatch(string(out))[1], nil
 }
 
 // CheckVersionOutput is CheckVersion over what binary --version already printed.

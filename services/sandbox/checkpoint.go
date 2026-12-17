@@ -267,6 +267,11 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 	}
 
 	if err := s.cfg.Provider.Resume(ctx, id, sb.Checkpoint); err != nil {
+		// The provider knows the sandbox by its id, and the stop and start the refusal names take the name the caller knows.
+		if refused, ok := errors.AsType[*models.CheckpointIncompatibleError](err); ok {
+			refused.Sandbox = nameOf(id, sb)
+		}
+
 		return models.Sandbox{}, imageGone(nameOf(id, sb), sb.Image, sb.Digest, "resume", errors.Join(err, Reconcile(ctx, s.cfg.Repo, s.cfg.Provider, id, true)))
 	}
 
