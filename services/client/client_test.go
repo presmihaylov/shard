@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,46 @@ func TestVersionReadsWhatTheDaemonReports(t *testing.T) {
 	got, err := c.Version(t.Context())
 	if err != nil || got.Version != "v-test" {
 		t.Errorf("Version = %+v, %v; want v-test", got, err)
+	}
+}
+
+// A daemon from before the stop grace leaves it out and waits 30 seconds, so only an explicit 0 may read as an immediate kill.
+func TestReadsTellAGraceADaemonLeftOutFromAnExplicitZero(t *testing.T) {
+	for _, c := range []struct {
+		name, field string
+		want        int
+	}{
+		{name: "left out", want: 30},
+		{name: "explicit zero", field: `,"stop_grace_seconds":0`},
+		{name: "named", field: `,"stop_grace_seconds":90`, want: 90},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			record := `{"id":"sb-1","state":"running"` + c.field + `}`
+			cl := serve(t, shortRoot(t), func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v0/sandboxes" {
+					answer(http.StatusOK, `{"sandboxes":[`+record+`]}`)(w, r)
+
+					return
+				}
+				answer(http.StatusOK, strings.TrimSuffix(record, "}")+`,"egress":{"missing":true}}`)(w, r)
+			})
+
+			list, err := cl.ListSandboxes(t.Context(), false)
+			if err != nil || len(list.Sandboxes) != 1 || list.Sandboxes[0].StopGraceSeconds != c.want {
+				t.Errorf("list = %+v, %v; want one sandbox whose grace is %d", list.Sandboxes, err, c.want)
+			}
+			got, err := cl.GetSandbox(t.Context(), "sb-1")
+			if err != nil || got.ID != "sb-1" || got.StopGraceSeconds != c.want || got.Egress == nil || !got.Egress.Missing {
+				t.Errorf("inspect = %+v, %v; want sb-1 with grace %d and its egress", got, err, c.want)
+			}
+		})
+	}
+}
+
+// Inspection decodes its embedded Sandbox and its own fields apart, so a field it gains needs its UnmarshalJSON to read it.
+func TestInspectionDecodesEveryFieldBesideTheSandbox(t *testing.T) {
+	if n := reflect.TypeFor[api.Inspection]().NumField(); n != 2 {
+		t.Fatalf("Inspection has %d fields, want Sandbox and Egress; teach its UnmarshalJSON the new one, then this count", n)
 	}
 }
 

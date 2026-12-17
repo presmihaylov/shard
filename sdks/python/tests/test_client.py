@@ -470,6 +470,18 @@ def test_create_sends_a_stop_grace_of_0_and_leaves_none_to_the_daemon(daemon: Fa
     assert [each.get("stop_grace_seconds") for each in creates] == [0, None]
 
 
+def test_a_grace_a_daemon_left_out_reads_30_and_an_explicit_0_stays_0(daemon: FakeDaemon, shard: Shard) -> None:
+    daemon.routes[("GET", "/v0/sandboxes/sb")] = (200, SANDBOX)
+    assert shard.get("sb").info.stop_grace_seconds == 30
+    daemon.routes[("GET", "/v0/sandboxes/sb")] = (200, {**SANDBOX, "stop_grace_seconds": 0})
+    assert shard.get("sb").info.stop_grace_seconds == 0
+    daemon.routes[("GET", "/v0/sandboxes")] = (
+        200,
+        {"sandboxes": [SANDBOX, {**SANDBOX, "id": "sb-2", "stop_grace_seconds": 0}], "next": None},
+    )
+    assert [each.info.stop_grace_seconds for each in shard.list().sandboxes] == [30, 0]
+
+
 def test_logs_and_egress_log(daemon: FakeDaemon, shard: Shard) -> None:
     daemon.routes[("GET", "/v0/sandboxes/sb/processes/web/logs")] = (200, b"hello \xff")
     daemon.routes[("GET", "/v0/sandboxes/sb/egress-log")] = (200, [EGRESS_RECORD])

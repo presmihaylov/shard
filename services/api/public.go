@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -57,6 +58,34 @@ type Event struct {
 	Layer     int    `json:"layer,omitempty"`
 	Bytes     int64  `json:"bytes,omitempty"`
 	Present   bool   `json:"present,omitempty"`
+}
+
+// UnmarshalJSON reads a daemon from before the stop grace, which leaves it out and waits the default, without turning that into an immediate kill.
+func (s *Sandbox) UnmarshalJSON(data []byte) error {
+	type plain Sandbox
+	out := plain{StopGraceSeconds: int(models.StopGrace / time.Second)}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	*s = Sandbox(out)
+
+	return nil
+}
+
+// UnmarshalJSON decodes the two halves apart, since the embedded Sandbox's own decode would otherwise take the whole record and drop egress.
+func (i *Inspection) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &i.Sandbox); err != nil {
+		return err
+	}
+	var rest struct {
+		Egress *egress.Effective `json:"egress"`
+	}
+	if err := json.Unmarshal(data, &rest); err != nil {
+		return err
+	}
+	i.Egress = rest.Egress
+
+	return nil
 }
 
 // PublicSandbox leaves out the host side: the pid, the netns, the veth, the address, the checkpoint path and the daemon's own diagnosis.
