@@ -308,7 +308,7 @@ func TestSetSecretRefusesAHeldPlaceholderAsHeld(t *testing.T) {
 		t.Errorf("the refusal reads %q", err.Error())
 	}
 
-	if err := secrets.Remove("TOKEN"); err != nil {
+	if err := secrets.Remove("TOKEN", nil); err != nil {
 		t.Fatal(err)
 	}
 	_, err = stores.SetSecret("TOKEN", sandbox.SecretRequest{Value: "new-value-2", Destinations: []string{"a.example.com"}})
@@ -495,16 +495,10 @@ func grantAndUngrantLive(t *testing.T, sb models.Sandbox) {
 // A forced removal leaves the guest its custom placeholder; a grant of another secret under it waits for the ungrant.
 func TestAGrantWaitsForASecretRemovedWhileGrantedToBeUngranted(t *testing.T) {
 	svc, l, _ := granted(t, &recorder{}, stopped())
-	for _, name := range []string{"OLD", "NEW"} {
-		if _, err := l.secrets.Set(name, "value-of-"+name, []string{"api.example.com"}, "ghp_shared01"); err != nil {
-			t.Fatal(err)
-		}
-		if name == "OLD" {
-			grantNoEnv(t, svc, "OLD")
-			if err := l.secrets.Remove("OLD"); err != nil {
-				t.Fatal(err)
-			}
-		}
+	setSecrets(t, l.secrets, map[string]string{"OLD": "ghp_shared01", "NEW": "ghp_shared01"})
+	grantNoEnv(t, svc, "OLD")
+	if err := l.secrets.Remove("OLD", nil); err != nil {
+		t.Fatal(err)
 	}
 
 	_, err := svc.GrantSecret(t.Context(), "sandbox1", "NEW", sandbox.GrantRequest{NoEnv: true})
@@ -523,27 +517,13 @@ func TestAGrantWaitsForASecretRemovedWhileGrantedToBeUngranted(t *testing.T) {
 func TestAPlaceholderMoveWaitsOutAGrantAndIsRefused(t *testing.T) {
 	sb := stopped()
 	sb.Secrets = []string{"OLD"}
-	// The holders read no record until both secrets exist, as a store that knew them before the grant would.
-	var repo *fakeRepo
-	store, err := secret.New(filepath.Join(t.TempDir(), "secrets"), func(name string) ([]string, error) {
-		if repo != nil && slices.Contains(repo.sb.Secrets, name) {
-			return []string{"sandbox1"}, nil
-		}
-
-		return nil, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store, live := heldStore(t)
 	svc, l, _ := grantedWith(t, &recorder{}, sb, []func(*sandbox.Config){func(cfg *sandbox.Config) { cfg.Secrets = store }})
-	for name, placeholder := range map[string]string{"OLD": "ghp_shared01", "NEW": "ghp_other01"} {
-		if _, err := store.Set(name, "value-of-"+name, []string{"api.example.com"}, placeholder); err != nil {
-			t.Fatal(err)
-		}
-	}
-	repo = l.repo
+	setSecrets(t, store, map[string]string{"OLD": "ghp_shared01", "NEW": "ghp_other01"})
+	// The holders read the record only once both secrets exist, as a store that knew them before the grant would.
+	live.repo = l.repo
 
-	moved, early := raceAMoveIntoTheCommit(l.repo, store)
+	moved, early := race(&l.repo.onUpdate, func() error { return moveOnto(store, "NEW", "ghp_shared01") })
 	grantNoEnv(t, svc, "NEW")
 	if *early {
 		t.Fatal("the placeholder move landed between the grant's check and its record")
@@ -555,26 +535,112 @@ func TestAPlaceholderMoveWaitsOutAGrantAndIsRefused(t *testing.T) {
 	}
 }
 
-// raceAMoveIntoTheCommit starts a set that moves NEW onto OLD's placeholder as the grant commits, and says whether it
-// finished before the commit did.
-func raceAMoveIntoTheCommit(repo *fakeRepo, store *secret.Store) (chan error, *bool) {
-	moved := make(chan error, 1)
+// A move that races a create's pending record waits it out, then sees the record and refuses, so the guest never starts
+// under a placeholder the store has moved on from, nor beside a second secret of one placeholder.
+func TestAPlaceholderMoveWaitsOutACreateAndIsRefused(t *testing.T) {
+	store, live := heldStore(t)
+	svc, l := newService(t, &recorder{}, models.Sandbox{}, func(cfg *sandbox.Config) { cfg.Secrets = store })
+	live.repo = l.repo
+	setSecrets(t, store, map[string]string{"OLD": "ghp_shared01", "NEW": "ghp_other01"})
+
+	moved, early := race(&l.repo.beforeRecord, func() error { return moveOnto(store, "NEW", "ghp_shared01") })
+	req := alpine()
+	req.Secrets = []string{"OLD", "NEW"}
+	if _, err := svc.Prepare(t.Context(), req); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if *early {
+		t.Fatal("the placeholder move landed between the create's check and its record")
+	}
+
+	var held *secret.HeldError
+	if err := <-moved; !errors.As(err, &held) {
+		t.Errorf("the move after the create = %v, want a refusal that names the holder", err)
+	}
+}
+
+// A remove that races a grant's commit waits it out, then sees the grant and refuses, so only --force takes a granted secret.
+func TestARemoveWaitsOutAGrantAndIsRefused(t *testing.T) {
+	store, live := heldStore(t)
+	svc, l, _ := grantedWith(t, &recorder{}, stopped(), []func(*sandbox.Config){func(cfg *sandbox.Config) { cfg.Secrets = store }})
+	live.repo = l.repo
+	setSecrets(t, store, map[string]string{"NEW": ""})
+	stores := sandbox.NewStores(sandbox.StoresConfig{Repo: live, Secrets: store})
+
+	removed, _ := race(&l.repo.onUpdate, func() error { return stores.RemoveSecret("NEW", false) })
+	grantNoEnv(t, svc, "NEW")
+
+	var held *sandbox.HeldError
+	if err := <-removed; !errors.As(err, &held) {
+		t.Errorf("the remove that raced the grant = %v, want a refusal that names the holder", err)
+	}
+	if _, err := store.Get("NEW"); err != nil {
+		t.Errorf("the granted secret is gone: %v", err)
+	}
+}
+
+// race runs verb on its own goroutine once the hook fires, and says whether it finished before the hook returned.
+func race(hook *func(), verb func() error) (chan error, *bool) {
+	done := make(chan error, 1)
 	early := new(bool)
-	repo.onUpdate = func() {
-		repo.onUpdate = nil
-		go func() {
-			_, err := store.Set("NEW", "value-of-NEW", nil, "ghp_shared01")
-			moved <- err
-		}()
+	*hook = func() {
+		*hook = nil
+		go func() { done <- verb() }()
 		select {
-		case err := <-moved:
+		case err := <-done:
 			*early = true
-			moved <- err
+			done <- err
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 
-	return moved, early
+	return done, early
+}
+
+// heldStore is a secret store whose holders are read from the fake repository's record once live points at it.
+func heldStore(t *testing.T) (*secret.Store, *liveRecord) {
+	t.Helper()
+
+	live := &liveRecord{}
+	store, err := secret.New(filepath.Join(t.TempDir(), "secrets"), func(name string) ([]string, error) {
+		return sandbox.SecretHolders(live, name)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return store, live
+}
+
+// liveRecord lists the one record a fake repository holds, as the daemon's repository lists every record.
+type liveRecord struct{ repo *fakeRepo }
+
+func (l *liveRecord) Get(string) (models.Sandbox, error) { return l.repo.sb, nil }
+
+func (l *liveRecord) Resolve(ref string) (string, error) { return ref, nil }
+
+func (l *liveRecord) List() ([]models.Sandbox, error) {
+	if l.repo == nil {
+		return nil, nil
+	}
+
+	return []models.Sandbox{l.repo.sb}, nil
+}
+
+func setSecrets(t *testing.T, store *secret.Store, placeholders map[string]string) {
+	t.Helper()
+
+	for name, placeholder := range placeholders {
+		if _, err := store.Set(name, "value-of-"+name, []string{"api.example.com"}, placeholder); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func moveOnto(store *secret.Store, name, placeholder string) error {
+	_, err := store.Set(name, "value-of-"+name, nil, placeholder)
+
+	return err
 }
 
 func grantNoEnv(t *testing.T, svc *sandbox.Service, name string) {

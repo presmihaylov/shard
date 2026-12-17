@@ -29,7 +29,7 @@ type SecretStore interface {
 	Set(name, value string, destinations []string, placeholder string) (secret.Secret, error)
 	Get(name string) (secret.Secret, error)
 	List() ([]secret.Secret, error)
-	Remove(name string) error
+	Remove(name string, check func() error) error
 }
 
 // ImageStore is the part of image.Service the image verbs drive.
@@ -300,6 +300,12 @@ func (s *Stores) RemoveSecret(name string, force bool) error {
 		return &RequestError{Err: err}
 	}
 
+	// The check runs under the store's lock, so a grant cannot commit between it and the delete.
+	return s.cfg.Secrets.Remove(name, func() error { return s.removable(name, force) })
+}
+
+// removable refuses a secret that does not exist, and one a record names unless force.
+func (s *Stores) removable(name string, force bool) error {
 	if !force {
 		if err := s.ungranted(name); err != nil {
 			return err
@@ -311,7 +317,7 @@ func (s *Stores) RemoveSecret(name string, force bool) error {
 		return err
 	}
 
-	return s.cfg.Secrets.Remove(name)
+	return nil
 }
 
 // ungranted refuses when a record names the secret. A stopped sandbox counts: start hands it the placeholder again.

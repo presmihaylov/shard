@@ -148,6 +148,8 @@ type fakeRepo struct {
 	onGet func()
 	// onUpdate runs inside every Update before the change lands, so a test races a verb against the commit.
 	onUpdate func()
+	// beforeRecord runs inside a create before its record lands, so a test races a verb against the commit.
+	beforeRecord func()
 	// onCreate runs once a fork's copy exists, so a test lands a verb before the fork takes its lock.
 	onCreate func(id string)
 	// unmade is a fork's copy that a delete took, which reads not found from then on.
@@ -210,6 +212,9 @@ func (f *fakeRepo) Create(sb models.Sandbox, admit ...func(dir string) error) (m
 		}
 
 		return sb, nil
+	}
+	if f.beforeRecord != nil {
+		f.beforeRecord()
 	}
 	f.sb = sb
 

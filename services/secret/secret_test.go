@@ -134,10 +134,10 @@ func TestSetReplacesAndRemoveIsIdempotent(t *testing.T) {
 		t.Errorf("Value after the rotation %q", value)
 	}
 
-	if err := s.Remove("TOKEN"); err != nil {
+	if err := s.Remove("TOKEN", nil); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	if err := s.Remove("TOKEN"); err != nil {
+	if err := s.Remove("TOKEN", nil); err != nil {
 		t.Errorf("a second Remove failed: %v", err)
 	}
 	if _, err := s.Get("TOKEN"); !errors.Is(err, ErrNotFound) {
@@ -240,7 +240,7 @@ func TestSetRefusesASecretRemovedWhileASandboxHeldIt(t *testing.T) {
 	if _, err := free.Set("TOKEN", "old-value-1", []string{"a.example.com"}, "sk_test_first001"); err != nil {
 		t.Fatal(err)
 	}
-	if err := held.Remove("TOKEN"); err != nil {
+	if err := held.Remove("TOKEN", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -357,7 +357,7 @@ func TestListReturnsTheReadableSecretsWithTheError(t *testing.T) {
 	if len(list) != 1 || list[0].Name != "TOKEN" {
 		t.Errorf("List = %+v, want TOKEN", list)
 	}
-	if err := s.Remove("BROKEN"); err != nil {
+	if err := s.Remove("BROKEN", nil); err != nil {
 		t.Errorf("Remove of the broken file: %v", err)
 	}
 }
@@ -454,7 +454,7 @@ func TestReadRefusesANameThatEscapesTheStore(t *testing.T) {
 		if _, err := s.Get(name); err == nil || errors.Is(err, ErrNotFound) {
 			t.Errorf("Get(%q) = %v, want a name refusal", name, err)
 		}
-		if err := s.Remove(name); err == nil {
+		if err := s.Remove(name, nil); err == nil {
 			t.Errorf("Remove(%q) succeeded", name)
 		}
 	}

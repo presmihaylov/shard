@@ -354,13 +354,18 @@ func (s *Store) Redact(text string) (string, error) {
 	return text, nil
 }
 
-// Remove deletes the secret. It is idempotent: the store holding no such secret is the outcome asked for.
-func (s *Store) Remove(name string) error {
+// Remove deletes the secret once check, run under the lock a grant commits under, allows it; a missing one is no error.
+func (s *Store) Remove(name string, check func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if err := ValidName(name); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 
 	if err := os.Remove(s.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {

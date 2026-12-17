@@ -629,21 +629,32 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 		})
 	}
 
-	sb, err := s.cfg.Repo.Create(models.Sandbox{
-		Name:      req.Name,
-		Image:     ref,
-		Snapshot:  snapshot,
-		Provider:  s.cfg.Provider.Name(),
-		State:     models.StatePending,
-		Resources: res,
-		Secrets:   req.Secrets,
-		SecretEnv: secretEnv(req),
-		Policy:    req.Policy,
-		Ports:     byHostPort(req.Ports),
-		// Recorded, never resolved to 30 here, so a record says whether create named a grace.
-		StopGraceSeconds: clonePtr(req.StopGraceSeconds),
-		CreatedAt:        time.Now().UTC(),
-	}, admit...)
+	// The secrets are checked again with the pending record under the store's lock, so no set moves a placeholder between.
+	var sb models.Sandbox
+	err = s.frozenFor(req.Secrets, func() error {
+		if _, err := s.grantSecrets(req); err != nil {
+			return err
+		}
+
+		created, err := s.cfg.Repo.Create(models.Sandbox{
+			Name:      req.Name,
+			Image:     ref,
+			Snapshot:  snapshot,
+			Provider:  s.cfg.Provider.Name(),
+			State:     models.StatePending,
+			Resources: res,
+			Secrets:   req.Secrets,
+			SecretEnv: secretEnv(req),
+			Policy:    req.Policy,
+			Ports:     byHostPort(req.Ports),
+			// Recorded, never resolved to 30 here, so a record says whether create named a grace.
+			StopGraceSeconds: clonePtr(req.StopGraceSeconds),
+			CreatedAt:        time.Now().UTC(),
+		}, admit...)
+		sb = created
+
+		return err
+	})
 	if err != nil {
 		// The record or the name failed after the admission, so nothing will ever write that disk.
 		if reserved != "" {
@@ -1093,6 +1104,15 @@ func secretVariables(req CreateRequest) ([]string, error) {
 	}
 
 	return variables, nil
+}
+
+// frozenFor runs fn under the secret store's lock when names is not empty; a create that grants nothing has no placeholder to hold still.
+func (s *Service) frozenFor(names []string, fn func() error) error {
+	if len(names) == 0 {
+		return fn()
+	}
+
+	return s.cfg.Secrets.Freeze(fn)
 }
 
 // grantSecrets checks every secret against the store and hands the guest the placeholder of each as
