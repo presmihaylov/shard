@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ..models.port_forward import PortForward
     from ..models.process import Process
     from ..models.resources import Resources
+    from ..models.sandbox_secret_env import SandboxSecretEnv
 
 
 T = TypeVar("T", bound="Sandbox")
@@ -37,6 +38,7 @@ class Sandbox:
     policy: str | Unset = UNSET
     ports: list[PortForward] | Unset = UNSET
     processes: list[Process] | Unset = UNSET
+    secret_env: SandboxSecretEnv | Unset = UNSET
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
     started_at: datetime.datetime | Unset = UNSET
@@ -48,6 +50,7 @@ class Sandbox:
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.process import Process  # noqa: PLC0415
         from ..models.resources import Resources  # noqa: PLC0415
+        from ..models.sandbox_secret_env import SandboxSecretEnv  # noqa: PLC0415
 
         created_at = self.created_at.isoformat()
 
@@ -90,6 +93,10 @@ class Sandbox:
             for processes_item_data in self.processes:
                 processes_item = processes_item_data.to_dict()
                 processes.append(processes_item)
+
+        secret_env: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.secret_env, Unset):
+            secret_env = self.secret_env.to_dict()
 
         secrets: list[str] | Unset = UNSET
         if not isinstance(self.secrets, Unset):
@@ -135,6 +142,8 @@ class Sandbox:
             field_dict["ports"] = ports
         if processes is not UNSET:
             field_dict["processes"] = processes
+        if secret_env is not UNSET:
+            field_dict["secret_env"] = secret_env
         if secrets is not UNSET:
             field_dict["secrets"] = secrets
         if snapshot is not UNSET:
@@ -154,6 +163,7 @@ class Sandbox:
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.process import Process  # noqa: PLC0415
         from ..models.resources import Resources  # noqa: PLC0415
+        from ..models.sandbox_secret_env import SandboxSecretEnv  # noqa: PLC0415
 
         d = dict(src_dict)
         created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
@@ -205,6 +215,13 @@ class Sandbox:
 
                 processes.append(processes_item)
 
+        _secret_env = d.pop("secret_env", UNSET)
+        secret_env: SandboxSecretEnv | Unset
+        if isinstance(_secret_env, Unset):
+            secret_env = UNSET
+        else:
+            secret_env = SandboxSecretEnv.from_dict(_secret_env)
+
         secrets = cast(list[str], d.pop("secrets", UNSET))
 
         snapshot = d.pop("snapshot", UNSET)
@@ -236,6 +253,7 @@ class Sandbox:
             policy=policy,
             ports=ports,
             processes=processes,
+            secret_env=secret_env,
             secrets=secrets,
             snapshot=snapshot,
             started_at=started_at,

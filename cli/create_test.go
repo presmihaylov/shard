@@ -305,10 +305,24 @@ func TestParseCreateRefusesABadOrDoubledSecret(t *testing.T) {
 		{"--secret", "api_key", "alpine"},
 		{"--secret", "KEY", "--secret", "KEY", "alpine"},
 		{"--secret", "KEY", "--env", "KEY=1", "alpine"},
+		{"--secret", "GITHUB_TOKEN=KEY", "--env", "GITHUB_TOKEN=1", "alpine"},
+		{"--secret", "1BAD=KEY", "alpine"},
+		{"--secret", "GITHUB_TOKEN=", "alpine"},
 	} {
 		if _, err := parseCreate(args); err == nil {
 			t.Errorf("parseCreate(%v) accepted", args)
 		}
+	}
+}
+
+// --secret VAR=NAME grants NAME with its placeholder in $VAR; VAR=VAR is the plain form.
+func TestParseCreateTakesASecretUnderAnotherVariable(t *testing.T) {
+	req, err := parseCreate([]string{"--secret", "GITHUB_TOKEN=TENANT_A_GITHUB", "--secret", "API_KEY=API_KEY", "alpine"})
+	if err != nil {
+		t.Fatalf("parseCreate: %v", err)
+	}
+	if !slices.Equal(req.Secrets, []string{"TENANT_A_GITHUB", "API_KEY"}) || len(req.SecretEnv) != 1 || req.SecretEnv["TENANT_A_GITHUB"] != "GITHUB_TOKEN" {
+		t.Errorf("parseCreate = %v %v, want two grants and one variable", req.Secrets, req.SecretEnv)
 	}
 }
 

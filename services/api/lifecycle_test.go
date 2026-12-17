@@ -42,6 +42,8 @@ type fakeLifecycle struct {
 	waited string
 	// granted is the secret the grant or the ungrant named.
 	granted string
+	// grant is the body a grant sent.
+	grant sandbox.GrantRequest
 	// attached is the policy the attach named.
 	attached string
 	force    bool
@@ -287,10 +289,15 @@ func (f *fakeLifecycle) Start(_ context.Context, ref string) (models.Sandbox, er
 	return models.Sandbox{ID: ref, State: models.StateRunning}, f.err
 }
 
-func (f *fakeLifecycle) GrantSecret(_ context.Context, ref, name string) (models.Sandbox, error) {
-	f.ref, f.granted = ref, name
+func (f *fakeLifecycle) GrantSecret(_ context.Context, ref, name string, req sandbox.GrantRequest) (models.Sandbox, error) {
+	f.ref, f.granted, f.grant = ref, name, req
 
-	return models.Sandbox{ID: ref, Secrets: []string{name}}, f.err
+	sb := models.Sandbox{ID: ref, Secrets: []string{name}}
+	if req.Env != "" {
+		sb.SecretEnv = map[string]string{name: req.Env}
+	}
+
+	return sb, f.err
 }
 
 func (f *fakeLifecycle) UngrantSecret(_ context.Context, ref, name string) (models.Sandbox, error) {
@@ -900,6 +907,22 @@ func TestGrantAndUngrantNameTheSandboxAndTheSecret(t *testing.T) {
 	status, got = send(t, s.server, http.MethodDelete, "/v0/sandboxes/web/secrets/TOKEN", "")
 	if status != http.StatusOK || got["secrets"] != nil {
 		t.Errorf("the ungrant answered %d %v, want 200 with a record that holds none", status, got)
+	}
+}
+
+// A grant's body is optional, and when it names a variable the record it answers with says where the placeholder went.
+func TestAGrantBodyNamesTheVariable(t *testing.T) {
+	s := seed(t)
+
+	status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes/web/secrets/TENANT_A_TOKEN", `{"env":"GITHUB_TOKEN"}`)
+	env, _ := got["secret_env"].(map[string]any)
+	if status != http.StatusOK || s.verbs.grant.Env != "GITHUB_TOKEN" || env["TENANT_A_TOKEN"] != "GITHUB_TOKEN" {
+		t.Errorf("the grant answered %d %v with %+v, want the variable through to the service and back", status, got, s.verbs.grant)
+	}
+
+	status, got = send(t, s.server, http.MethodPost, "/v0/sandboxes/web/secrets/TOKEN", `{"no_env":true}`)
+	if status != http.StatusOK || !s.verbs.grant.NoEnv {
+		t.Errorf("the grant answered %d %v with %+v, want no_env through to the service", status, got, s.verbs.grant)
 	}
 }
 

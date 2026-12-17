@@ -93,6 +93,8 @@ export interface SandboxInfo {
   processes: ProcessInfo[];
   /** The names of the secrets granted to the sandbox. */
   secrets: string[];
+  /** The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; "" is a grant that set no variable. */
+  secretEnv: Record<string, string>;
   policy: string | null;
   /** The host ports the sandbox forwards, whether or not they listen now. */
   ports: PortForward[];
@@ -237,6 +239,7 @@ export function sandboxInfo(value: unknown): SandboxInfo {
     resources: { memoryMiB: resources.int("memory_mib"), vcpus: resources.int("vcpus"), diskMiB: resources.int("disk_mib"), swapMiB: resources.int("swap_mib") },
     processes: fields.list("processes").map(processOf),
     secrets: fields.strings("secrets"),
+    secretEnv: fields.stringMap("secret_env"),
     policy: fields.optionalString("policy"),
     ports: fields.list("ports").map(portForward),
     // A daemon from before the setting leaves it out, and gives every stop 30 seconds.

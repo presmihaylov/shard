@@ -62,6 +62,8 @@ type Sandbox struct {
 	// Secrets names what the guest holds a placeholder for. The values live in the secret store and
 	// reach a request only at the proxy, so this list is a grant and never a value.
 	Secrets []string `json:"secrets,omitempty"`
+	// SecretEnv names the variable a granted secret's placeholder is in when that is not the secret's name; "" is a grant with no variable.
+	SecretEnv map[string]string `json:"secret_env,omitempty"`
 
 	// Policy names the egress policy the host enforces for this sandbox, empty for none: then it may reach
 	// the internet and nothing private.

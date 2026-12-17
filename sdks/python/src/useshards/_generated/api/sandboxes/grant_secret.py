@@ -7,14 +7,19 @@ import httpx
 from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error import Error
+from ...models.grant_request import GrantRequest
 from ...models.sandbox import Sandbox
-from ...types import UNSET, Response
+from ...types import UNSET, Response, Unset
 
 
 def _get_kwargs(
     id: str,
     name: str,
+    *,
+    body: GrantRequest | Unset = UNSET,
 ) -> dict[str, Any]:
+    headers: dict[str, Any] = {}
+
     _kwargs: dict[str, Any] = {
         "method": "post",
         "url": "/v0/sandboxes/{id}/secrets/{name}".format(
@@ -23,6 +28,12 @@ def _get_kwargs(
         ),
     }
 
+    if not isinstance(body, Unset):
+        _kwargs["json"] = body.to_dict()
+
+    headers["Content-Type"] = "application/json"
+
+    _kwargs["headers"] = headers
     return _kwargs
 
 
@@ -55,12 +66,14 @@ def sync_detailed(
     name: str,
     *,
     client: AuthenticatedClient | Client,
+    body: GrantRequest | Unset = UNSET,
 ) -> Response[Error | Sandbox]:
     """Grant a secret to a sandbox"""
 
     kwargs = _get_kwargs(
         id=id,
         name=name,
+        body=body,
     )
 
     response = client.get_httpx_client().request(
@@ -75,6 +88,7 @@ def sync(
     name: str,
     *,
     client: AuthenticatedClient | Client,
+    body: GrantRequest | Unset = UNSET,
 ) -> Error | Sandbox | None:
     """Grant a secret to a sandbox"""
 
@@ -82,6 +96,7 @@ def sync(
         id=id,
         name=name,
         client=client,
+        body=body,
     ).parsed
 
 
@@ -90,12 +105,14 @@ async def asyncio_detailed(
     name: str,
     *,
     client: AuthenticatedClient | Client,
+    body: GrantRequest | Unset = UNSET,
 ) -> Response[Error | Sandbox]:
     """Grant a secret to a sandbox"""
 
     kwargs = _get_kwargs(
         id=id,
         name=name,
+        body=body,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -108,6 +125,7 @@ async def asyncio(
     name: str,
     *,
     client: AuthenticatedClient | Client,
+    body: GrantRequest | Unset = UNSET,
 ) -> Error | Sandbox | None:
     """Grant a secret to a sandbox"""
 
@@ -116,5 +134,6 @@ async def asyncio(
             id=id,
             name=name,
             client=client,
+            body=body,
         )
     ).parsed

@@ -86,6 +86,7 @@ class AsyncShard:
         workdir: str | None = None,
         user: str | None = None,
         secrets: Sequence[str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
         policy: str | None = None,
         memory_mib: int | None = None,
         vcpus: int | None = None,
@@ -94,7 +95,8 @@ class AsyncShard:
         swap_mib: int | None = None,
         stop_grace_seconds: int | None = None,
     ) -> AsyncSandbox:
-        """create a sandbox; stop_grace_seconds, 0 to 900, is how long every stop gives a process to exit, None 30"""
+        """create a sandbox; stop_grace_seconds, 0 to 900, is how long every stop gives a process to exit, None 30;
+        secret_env puts a secret's placeholder in another variable, by secret name"""
         body = create_body(
             image,
             snapshot=snapshot,
@@ -103,6 +105,7 @@ class AsyncShard:
             workdir=workdir,
             user=user,
             secrets=secrets,
+            secret_env=secret_env,
             policy=policy,
             memory_mib=memory_mib,
             vcpus=vcpus,
@@ -261,16 +264,21 @@ class AsyncSecrets:
             lambda: remove_secret.asyncio_detailed(name, client=self._transport.api, force=force or UNSET)
         )
 
-    async def grant(self, sandbox: SandboxRef, name: str) -> SandboxInfo:
-        """Let the sandbox send the secret to its destinations; the sandbox must not be running."""
+    async def grant(
+        self, sandbox: SandboxRef, name: str, *, env: str | None = None, no_env: bool = False
+    ) -> SandboxInfo:
+        """Let the sandbox send the secret to its destinations; the sandbox must not be running. env puts the
+        placeholder in that variable instead of one of the secret's name. no_env sets no variable, and then the sandbox
+        may be running or paused if a policy or a secret already puts it behind the proxy."""
+        body = models.GrantRequest(env=env or UNSET, no_env=no_env or UNSET) if env or no_env else UNSET
         return await _changed(
             self._transport,
             sandbox,
-            lambda: grant_secret.asyncio_detailed(_id(sandbox), name, client=self._transport.api),
+            lambda: grant_secret.asyncio_detailed(_id(sandbox), name, client=self._transport.api, body=body),
         )
 
     async def ungrant(self, sandbox: SandboxRef, name: str) -> SandboxInfo:
-        """Take the secret from the sandbox; the sandbox must not be running."""
+        """Take the secret from the sandbox; the sandbox must not be running, unless the grant set no variable."""
         return await _changed(
             self._transport,
             sandbox,

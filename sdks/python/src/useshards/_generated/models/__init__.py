@@ -4,6 +4,7 @@ from .capabilities import Capabilities
 from .copy_request import CopyRequest
 from .create_line import CreateLine
 from .create_request import CreateRequest
+from .create_request_secret_env import CreateRequestSecretEnv
 from .destination import Destination
 from .destination_kind import DestinationKind
 from .effective import Effective
@@ -31,8 +32,10 @@ from .failure_error import FailureError
 from .failure_message import FailureMessage
 from .file_entry import FileEntry
 from .file_entry_type import FileEntryType
+from .grant_request import GrantRequest
 from .host_address import HostAddress
 from .inspection import Inspection
+from .inspection_secret_env import InspectionSecretEnv
 from .inspection_state import InspectionState
 from .kill_request import KillRequest
 from .mkdir_request import MkdirRequest
@@ -65,6 +68,7 @@ from .rule_text import RuleText
 from .rule_text_action import RuleTextAction
 from .run_request import RunRequest
 from .sandbox import Sandbox
+from .sandbox_secret_env import SandboxSecretEnv
 from .sandbox_state import SandboxState
 from .sandboxes_response import SandboxesResponse
 from .scope import Scope
@@ -84,6 +88,7 @@ __all__ = (
     "CopyRequest",
     "CreateLine",
     "CreateRequest",
+    "CreateRequestSecretEnv",
     "Destination",
     "DestinationKind",
     "Effective",
@@ -111,8 +116,10 @@ __all__ = (
     "FailureMessage",
     "FileEntry",
     "FileEntryType",
+    "GrantRequest",
     "HostAddress",
     "Inspection",
+    "InspectionSecretEnv",
     "InspectionState",
     "KillRequest",
     "MkdirRequest",
@@ -146,6 +153,7 @@ __all__ = (
     "RunRequest",
     "Sandbox",
     "SandboxesResponse",
+    "SandboxSecretEnv",
     "SandboxState",
     "Scope",
     "ScopesResponse",

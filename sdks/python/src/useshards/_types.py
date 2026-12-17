@@ -269,6 +269,9 @@ class SandboxInfo:
     resources: Resources
     processes: tuple[ProcessInfo, ...]
     secrets: tuple[str, ...]
+    secret_env: Mapping[str, str] = attrs.field(hash=False)
+    """The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; "" is a
+    grant that set no variable."""
     policy: str | None
     ports: tuple[PortForward, ...]
     stop_grace_seconds: int
@@ -406,6 +409,7 @@ def sandbox_info(record: models.Sandbox | models.Inspection) -> SandboxInfo:
         ),
         processes=tuple(process_info(process) for process in record.processes or ()),
         secrets=tuple(record.secrets or ()),
+        secret_env={} if isinstance(record.secret_env, Unset) else dict(record.secret_env.additional_properties),
         policy=record.policy or None,
         ports=tuple(
             PortForward(host_port=each.host_port, guest_port=each.guest_port, public=each.public or False)

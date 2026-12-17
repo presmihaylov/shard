@@ -76,8 +76,31 @@ def every_host(ctx: Context) -> None:
     equal(listed.destinations, DESTINATIONS, "a set with hosts replaces every host")
 
 
+def per_sandbox(ctx: Context) -> None:
+    variable = ctx.variable("shared")
+    placeholder = f"suite_placeholder_{os.urandom(4).hex()}"
+    first, second, live = ctx.variable("first"), ctx.variable("second"), ctx.variable("live")
+    for name in (first, second):
+        ctx.secret(name, value(), DESTINATIONS, placeholder=placeholder)
+    ctx.secret(live, value(), DESTINATIONS)
+    a = ctx.create(secrets=[first], secret_env={first: variable})
+    b = ctx.create(secrets=[second], secret_env={second: variable})
+    for sandbox in (a, b):
+        printed = sandbox.exec(f"printenv {variable}")
+        equal(printed.stdout, f"{placeholder}\n", "each sandbox holds the shared placeholder in the shared variable")
+    equal((a.exec(f"printenv {first}")).exit_code, 1, "the secret's own name stays unset")
+    equal((a.inspect()).secret_env, {first: variable})
+    rejects(InvalidRequestError, lambda: ctx.shard.secrets.grant(a, second, no_env=True))
+    rejects(ConflictError, lambda: ctx.shard.secrets.grant(a, live, env=ctx.variable("other")))
+    granted = ctx.shard.secrets.grant(a, live, no_env=True)
+    equal((granted.secrets, granted.secret_env.get(live)), ((first, live), ""), "a live grant with no variable")
+    equal((a.exec(f"printenv {live}")).exit_code, 1, "a grant with no variable sets none")
+    equal((ctx.shard.secrets.ungrant(a, live)).secrets, (first,))
+
+
 CHECKS = [
     Check("secrets.set_list_remove", set_list_remove),
     Check("secrets.grant_ungrant", grant_ungrant),
     Check("secrets.every_host", every_host),
+    Check("secrets.per_sandbox", per_sandbox),
 ]

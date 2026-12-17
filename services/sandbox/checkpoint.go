@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -342,6 +343,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		Digest:     src.Digest,
 		Resources:  src.Resources,
 		Secrets:    slices.Clone(src.Secrets),
+		SecretEnv:  maps.Clone(src.SecretEnv),
 		Policy:     src.Policy,
 		Processes:  slices.Clone(src.Processes),
 		Kernel:     src.Kernel,

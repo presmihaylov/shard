@@ -23,8 +23,8 @@ shard.create(options?: CreateOptions): Promise<Sandbox>
 
 ```python
 shard.create(image=None, *, snapshot=None, name=None, env=None, workdir=None, user=None,
-             secrets=None, policy=None, memory_mib=None, vcpus=None, disk_mib=None,
-             swap_mib=None, ports=None, stop_grace_seconds=None) -> Sandbox
+             secrets=None, secret_env=None, policy=None, memory_mib=None, vcpus=None,
+             disk_mib=None, swap_mib=None, ports=None, stop_grace_seconds=None) -> Sandbox
 ```
 
 </TabItem>
@@ -64,6 +64,7 @@ worker = shard.create("python:3.12", secrets=["API_TOKEN"], policy="api-only")
 | `workdir` | `workdir` | default directory for commands |
 | `user` | `user` | default user for commands, as a name or uid such as `nobody` or `1000` |
 | `secrets` | `secrets` | names of the stored secrets the sandbox may use |
+| `secretEnv` | `secret_env` | the variable each secret's placeholder goes in, by secret name, when it is not the secret's name |
 | `policy` | `policy` | outbound network policy |
 | `memoryMiB` | `memory_mib` | memory limit; a snapshot's own limit, or else 512 MiB on Firecracker and vz and none on gVisor, runc and Sysbox |
 | `vcpus` | `vcpus` | CPU count; the daemon's default when left out |
@@ -78,7 +79,7 @@ The sandbox starts with no processes. Use [`sandbox.run`](/docs/reference/sdks/p
 
 **Secrets**
 
-Store a secret with [`shard.secrets.set`](/docs/reference/sdks/secrets/#shardsecretsset), then name it in `secrets`. Commands receive `$NAME` with a placeholder instead of the secret value. In HTTPS request headers sent to the secret's destinations, the server replaces the placeholder with the value. The value stays outside the sandbox.
+Store a secret with [`shard.secrets.set`](/docs/reference/sdks/secrets/#shardsecretsset), then name it in `secrets`. Commands receive `$NAME`, or the variable `secretEnv` names, with a placeholder instead of the secret value. In HTTPS request headers sent to the secret's destinations, the server replaces the placeholder with the value. The value stays outside the sandbox.
 
 **Network access**
 

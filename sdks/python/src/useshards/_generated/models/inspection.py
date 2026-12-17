@@ -12,6 +12,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.effective import Effective
+    from ..models.inspection_secret_env import InspectionSecretEnv
     from ..models.oom import OOM
     from ..models.port_forward import PortForward
     from ..models.process import Process
@@ -39,6 +40,7 @@ class Inspection:
     policy: str | Unset = UNSET
     ports: list[PortForward] | Unset = UNSET
     processes: list[Process] | Unset = UNSET
+    secret_env: InspectionSecretEnv | Unset = UNSET
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
     started_at: datetime.datetime | Unset = UNSET
@@ -47,6 +49,7 @@ class Inspection:
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.effective import Effective  # noqa: PLC0415
+        from ..models.inspection_secret_env import InspectionSecretEnv  # noqa: PLC0415
         from ..models.oom import OOM  # noqa: PLC0415
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.process import Process  # noqa: PLC0415
@@ -98,6 +101,10 @@ class Inspection:
                 processes_item = processes_item_data.to_dict()
                 processes.append(processes_item)
 
+        secret_env: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.secret_env, Unset):
+            secret_env = self.secret_env.to_dict()
+
         secrets: list[str] | Unset = UNSET
         if not isinstance(self.secrets, Unset):
             secrets = self.secrets
@@ -144,6 +151,8 @@ class Inspection:
             field_dict["ports"] = ports
         if processes is not UNSET:
             field_dict["processes"] = processes
+        if secret_env is not UNSET:
+            field_dict["secret_env"] = secret_env
         if secrets is not UNSET:
             field_dict["secrets"] = secrets
         if snapshot is not UNSET:
@@ -160,6 +169,7 @@ class Inspection:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         from ..models.effective import Effective  # noqa: PLC0415
+        from ..models.inspection_secret_env import InspectionSecretEnv  # noqa: PLC0415
         from ..models.oom import OOM  # noqa: PLC0415
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.process import Process  # noqa: PLC0415
@@ -222,6 +232,13 @@ class Inspection:
 
                 processes.append(processes_item)
 
+        _secret_env = d.pop("secret_env", UNSET)
+        secret_env: InspectionSecretEnv | Unset
+        if isinstance(_secret_env, Unset):
+            secret_env = UNSET
+        else:
+            secret_env = InspectionSecretEnv.from_dict(_secret_env)
+
         secrets = cast(list[str], d.pop("secrets", UNSET))
 
         snapshot = d.pop("snapshot", UNSET)
@@ -254,6 +271,7 @@ class Inspection:
             policy=policy,
             ports=ports,
             processes=processes,
+            secret_env=secret_env,
             secrets=secrets,
             snapshot=snapshot,
             started_at=started_at,

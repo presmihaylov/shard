@@ -571,6 +571,53 @@ func TestSecretGrantRefusesARunningSandboxAndAMissingSecret(t *testing.T) {
 	}
 }
 
+// --env puts the placeholder in another variable through the daemon and back, and the ungrant takes that variable.
+func TestSecretGrantUnderAnotherVariableRoundTrip(t *testing.T) {
+	var out bytes.Buffer
+
+	app, repo, b := grantApp(t, &out, models.StateStopped)
+
+	if err := app.Run(t.Context(), []string{"secret", "grant", "--env", "GITHUB_TOKEN", "web", "TOKEN"}); err != nil {
+		t.Fatalf("secret grant --env: %v", err)
+	}
+	rt, err := b.Runtime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rt.Env, "GITHUB_TOKEN=mock-TOKEN") || repo.sb.SecretEnv["TOKEN"] != "GITHUB_TOKEN" {
+		t.Errorf("the guest environment is %v and the record %v, want the placeholder in GITHUB_TOKEN", rt.Env, repo.sb.SecretEnv)
+	}
+
+	if err := app.Run(t.Context(), []string{"secret", "ungrant", "web", "TOKEN"}); err != nil {
+		t.Fatalf("secret ungrant: %v", err)
+	}
+	if rt, err = b.Runtime(); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(rt.Env, func(e string) bool { return strings.HasPrefix(e, "GITHUB_TOKEN=") }) {
+		t.Errorf("the ungrant left %v", rt.Env)
+	}
+}
+
+// --no-env reaches a running sandbox the proxy already fronts, and only that one.
+func TestSecretGrantWithNoVariableTakesARunningSandbox(t *testing.T) {
+	var out bytes.Buffer
+
+	app, repo, _ := grantApp(t, &out, models.StateRunning)
+	err := app.Run(t.Context(), []string{"secret", "grant", "--no-env", "web", "TOKEN"})
+	if err == nil || !strings.Contains(err.Error(), "behind the proxy") {
+		t.Errorf("a grant with no variable on an unfronted running sandbox = %v, want a refusal", err)
+	}
+
+	repo.sb.Policy = "locked"
+	if err := app.Run(t.Context(), []string{"secret", "grant", "--no-env", "web", "TOKEN"}); err != nil {
+		t.Fatalf("secret grant --no-env: %v", err)
+	}
+	if variable, ok := repo.sb.SecretEnv["TOKEN"]; !slices.Contains(repo.sb.Secrets, "TOKEN") || !ok || variable != "" {
+		t.Errorf("the record holds %v %v, want TOKEN with no variable", repo.sb.Secrets, repo.sb.SecretEnv)
+	}
+}
+
 func TestParseSecretGrantRefusesTheWrongArguments(t *testing.T) {
 	var out bytes.Buffer
 
@@ -580,6 +627,9 @@ func TestParseSecretGrantRefusesTheWrongArguments(t *testing.T) {
 		{"secret", "grant", "web"},
 		{"secret", "grant", "web", "TOKEN", "OTHER"},
 		{"secret", "ungrant", "--force", "web", "TOKEN"},
+		{"secret", "ungrant", "--env", "GITHUB_TOKEN", "web", "TOKEN"},
+		{"secret", "grant", "--env", "GITHUB_TOKEN", "--no-env", "web", "TOKEN"},
+		{"secret", "grant", "web", "--no-env", "TOKEN"},
 	} {
 		if err := app.Run(t.Context(), args); err == nil {
 			t.Errorf("%v was taken", args)

@@ -67,4 +67,29 @@ export const checks: Check[] = [
       assert.deepEqual(listed.destinations, destinations, "a set with hosts replaces every host");
     },
   },
+  {
+    name: "secrets.per_sandbox",
+    run: async (ctx) => {
+      const variable = ctx.variable("shared");
+      const placeholder = `suite_placeholder_${randomBytes(4).toString("hex")}`;
+      const [first, second, live] = [ctx.variable("first"), ctx.variable("second"), ctx.variable("live")];
+      for (const name of [first, second]) {
+        await ctx.secret(name, { value: `suite-value-${randomBytes(8).toString("hex")}`, destinations, placeholder });
+      }
+      await ctx.secret(live, { value: `suite-value-${randomBytes(8).toString("hex")}`, destinations });
+      const a = await ctx.create({ secrets: [first], secretEnv: { [first]: variable } });
+      const b = await ctx.create({ secrets: [second], secretEnv: { [second]: variable } });
+      for (const sandbox of [a, b]) {
+        assert.equal((await sandbox.exec(`printenv ${variable}`)).stdout, `${placeholder}\n`, "each sandbox holds the shared placeholder in the shared variable");
+      }
+      assert.equal((await a.exec(`printenv ${first}`)).exitCode, 1, "the secret's own name stays unset");
+      assert.deepEqual((await a.inspect()).secretEnv, { [first]: variable });
+      await rejects(InvalidRequestError, () => ctx.shard.secrets.grant(a, second, { noEnv: true }));
+      await rejects(ConflictError, () => ctx.shard.secrets.grant(a, live, { env: ctx.variable("other") }));
+      const granted = await ctx.shard.secrets.grant(a, live, { noEnv: true });
+      assert.deepEqual([granted.secrets, granted.secretEnv[live]], [[first, live], ""], "a running sandbox behind the proxy takes a grant with no variable");
+      assert.equal((await a.exec(`printenv ${live}`)).exitCode, 1, "a grant with no variable sets none");
+      assert.deepEqual((await ctx.shard.secrets.ungrant(a, live)).secrets, [first]);
+    },
+  },
 ];

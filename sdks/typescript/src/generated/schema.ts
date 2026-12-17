@@ -663,6 +663,10 @@ export interface components {
             policy?: string;
             ports?: components["schemas"]["PortForward"][];
             resources?: components["schemas"]["ResourceRequest"];
+            /** @description The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable. */
+            secret_env?: {
+                [key: string]: string;
+            };
             secrets?: string[];
             /** @description The snapshot id or name to create from. A create names exactly one of image and snapshot. */
             snapshot?: string;
@@ -807,6 +811,12 @@ export interface components {
             /** Format: int32 */
             uid: number;
         };
+        GrantRequest: {
+            /** @description The variable the placeholder goes in, when it is not the secret's name. */
+            env?: string;
+            /** @description Set no variable, so the sandbox reads the placeholder from secret list. Only this grant takes a running or paused sandbox, and only one that a policy or a secret already puts behind the proxy. */
+            no_env?: boolean;
+        };
         HostAddress: {
             address: string;
             interface: string;
@@ -828,6 +838,10 @@ export interface components {
             processes?: components["schemas"]["Process"][];
             provider: string;
             resources: components["schemas"]["Resources"];
+            /** @description The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. */
+            secret_env?: {
+                [key: string]: string;
+            };
             secrets?: string[];
             snapshot?: string;
             /** Format: date-time */
@@ -1018,6 +1032,10 @@ export interface components {
             processes?: components["schemas"]["Process"][];
             provider: string;
             resources: components["schemas"]["Resources"];
+            /** @description The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. */
+            secret_env?: {
+                [key: string]: string;
+            };
             secrets?: string[];
             snapshot?: string;
             /** Format: date-time */
@@ -2542,7 +2560,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GrantRequest"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

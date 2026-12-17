@@ -1738,3 +1738,68 @@ func TestCreateOverAGoneImageNamesThePullThatBringsItBack(t *testing.T) {
 		t.Errorf("the record is %s with public reason %q, want failed with %q", l.repo.sb.State, l.repo.sb.FailedPublic, public)
 	}
 }
+
+// secret_env puts a placeholder in a variable that is not the secret's name, and the record keeps where.
+func TestCreatePutsASecretInTheVariableItNames(t *testing.T) {
+	svc, l := newService(t, &recorder{}, models.Sandbox{})
+	if _, err := l.secrets.Set("TENANT_A_GITHUB", "tenant-a-value-1", []string{"api.github.com"}, "ghp_placeholder01"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.secrets.Set("API_KEY", "api-key-value-1", []string{"api.example.com"}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	req := alpine()
+	req.Secrets = []string{"TENANT_A_GITHUB", "API_KEY"}
+	req.SecretEnv = map[string]string{"TENANT_A_GITHUB": "GITHUB_TOKEN", "API_KEY": "API_KEY"}
+	if _, err := svc.Create(t.Context(), req); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	for _, want := range []string{"GITHUB_TOKEN=ghp_placeholder01", "API_KEY=mock-API_KEY"} {
+		if !slices.Contains(l.provider.spec.Env, want) {
+			t.Errorf("the guest env %v holds no %s", l.provider.spec.Env, want)
+		}
+	}
+	if slices.ContainsFunc(l.provider.spec.Env, func(e string) bool { return strings.HasPrefix(e, "TENANT_A_GITHUB=") }) {
+		t.Errorf("the guest env %v also holds the secret's own name", l.provider.spec.Env)
+	}
+	if got := l.repo.created.SecretEnv; len(got) != 1 || got["TENANT_A_GITHUB"] != "GITHUB_TOKEN" {
+		t.Errorf("the record holds %v, want only the variable that is not the name", got)
+	}
+}
+
+func TestCreateRefusesASecretEnvItCannotHonourBeforeThePull(t *testing.T) {
+	cases := map[string]sandbox.CreateRequest{
+		"a variable for a secret not granted": {Secrets: []string{"A_TOKEN"}, SecretEnv: map[string]string{"B_TOKEN": "GITHUB_TOKEN"}},
+		"two secrets in one variable":         {Secrets: []string{"A_TOKEN", "B_TOKEN"}, SecretEnv: map[string]string{"A_TOKEN": "B_TOKEN"}},
+		"a trust variable":                    {Secrets: []string{"A_TOKEN"}, SecretEnv: map[string]string{"A_TOKEN": "SSL_CERT_FILE"}},
+		"no variable":                         {Secrets: []string{"A_TOKEN"}, SecretEnv: map[string]string{"A_TOKEN": ""}},
+		"an env entry in the variable":        {Secrets: []string{"A_TOKEN"}, SecretEnv: map[string]string{"A_TOKEN": "GITHUB_TOKEN"}, Env: []string{"GITHUB_TOKEN=x"}},
+		"two secrets of one placeholder":      {Secrets: []string{"A_TOKEN", "SAME_TOKEN"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := &recorder{}
+			svc, l := newService(t, r, models.Sandbox{})
+			for _, secretName := range []string{"A_TOKEN", "B_TOKEN"} {
+				if _, err := l.secrets.Set(secretName, "value-of-"+secretName, []string{"api.example.com"}, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := l.secrets.Set("SAME_TOKEN", "value-of-same", []string{"api.example.com"}, "mock-A_TOKEN"); err != nil {
+				t.Fatal(err)
+			}
+
+			req := alpine()
+			req.Secrets, req.SecretEnv, req.Env = c.Secrets, c.SecretEnv, c.Env
+			_, err := svc.Create(t.Context(), req)
+			if !isRequestError(err) {
+				t.Fatalf("create = %v, want a request error", err)
+			}
+			if slices.Contains(r.calls, "images.Pull") {
+				t.Errorf("a refused secret_env still cost a pull: %v", r.calls)
+			}
+		})
+	}
+}

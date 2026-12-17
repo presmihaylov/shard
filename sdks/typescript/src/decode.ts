@@ -70,6 +70,17 @@ export class Fields {
     return value;
   }
 
+  /** stringMap reads an object of strings; absent is empty. */
+  stringMap(key: string): Record<string, string> {
+    const value = this.record[key] ?? {};
+    const entries = isObject(value) ? Object.entries(value) : [];
+    if (!isObject(value) || !entries.every((entry): entry is [string, string] => typeof entry[1] === "string")) {
+      throw this.refuse(key);
+    }
+
+    return Object.fromEntries(entries);
+  }
+
   ints(key: string): number[] {
     const value = this.record[key] ?? [];
     if (!Array.isArray(value) || !value.every((item) => typeof item === "number" && Number.isInteger(item))) {

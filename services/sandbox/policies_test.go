@@ -99,7 +99,7 @@ func TestAttachPolicyTakesASecondCall(t *testing.T) {
 func TestAttachPolicyLeavesTheCAOfASandboxThatWasFronted(t *testing.T) {
 	svc, _, b := attachable(t, &recorder{}, stopped())
 
-	if _, err := svc.GrantSecret(context.Background(), "web", "TOKEN"); err != nil {
+	if _, err := svc.GrantSecret(context.Background(), "web", "TOKEN", sandbox.GrantRequest{}); err != nil {
 		t.Fatalf("GrantSecret: %v", err)
 	}
 	trusted, _ := guestEnv(t, b, "SSL_CERT_FILE")
@@ -236,7 +236,7 @@ func TestAttachPolicyPutsTheRecordBackWhenTheHostRefusesTheRules(t *testing.T) {
 func TestDetachPolicyTakesThePolicyBackAndLeavesTheSecrets(t *testing.T) {
 	svc, l, b := attachable(t, &recorder{}, stopped())
 
-	if _, err := svc.GrantSecret(context.Background(), "web", "TOKEN"); err != nil {
+	if _, err := svc.GrantSecret(context.Background(), "web", "TOKEN", sandbox.GrantRequest{}); err != nil {
 		t.Fatalf("GrantSecret: %v", err)
 	}
 	if _, err := svc.AttachPolicy(context.Background(), "web", "locked"); err != nil {

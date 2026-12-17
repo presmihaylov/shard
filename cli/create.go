@@ -127,7 +127,7 @@ func parseCreate(args []string) (sandbox.CreateRequest, error) {
 func sandboxFlags(flags *flag.FlagSet, req *sandbox.CreateRequest) {
 	flags.StringVar(&req.Name, "name", "", "")
 	flags.Var((*envList)(&req.Env), "env", "")
-	flags.Var((*secretList)(&req.Secrets), "secret", "")
+	flags.Var(&secretList{names: &req.Secrets, env: &req.SecretEnv}, "secret", "")
 	flags.StringVar(&req.Policy, "policy", "", "")
 	flags.StringVar(&req.WorkDir, "workdir", "", "")
 	flags.StringVar(&req.User, "user", "", "")
@@ -170,8 +170,10 @@ func checkSandbox(flags *flag.FlagSet, req sandbox.CreateRequest) error {
 	// An --env of the same name would either hide the placeholder or be hidden by it, and either is a surprise.
 	for _, entry := range req.Env {
 		key, _, _ := strings.Cut(entry, "=")
-		if slices.Contains(req.Secrets, key) {
-			return fmt.Errorf("--secret %s and --env %s name the same variable: the sandbox gets the placeholder as $%s, so drop the --env", key, key, key)
+		for _, name := range req.Secrets {
+			if sandbox.SecretVariable(req.SecretEnv, name) == key {
+				return fmt.Errorf("--secret %s and --env %s name the same variable: the sandbox gets the placeholder as $%s, so drop the --env", name, key, key)
+			}
 		}
 	}
 
@@ -295,20 +297,42 @@ func (e *envList) Set(value string) error {
 	return nil
 }
 
-// secretList refuses a name the store could not hold, so a typo is caught before anything is pulled.
-type secretList []string
+// secretList is --secret NAME or VAR=NAME, and refuses a name the store could not hold before anything is pulled.
+type secretList struct {
+	names *[]string
+	env   *map[string]string
+}
 
-func (s *secretList) String() string { return strings.Join(*s, ",") }
+func (s *secretList) String() string {
+	if s.names == nil {
+		return ""
+	}
+
+	return strings.Join(*s.names, ",")
+}
 
 func (s *secretList) Set(value string) error {
-	if err := sandbox.ValidSecretName(value); err != nil {
+	variable, name, aliased := strings.Cut(value, "=")
+	if !aliased {
+		name = value
+	}
+	if err := sandbox.ValidSecretName(name); err != nil {
 		return err
 	}
-	if slices.Contains(*s, value) {
+	if slices.Contains(*s.names, name) {
 		return errors.New("the same secret was given twice")
 	}
 
-	*s = append(*s, value)
+	if aliased && variable != name {
+		if err := sandbox.ValidVariable(variable); err != nil {
+			return err
+		}
+		if *s.env == nil {
+			*s.env = map[string]string{}
+		}
+		(*s.env)[name] = variable
+	}
+	*s.names = append(*s.names, name)
 
 	return nil
 }

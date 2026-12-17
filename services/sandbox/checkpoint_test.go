@@ -919,6 +919,7 @@ func withEveryPolicy(sb models.Sandbox) models.Sandbox {
 	sb.Digest = fakeDigest
 	sb.Resources = models.Resources{MemoryMiB: 256, VCPUs: 2, DiskMiB: 1024}
 	sb.Secrets = []string{"api-token"}
+	sb.SecretEnv = map[string]string{"api-token": "API_KEY"}
 	sb.Policy = "locked"
 	sb.Processes = []models.Process{proc("web", models.RestartOnFailure), exitedProcess()}
 	// No create asks for it, but a fork runs the source's memory image and so its kernel (SHARD-745).

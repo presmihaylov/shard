@@ -287,7 +287,8 @@ func parseSecretRemove(args []string) (secretRemoveOptions, error) {
 
 // secretGrant hands a sandbox that already exists the placeholder a create with --secret would have given it.
 func (a App) secretGrant(ctx context.Context, args []string) error {
-	ref, name, err := parseGrant("grant", args)
+	var req sandbox.GrantRequest
+	ref, name, err := parseGrant("grant", args, &req)
 	if err != nil {
 		return err
 	}
@@ -297,7 +298,7 @@ func (a App) secretGrant(ctx context.Context, args []string) error {
 		return err
 	}
 
-	sb, err := c.GrantSecret(ctx, ref, name)
+	sb, err := c.GrantSecret(ctx, ref, name, req)
 	if err != nil {
 		return err
 	}
@@ -306,7 +307,7 @@ func (a App) secretGrant(ctx context.Context, args []string) error {
 }
 
 func (a App) secretUngrant(ctx context.Context, args []string) error {
-	ref, name, err := parseGrant("ungrant", args)
+	ref, name, err := parseGrant("ungrant", args, nil)
 	if err != nil {
 		return err
 	}
@@ -324,17 +325,29 @@ func (a App) secretUngrant(ctx context.Context, args []string) error {
 	return a.print(sb.ID)
 }
 
-func parseGrant(verb string, args []string) (string, string, error) {
-	rest, err := parseArgs("secret "+verb, args)
-	if err != nil {
+// parseGrant reads a grant's flags into req; an ungrant passes nil and takes none.
+func parseGrant(verb string, args []string, req *sandbox.GrantRequest) (string, string, error) {
+	flags := newFlags("secret " + verb)
+	usage := "shard secret " + verb + " SANDBOX NAME"
+	if req != nil {
+		flags.StringVar(&req.Env, "env", "", "")
+		flags.BoolVar(&req.NoEnv, "no-env", false, "")
+		usage = "shard secret grant [--env <VAR> | --no-env] SANDBOX NAME"
+	}
+	if err := parseVerb(flags, args); err != nil {
 		return "", "", err
 	}
+
+	rest := flags.Args()
 	// A sandbox name may start with -, after a --, but a secret name never does: one that seems to is a flag after the sandbox.
 	if len(rest) > 1 && strings.HasPrefix(rest[1], "-") {
-		return "", "", fmt.Errorf("secret %s takes no flags: shard secret %s SANDBOX NAME", verb, verb)
+		return "", "", fmt.Errorf("secret %s takes its flags before the sandbox: %s", verb, usage)
 	}
 	if len(rest) != 2 {
 		return "", "", fmt.Errorf("secret %s takes a sandbox and a secret name, got %s", verb, gotArgs(rest))
+	}
+	if req != nil && req.Env != "" && req.NoEnv {
+		return "", "", errors.New("secret grant takes --env or --no-env, not both")
 	}
 
 	return rest[0], rest[1], nil

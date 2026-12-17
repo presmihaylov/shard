@@ -213,11 +213,7 @@ func (s *Store) placeholder(name, value, chosen string, existing record) (string
 		}
 	}
 
-	// Two secrets that share a placeholder substitute by list order, so this rule holds for the default too.
-	if err := s.freePlaceholder(name, chosen); err != nil {
-		return "", err
-	}
-
+	// Secrets may share a placeholder: the proxy looks among the sending sandbox's grants alone, and a grant refuses a second one there.
 	moved := existing.Placeholder != "" && chosen != existing.Placeholder
 	// With no record, a forced remove may have left a holder a placeholder nothing names; a blind store cannot ask.
 	removed := existing.Placeholder == "" && s.holders != nil
@@ -244,26 +240,6 @@ func shapedPlaceholder(name, chosen string) error {
 	}
 	if !placeholderCharset.MatchString(chosen) {
 		return fmt.Errorf("the placeholder of secret %s holds a character outside letters, digits, _, - and .: an encoding would alter it", name)
-	}
-
-	return nil
-}
-
-// freePlaceholder refuses a placeholder another secret already owns, as its own or as its default.
-func (s *Store) freePlaceholder(name, chosen string) error {
-	stored, err := s.List()
-	// A secret that does not read back may own the placeholder, so nothing can say it is free.
-	if err != nil {
-		return fmt.Errorf("the placeholder of secret %s cannot be told apart from the stored ones: %w", name, err)
-	}
-
-	for _, other := range stored {
-		if other.Name == name {
-			continue
-		}
-		if chosen == other.Placeholder || chosen == DefaultPlaceholder(other.Name) {
-			return &InvalidError{Err: fmt.Errorf("the placeholder of secret %s is the placeholder of secret %s", name, other.Name)}
-		}
 	}
 
 	return nil

@@ -173,8 +173,9 @@ type CreateRequest struct {
 	Env      []string `json:"env,omitempty"`
 	WorkDir  string   `json:"workdir,omitempty"`
 	User     string   `json:"user,omitempty"`
-	// Secrets is what the guest gets a placeholder for, each under its own name.
-	Secrets []string `json:"secrets,omitempty"`
+	// Secrets is what the guest gets a placeholder for, each under its own name unless SecretEnv names another.
+	Secrets   []string          `json:"secrets,omitempty"`
+	SecretEnv map[string]string `json:"secret_env,omitempty" doc:"The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable."`
 	// Policy is what the host enforces for the sandbox.
 	Policy    string          `json:"policy,omitempty"`
 	Resources ResourceRequest `json:"resources" required:"false"`
@@ -635,6 +636,7 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 		State:     models.StatePending,
 		Resources: res,
 		Secrets:   req.Secrets,
+		SecretEnv: secretEnv(req),
 		Policy:    req.Policy,
 		Ports:     byHostPort(req.Ports),
 		// Recorded, never resolved to 30 here, so a record says whether create named a grace.
@@ -1038,6 +1040,11 @@ func validate(req CreateRequest) error {
 		}
 	}
 
+	variables, err := secretVariables(req)
+	if err != nil {
+		return err
+	}
+
 	// An entry that is not an assignment is dropped by the merge, and the guest then lacks it without a word.
 	for _, entry := range req.Env {
 		key, _, found := strings.Cut(entry, "=")
@@ -1045,25 +1052,46 @@ func validate(req CreateRequest) error {
 			return &RequestError{Err: fmt.Errorf("the environment entry %q is not KEY=VALUE", entry)}
 		}
 		// An env of the same name would either hide the placeholder or be hidden by it, and either is a surprise.
-		if slices.Contains(req.Secrets, key) {
-			return &RequestError{Err: fmt.Errorf("the secret %s and the environment entry %s name the same variable: the sandbox gets the placeholder as $%s, so drop the entry", key, key, key)}
-		}
-	}
-
-	for i, name := range req.Secrets {
-		if err := secret.ValidName(name); err != nil {
-			return &RequestError{Err: err}
-		}
-		if slices.Contains(req.Secrets[:i], name) {
-			return &RequestError{Err: fmt.Errorf("the secret %s is in secrets twice; list it once", name)}
-		}
-		// The trust merge writes over a variable of this name, so the placeholder would never reach the guest.
-		if slices.Contains(bundle.TrustEnv, name) {
-			return &RequestError{Err: fmt.Errorf("secret %s cannot be granted: the proxy sets $%s to its trust store; store the secret under another name", name, name)}
+		if slices.Contains(variables, key) {
+			return &RequestError{Err: fmt.Errorf("a secret and the environment entry %s name the same variable: the sandbox gets the placeholder as $%s, so drop the entry", key, key)}
 		}
 	}
 
 	return nil
+}
+
+// secretVariables is the variable of each secret a create grants, in the order of secrets, and refuses two that share one.
+func secretVariables(req CreateRequest) ([]string, error) {
+	for name, variable := range req.SecretEnv {
+		if !slices.Contains(req.Secrets, name) {
+			return nil, &RequestError{Err: fmt.Errorf("secret_env names secret %s, which secrets does not list", name)}
+		}
+		if err := ValidVariable(variable); err != nil {
+			return nil, &RequestError{Err: fmt.Errorf("secret_env of secret %s: %w", name, err)}
+		}
+	}
+
+	variables := make([]string, 0, len(req.Secrets))
+	for i, name := range req.Secrets {
+		if err := secret.ValidName(name); err != nil {
+			return nil, &RequestError{Err: err}
+		}
+		if slices.Contains(req.Secrets[:i], name) {
+			return nil, &RequestError{Err: fmt.Errorf("the secret %s is in secrets twice; list it once", name)}
+		}
+
+		variable := SecretVariable(req.SecretEnv, name)
+		// The trust merge writes over a variable of this name, so the placeholder would never reach the guest.
+		if slices.Contains(bundle.TrustEnv, variable) {
+			return nil, &RequestError{Err: fmt.Errorf("secret %s cannot be granted as $%s: the proxy sets $%s to its trust store; grant it under another variable", name, variable, variable)}
+		}
+		if slices.Contains(variables, variable) {
+			return nil, &RequestError{Err: fmt.Errorf("two secrets go in $%s: give each its own variable", variable)}
+		}
+		variables = append(variables, variable)
+	}
+
+	return variables, nil
 }
 
 // grantSecrets checks every secret against the store and hands the guest the placeholder of each as
@@ -1071,7 +1099,7 @@ func validate(req CreateRequest) error {
 func (s *Service) grantSecrets(req CreateRequest) ([]string, error) {
 	env := slices.Clone(req.Env)
 
-	for _, name := range req.Secrets {
+	for i, name := range req.Secrets {
 		sec, err := s.cfg.Secrets.Get(name)
 		if errors.Is(err, secret.ErrNotFound) {
 			return nil, &RequestError{Err: fmt.Errorf("secret %s does not exist: run shard secret set --destination <host> %s first", name, name)}
@@ -1079,8 +1107,11 @@ func (s *Service) grantSecrets(req CreateRequest) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := s.placeholderFree(req.Secrets[:i], name, sec.Placeholder); err != nil {
+			return nil, err
+		}
 
-		env = append(env, name+"="+sec.Placeholder)
+		env = append(env, SecretVariable(req.SecretEnv, name)+"="+sec.Placeholder)
 	}
 
 	return env, nil

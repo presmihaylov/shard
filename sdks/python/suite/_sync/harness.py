@@ -98,6 +98,7 @@ class Context:
         memory_mib: int | None = None,
         policy: str | None = None,
         secrets: Sequence[str] | None = None,
+        secret_env: Mapping[str, str] | None = None,
     ) -> Sandbox:
         sandbox = self.shard.create(
             None if snapshot is not None else self.image,
@@ -107,6 +108,7 @@ class Context:
             memory_mib=memory_mib,
             policy=policy,
             secrets=secrets,
+            secret_env=secret_env,
         )
         self.defer(f"remove sandbox {sandbox.id}", lambda: sandbox.remove(force=True))
         return sandbox
@@ -117,8 +119,8 @@ class Context:
         self.defer(f"remove policy {name}", lambda: self.shard.policies.remove(name))
         return policy
 
-    def secret(self, name: str, value: str, destinations: Sequence[str]) -> None:
-        self.shard.secrets.set(name, value=value, destinations=destinations)
+    def secret(self, name: str, value: str, destinations: Sequence[str], *, placeholder: str | None = None) -> None:
+        self.shard.secrets.set(name, value=value, destinations=destinations, placeholder=placeholder)
         self.defer(f"remove secret {name}", lambda: self.shard.secrets.remove(name, force=True))
 
     def snapshot(self, source: Sandbox) -> Snapshot:
