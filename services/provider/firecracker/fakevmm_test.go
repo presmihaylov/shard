@@ -87,6 +87,13 @@ func TestMain(m *testing.M) {
 		os.Exit(code)
 	}
 	// The vmm passes its whole environment to the guest, so only the -transport argv says which one this is.
+	if os.Getenv(oldGuestEnv) == "1" && len(os.Args) == 3 && os.Args[1] == "-transport" {
+		if err := oldGuest(strings.TrimPrefix(os.Args[2], "unix:")); err != nil {
+			fmt.Fprintln(os.Stderr, "old guest:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv(failingGuestEnv) == "1" && len(os.Args) == 3 && os.Args[1] == "-transport" {
 		if err := failingGuest(strings.TrimPrefix(os.Args[2], "unix:")); err != nil {
 			fmt.Fprintln(os.Stderr, "failing guest:", err)
