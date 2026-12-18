@@ -855,7 +855,7 @@ var helps = map[string]verbHelp{
 			para(
 				"Sandboxes never reach private ranges by default.",
 				"--egress-allow-private opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and * never open it.",
-				"Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked.",
+				"Loopback, link-local (cloud metadata), the sandbox subnet, the link range and the host's own addresses stay blocked.",
 				"With a private --nameserver, sandboxes resolve through the daemon.",
 			),
 			hostOnlyNote,

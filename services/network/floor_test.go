@@ -29,7 +29,7 @@ func TestParseOpenedTakesPrivateRangesAlone(t *testing.T) {
 	}
 }
 
-// Loopback, cloud metadata and the sandbox subnet never open, even when the operator lists them.
+// Loopback, cloud metadata, the sandbox subnet and the link range never open, even when the operator lists them.
 func TestParseOpenedRefusesWhatTheFloorNeverOpens(t *testing.T) {
 	for _, tc := range []struct {
 		cidr string
@@ -42,6 +42,9 @@ func TestParseOpenedRefusesWhatTheFloorNeverOpens(t *testing.T) {
 		{"0.0.0.0/0", "which the floor never opens"},
 		{"10.0.0.0/8", "the sandbox subnet 10.87.0.0/16"},
 		{"10.87.4.0/24", "the sandbox subnet 10.87.0.0/16"},
+		{"10.86.0.0/16", "the link range 10.86.0.0/16"},
+		{"10.86.4.0/24", "the link range 10.86.0.0/16"},
+		{"10.86.0.1", "the link range 10.86.0.0/16"},
 		{"8.8.8.8/32", "not inside the private ranges"},
 		{"172.0.0.0/8", "not inside the private ranges"},
 		{"fd00::/8", "not IPv4"},

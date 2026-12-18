@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/presmihaylov/shard/models"
 )
 
 // closed are the ranges of the floor no host setting opens: loopback and the link-local cloud metadata address.
@@ -78,6 +80,9 @@ func parseOpened(cidr string, subnet netip.Prefix) (netip.Prefix, error) {
 	}
 	if subnet.Overlaps(prefix) {
 		return netip.Prefix{}, fmt.Errorf("%s overlaps the sandbox subnet %s, and one sandbox never reaches another", prefix, subnet)
+	}
+	if models.LinkSubnet.Overlaps(prefix) {
+		return netip.Prefix{}, fmt.Errorf("%s overlaps the link range %s, where a linked sandbox reaches its targets", prefix, models.LinkSubnet)
 	}
 	if !NamesPrivate(prefix) {
 		return netip.Prefix{}, fmt.Errorf("%s is not inside the private ranges %s, so a policy already reaches it", prefix, strings.Join(privateRanges, ", "))
