@@ -211,6 +211,18 @@ func TestBuildLeavesTheSupervisorAsRoot(t *testing.T) {
 	}
 }
 
+// An image's sudo or setuid helper works, as on Docker; the bounding set still caps what it gains.
+func TestBuildLetsASetuidBinaryGainPrivileges(t *testing.T) {
+	_, got := build(t, models.SandboxSpec{}, models.ImageConfig{})
+
+	if got.Process.NoNewPrivileges {
+		t.Error("the bundle sets noNewPrivileges, so sudo in the image cannot work")
+	}
+	if !slices.Contains(got.Process.Capabilities.Bounding, "CAP_SETUID") || slices.Contains(got.Process.Capabilities.Bounding, "CAP_SYS_ADMIN") {
+		t.Errorf("the bounding set is %v, want runc's defaults, which cap what a setuid binary gains", got.Process.Capabilities.Bounding)
+	}
+}
+
 func TestBuildRecordsNoUserWhenNothingAsksForOne(t *testing.T) {
 	_, got := build(t, models.SandboxSpec{}, models.ImageConfig{})
 
