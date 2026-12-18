@@ -119,6 +119,24 @@ func TestEveryCommandCarriesTheGlobalFlags(t *testing.T) {
 	}
 }
 
+// A runsc from before --allow-suid refuses the flag on every call, so the check runs the same flags and says why.
+func TestCheckFlagsRefusesARunscWithoutAllowSUID(t *testing.T) {
+	r, recorded := fake(t, "", "flag provided but not defined: -allow-suid", 2)
+
+	err := r.CheckFlags(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: -allow-suid") {
+		t.Fatalf("CheckFlags = %v, want the refusal runsc gave", err)
+	}
+	if got := argv(t, recorded); !slices.Contains(got, "--allow-suid") || got[len(got)-1] != "--version" {
+		t.Errorf("got argv %v, want the global flags and then --version", got)
+	}
+
+	current, _ := fake(t, "runsc version release-20251006.0\n", "", 0)
+	if err := current.CheckFlags(t.Context()); err != nil {
+		t.Errorf("CheckFlags on a current runsc = %v, want nil", err)
+	}
+}
+
 func TestTheCheckpointVerbsSpellTheirFlags(t *testing.T) {
 	cases := []struct {
 		verb string

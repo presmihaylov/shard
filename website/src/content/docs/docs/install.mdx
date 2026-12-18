@@ -96,6 +96,8 @@ When this machine already runs shard, setup opens a menu instead of these steps:
 
 On a machine that only connects to a remote server, run the installer again. On a sandbox host, run `shard setup` and choose **Upgrade shard**: setup replaces the CLI and the daemon with the newest release and restarts the daemon, and your sandboxes keep running.
 
+On a gVisor host, shard needs runsc `release-20251006.0` or newer. Before you upgrade, run `runsc --version` and replace an older runsc, because setup from an earlier release does not check it. A daemon that finds an older runsc refuses to manage gVisor sandboxes and names the runsc in its log.
+
 ## Uninstall
 
 On a sandbox host, remove your sandboxes, then run `shard setup` and choose **Uninstall shard**. Setup removes what it installed, leaves [your data](#where-shard-keeps-its-state) in place, and prints the commands that remove the rest.

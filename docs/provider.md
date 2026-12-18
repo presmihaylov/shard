@@ -465,8 +465,11 @@ A `shard-init` from an earlier release never set `no_new_privs` either, so a VM 
 The conformance case `ASetuidBinaryRunsAsItsOwner` holds every substrate to this.
 
 The daemon passes `--allow-suid` on every runsc call, which runsc has taken since
-`release-20251006.0`. An older runsc refuses every call, `state` and `stop` among them, so `shard
-setup` refuses one it finds before it installs or upgrades anything.
+`release-20251006.0`. An older runsc refuses every call, `state` and `stop` among them. `shard setup`
+refuses one it finds before it installs or upgrades anything, but an upgrade run from an older CLI
+never checks. So the daemon checks too, when it builds the gVisor provider: it refuses to start with
+sandboxes on an older runsc, and on an empty root the first verb that needs the provider fails. Its
+log names the runsc and the release to install.
 
 ## What a memory bound means
 

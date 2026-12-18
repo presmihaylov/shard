@@ -51,7 +51,7 @@ func TestTheGettersBuildOneLayerUnderConcurrentAsks(t *testing.T) {
 func TestTheProviderIsPickedByName(t *testing.T) {
 	// Every runner and the AppArmor parser are looked up on PATH, and none is installed where the tests run.
 	bin := t.TempDir()
-	for binary, code := range map[string]int{"runsc": 1, "sysbox-runc": 1, "runc": 1, "apparmor_parser": 0} {
+	for binary, code := range map[string]int{"runsc": 0, "sysbox-runc": 1, "runc": 1, "apparmor_parser": 0} {
 		if err := os.WriteFile(filepath.Join(bin, binary), fmt.Appendf(nil, "#!/bin/sh\nexit %d\n", code), 0o755); err != nil {
 			t.Fatalf("write the fake %s: %v", binary, err)
 		}
@@ -73,6 +73,22 @@ func TestTheProviderIsPickedByName(t *testing.T) {
 	d := &deps{cfg: Config{Root: t.TempDir(), InitPath: "/usr/local/bin/shard-init", Provider: "vmware"}}
 	if _, err := d.providerLocked(); err == nil || !strings.Contains(err.Error(), `unknown provider "vmware"`) {
 		t.Errorf("an unknown provider built %v, want a refusal that names it", err)
+	}
+}
+
+// An upgrade from an older CLI never runs setup's runsc check, so the daemon refuses a runsc that would refuse its every call, stop included.
+func TestGVisorRefusesARunscWithoutAllowSUID(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\nfor a; do [ \"$a\" = --allow-suid ] && { echo 'flag provided but not defined: -allow-suid' >&2; exit 2; }; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "runsc"), []byte(script), 0o755); err != nil { //nolint:gosec // a stand-in on PATH must be executable
+		t.Fatalf("write the fake runsc: %v", err)
+	}
+	t.Setenv("PATH", bin)
+	d := &deps{cfg: Config{Root: t.TempDir(), InitPath: "/usr/local/bin/shard-init", Provider: "gvisor"}}
+
+	_, err := d.providerLocked()
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: -allow-suid") || !strings.Contains(err.Error(), "needs runsc release-20251006.0 or newer: replace an older runsc") {
+		t.Fatalf("gvisor over an old runsc built %v, want a refusal that names the runsc, its answer and the release to install", err)
 	}
 }
 
@@ -230,7 +246,7 @@ func TestASysboxDaemonNeedsNoRunsc(t *testing.T) {
 // found. It is asked at Allocate instead, and a gVisor daemon answers it with no mapping at all.
 func TestTheUsernsIsAskedOfTheProviderNotTheName(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "runsc"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "runsc"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write the fake runsc: %v", err)
 	}
 	t.Setenv("PATH", bin)

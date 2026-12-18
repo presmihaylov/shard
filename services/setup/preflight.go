@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	fcapi "github.com/presmihaylov/shard/pkg/firecracker"
+	"github.com/presmihaylov/shard/pkg/runsc"
 	"github.com/presmihaylov/shard/services/datadir"
 	"github.com/presmihaylov/shard/services/kernel"
 	"github.com/presmihaylov/shard/services/sandboxstate"
@@ -147,7 +148,7 @@ func providerRequirements(ctx context.Context, h Host, l Local) *finding {
 	}
 	if l.Provider == GVisor {
 		if why, old := oldRunsc(ctx, h); old {
-			return providerFailed(why, "Replace it with runsc "+allowSUIDRelease+" or newer, or remove it so setup installs one.")
+			return providerFailed(why, "Replace it with runsc "+runsc.AllowSUIDRelease+" or newer, or remove it so setup installs one.")
 		}
 	}
 	if l.Provider != Firecracker {

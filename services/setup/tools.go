@@ -6,10 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-)
 
-// allowSUIDRelease is the first gVisor release whose runsc takes --allow-suid, which the daemon passes on every runsc call.
-const allowSUIDRelease = "release-20251006.0"
+	"github.com/presmihaylov/shard/pkg/runsc"
+)
 
 // oldRunsc says why the runsc the daemon would run is too old for it: one without --allow-suid refuses every call, stop included.
 func oldRunsc(ctx context.Context, h Host) (string, bool) {
@@ -18,7 +17,7 @@ func oldRunsc(ctx context.Context, h Host) (string, bool) {
 		return "", false
 	}
 	if out, err := h.Run(ctx, rooted(h, binary), "--allow-suid", "--version"); err != nil {
-		return binary + " does not take --allow-suid" + outputTail(out) + ", so it predates runsc " + allowSUIDRelease + ".", true
+		return binary + " does not take --allow-suid" + outputTail(out) + ", so it predates runsc " + runsc.AllowSUIDRelease + ".", true
 	}
 
 	return "", false
