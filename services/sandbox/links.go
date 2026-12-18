@@ -213,9 +213,10 @@ type addressBook struct {
 }
 
 func (s *Service) linkBook() (addressBook, error) {
-	sandboxes, err := sandboxstate.ListReadable(s.cfg.Repo, nil)
+	// Every record, not the readable ones: a record that did not read may hold the address the next claim would take.
+	sandboxes, err := s.cfg.Repo.List()
 	if err != nil {
-		return addressBook{}, err
+		return addressBook{}, fmt.Errorf("read every sandbox before giving a link an address: %w", err)
 	}
 
 	book := addressBook{byTarget: map[string]netip.Addr{}, taken: map[netip.Addr]bool{}}

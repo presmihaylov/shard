@@ -495,3 +495,44 @@ func TestForkKeepsTheLinksOfTheSource(t *testing.T) {
 		t.Errorf("the seam heard %v, want the fork", got)
 	}
 }
+
+// unreadableOnce answers the first list without one record, as a read of it that failed once does.
+type unreadableOnce struct {
+	*sandboxstate.Repository
+	id   string
+	once sync.Once
+}
+
+func (r *unreadableOnce) List() ([]models.Sandbox, error) {
+	sandboxes, err := r.Repository.List()
+	if err != nil {
+		return sandboxes, err
+	}
+	r.once.Do(func() {
+		sandboxes = slices.DeleteFunc(sandboxes, func(sb models.Sandbox) bool { return sb.ID == r.id })
+		err = &sandboxstate.UnreadableError{ID: r.id, Err: errors.New("read sandbox.json: input/output error")}
+	})
+
+	return sandboxes, err
+}
+
+func TestALinkWaitsForEveryRecordSoNoTwoTargetsShareAnAddress(t *testing.T) {
+	h := newLinkHost(t, "agent1", "agent2", "web1", "db1")
+	h.link(t, "agent1", "web1")
+	flaky := &unreadableOnce{Repository: h.repo, id: h.ids["agent1"]}
+	svc, _ := newService(t, &recorder{}, stopped(), func(cfg *sandbox.Config) {
+		cfg.Repo, cfg.Links = flaky, h.heard
+	})
+
+	if link, err := svc.AddLink(t.Context(), "agent2", "db1"); err == nil {
+		t.Errorf("link agent2 to db1 while agent1 could not be read = %+v, want it refused", link)
+	}
+	if _, err := svc.AddLink(t.Context(), "agent1", "db1"); err != nil {
+		t.Fatalf("link agent1 to db1 once its record reads: %v", err)
+	}
+
+	links := h.links(t, "agent1")
+	if len(links) != 2 || links[0].Address == links[1].Address {
+		t.Errorf("agent1 holds %+v, want web1 and db1 at two addresses", links)
+	}
+}
