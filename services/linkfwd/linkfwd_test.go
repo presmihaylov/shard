@@ -347,20 +347,32 @@ func TestChangedEndsTheFlowsToAnUnlinkedTarget(t *testing.T) {
 	}
 }
 
-func TestChangedEndsEveryFlowOnceTheSourceIsGone(t *testing.T) {
-	h := newHarness(t, agent(link("db", dbLink)))
-	conn, err := h.f.Dial(t.Context(), agentAddr, netip.AddrPortFrom(dbLink, 5432))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cleanupClose(t, conn)
+// A removed source's half-closed flow waits only on its silent target, which nothing but Changed closes.
+func TestChangedEndsAHalfClosedFlowOnceTheSourceIsGone(t *testing.T) {
+	for _, pass := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fin passed %v", pass), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			h, guest, served := halfClosedFlow(t, ctx, pass)
 
-	h.records.remove("agent")
-	if err := h.f.Changed(t.Context(), "agent"); err != nil {
-		t.Errorf("Changed = %v, want no error for a removed sandbox", err)
-	}
-	if !ended(h.sandboxes.peer(0)) || h.flows() != 0 {
-		t.Error("a flow from a removed sandbox stayed open")
+			h.records.remove("agent")
+			if err := h.f.Changed(t.Context(), "agent"); err != nil {
+				t.Errorf("Changed = %v, want no error for a removed sandbox", err)
+			}
+
+			if err := guest.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := guest.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+				t.Errorf("the guest read %v, want EOF once its source was gone", err)
+			}
+			if n := h.flows(); n != 0 {
+				t.Errorf("%d flows tracked, want none from a removed source", n)
+			}
+			cancel()
+			if err := <-served; err != nil {
+				t.Errorf("Serve = %v, want nil once ctx ended", err)
+			}
+		})
 	}
 }
 
@@ -636,36 +648,44 @@ func tcpPair(t *testing.T) (*net.TCPConn, net.Conn) {
 	return client, server
 }
 
+// halfClosedFlow serves one guest flow until ctx ends, and has the guest half close it toward a silent target first.
+func halfClosedFlow(t *testing.T, ctx context.Context, pass bool) (*harness, *net.TCPConn, <-chan error) {
+	t.Helper()
+	loopback := netip.MustParseAddr("127.0.0.1")
+	source := agent(link("db", dbLink))
+	source.Address = netip.PrefixFrom(loopback, 8)
+	h := newHarness(t, source)
+	client, server := tcpPair(t)
+	stream := halfStream{TCPConn: client, pass: pass, half: make(chan struct{})}
+	h.sandboxes.pair = func() (net.Conn, net.Conn) { return stream, server }
+	h.f.original = func(net.Conn) (netip.AddrPort, error) { return netip.AddrPortFrom(dbLink, 5432), nil }
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- h.f.Serve(ctx, l) }()
+
+	guest, err := net.DialTCP("tcp", nil, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(l.Addr().String())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanupClose(t, guest)
+	if err := guest.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	<-stream.half
+
+	return h, guest, served
+}
+
 // After the guest's half close the splice waits only on the target, so shutdown must close a silent target too.
 func TestServeEndsAHalfClosedFlowToASilentTarget(t *testing.T) {
 	for _, pass := range []bool{true, false} {
 		t.Run(fmt.Sprintf("fin passed %v", pass), func(t *testing.T) {
-			loopback := netip.MustParseAddr("127.0.0.1")
-			source := agent(link("db", dbLink))
-			source.Address = netip.PrefixFrom(loopback, 8)
-			h := newHarness(t, source)
-			client, server := tcpPair(t)
-			stream := halfStream{TCPConn: client, pass: pass, half: make(chan struct{})}
-			h.sandboxes.pair = func() (net.Conn, net.Conn) { return stream, server }
-			h.f.original = func(net.Conn) (netip.AddrPort, error) { return netip.AddrPortFrom(dbLink, 5432), nil }
-
-			l, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
 			ctx, cancel := context.WithCancel(t.Context())
-			served := make(chan error, 1)
-			go func() { served <- h.f.Serve(ctx, l) }()
-
-			guest, err := net.DialTCP("tcp", nil, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(l.Addr().String())))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cleanupClose(t, guest)
-			if err := guest.CloseWrite(); err != nil {
-				t.Fatal(err)
-			}
-			<-stream.half
+			h, _, served := halfClosedFlow(t, ctx, pass)
 
 			cancel()
 			select {
