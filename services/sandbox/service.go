@@ -1606,14 +1606,16 @@ type holding struct {
 // holds what the steps below it name. The record comes after the mount and the namespace, because it
 // is the only handle by which either can be found again.
 func (s *Service) free(ctx context.Context, id string) error {
-	var linked []string
 	held := []holding{
 		{"forwarded host ports", func() error { return s.closePorts(id) }},
 		{heldRuntime, func() error { return s.cfg.Provider.Remove(ctx, id) }},
 		{heldNetwork, func() error { return s.cfg.Network.Release(ctx, id) }},
 		{heldRecord, func() error { return s.cfg.Repo.Delete(id) }},
-		{"links that reach it", func() (err error) { linked, err = s.dropLinksTo(id); return err }},
-		{"routes from the sandboxes that linked it", func() error { return s.linksChanged(ctx, linked...) }},
+		{"links that reach it and the routes from the sandboxes that linked it", func() error {
+			linked, err := s.dropLinksTo(id)
+			// A source that gave its link up is told even when another would not, since a retry finds no record to remove.
+			return errors.Join(err, s.linksChanged(ctx, linked...))
+		}},
 		// The ruleset is rendered from the records and the leases, so it is right only once this sandbox is in neither.
 		{"host rules", func() error { return s.cfg.Network.ReapplyAll(ctx) }},
 	}

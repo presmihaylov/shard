@@ -323,6 +323,7 @@ func (s *Service) dropLinksTo(id string) ([]string, error) {
 		return nil, err
 	}
 	var sources []string
+	var errs []error
 	for _, sb := range sandboxes {
 		if !slices.ContainsFunc(sb.Links, func(l models.Link) bool { return l.TargetID == id }) {
 			continue
@@ -332,13 +333,16 @@ func (s *Service) dropLinksTo(id string) ([]string, error) {
 		if errors.Is(err, sandboxstate.ErrNotFound) {
 			continue
 		}
+		// The record of id is gone, so no retry of the remove reaches the sources after one that would not write.
 		if err != nil {
-			return sources, fmt.Errorf("drop the link to %s from sandbox %s: %w", id, nameOf(sb.ID, sb), err)
+			errs = append(errs, fmt.Errorf("drop the link to %s from sandbox %s: %w", id, nameOf(sb.ID, sb), err))
+
+			continue
 		}
 		sources = append(sources, sb.ID)
 	}
 
-	return sources, nil
+	return sources, errors.Join(errs...)
 }
 
 // createCopy writes the record of a copy; one with links takes them from the source again under linksMu, so none reaches a sandbox a remove took since.

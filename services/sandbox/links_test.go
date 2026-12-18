@@ -413,6 +413,47 @@ func TestRemoveOfATargetDropsEveryLinkThoughASourceIsRemovedBesideIt(t *testing.
 	}
 }
 
+// refusingRepo fails every update of one record, as a disk that is full or a record gone bad does.
+type refusingRepo struct {
+	*sandboxstate.Repository
+	id string
+}
+
+func (r refusingRepo) Update(id string, mutate func(*models.Sandbox) error) error {
+	if id == r.id {
+		return errors.New("write sandbox.json: no space left on device")
+	}
+
+	return r.Repository.Update(id, mutate)
+}
+
+func TestRemoveOfATargetDropsAndTellsEverySourceThoughOneWillNotWrite(t *testing.T) {
+	h := newLinkHost(t, "agent1", "agent2", "agent3", "web1")
+	for _, source := range []string{"agent1", "agent2", "agent3"} {
+		h.link(t, source, "web1")
+	}
+	before := len(h.heard.told())
+	svc, _ := newService(t, &recorder{}, stopped(), func(cfg *sandbox.Config) {
+		cfg.Repo, cfg.Links = refusingRepo{Repository: h.repo, id: h.ids["agent2"]}, h.heard
+	})
+
+	if err := svc.Remove(t.Context(), "web1", false); err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		t.Fatalf("remove = %v, want agent2's failed write", err)
+	}
+
+	for _, source := range []string{"agent1", "agent3"} {
+		if got := h.links(t, source); len(got) != 0 {
+			t.Errorf("%s holds %+v, want no link to a sandbox that is gone", source, got)
+		}
+	}
+	got, want := h.heard.told()[before:], []string{h.ids["agent1"], h.ids["agent3"]}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the seam heard %v, want every source that lost its link %v", got, want)
+	}
+}
+
 func TestClaimSkipsTheEndsOfTheRangeAndRefusesWhenItIsFull(t *testing.T) {
 	taken := map[netip.Addr]bool{}
 	for a := addr("10.86.0.1"); a != addr("10.86.255.254"); a = a.Next() {
