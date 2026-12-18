@@ -3,14 +3,18 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/sandbox"
+	"github.com/presmihaylov/shard/services/supervisor"
 )
 
 // SHARD-158: the exec scratch of the last daemon is nobody's once the lock changes hands, so the start sweeps it.
@@ -144,5 +148,84 @@ func TestReconcileSaysOnceWhatHappenedToTheStagingOfACutPause(t *testing.T) {
 				t.Errorf("the start reported %q, want no line that calls kept the staging it removed", lines)
 			}
 		})
+	}
+}
+
+// hostsGuest is one running guest whose /etc/hosts it serves as shard-init would.
+type hostsGuest struct {
+	models.Provider
+
+	mu    sync.Mutex
+	hosts string
+}
+
+func (*hostsGuest) Name() string { return "fake" }
+
+func (*hostsGuest) Status(context.Context, string) (models.Status, error) {
+	return models.Status{Exists: true, State: models.StateRunning, PID: 42}, nil
+}
+
+func (*hostsGuest) AdoptStaging(string) error { return nil }
+
+func (g *hostsGuest) Exec(_ context.Context, _ string, spec models.ExecSpec) (models.ExitStatus, error) {
+	var header supervisor.FileHeader
+	if err := supervisor.ReadHeader(spec.Stdin, &header); err != nil {
+		return models.ExitStatus{}, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if header.Op == supervisor.OpPut {
+		body := make([]byte, header.Size)
+		if _, err := io.ReadFull(spec.Stdin, body); err != nil {
+			return models.ExitStatus{}, err
+		}
+		g.hosts = string(body)
+
+		return models.ExitStatus{}, supervisor.WriteMessage(spec.Stdout, supervisor.FileReply{Stat: &models.FileStat{Type: models.FileRegular, Size: header.Size}})
+	}
+	if err := supervisor.WriteMessage(spec.Stdout, supervisor.FileReply{Stat: &models.FileStat{Type: models.FileRegular, Size: int64(len(g.hosts))}}); err != nil {
+		return models.ExitStatus{}, err
+	}
+	_, err := io.WriteString(spec.Stdout, g.hosts)
+
+	return models.ExitStatus{}, err
+}
+
+func (g *hostsGuest) file() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.hosts
+}
+
+// A remove the last daemon stopped in took the link off the record but left its line in the guest, which the next start takes out though no link is left.
+func TestReconcileTakesTheLineOfAGoneLinkOutOfARunningGuest(t *testing.T) {
+	const own = "127.0.0.1\tlocalhost\n10.200.0.2\tagent1\n"
+	d := &deps{cfg: Config{Root: t.TempDir()}}
+	repo, err := d.repo()
+	if err != nil {
+		t.Fatalf("open the repository: %v", err)
+	}
+	if _, err := repo.Create(models.Sandbox{Name: "agent1", State: models.StateRunning, PID: 42, Address: netip.MustParsePrefix("10.200.0.2/24")}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	guest := &hostsGuest{hosts: own + "# BEGIN shard links: shard rewrites the lines up to the END line as the links change\n10.86.0.2\tweb1\n# END shard links\n"}
+	d.providerSvc = guest
+	var reports []string
+	svc := sandbox.New(sandbox.Config{Repo: repo, Provider: guest, Network: hostlessNetwork{}, Report: func(line string) { reports = append(reports, line) }})
+	l := &lifecycle{deps: d, base: t.Context(), svc: svc}
+	r := reconciler{deps: d, lifecycle: l}
+
+	if err := r.Reconcile(t.Context(), func(string) {}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	l.wait()
+
+	if got := guest.file(); got != own {
+		t.Errorf("the guest's /etc/hosts is %q after the start, want %q with no line for the link that went", got, own)
+	}
+	if len(reports) > 0 {
+		t.Errorf("the start reported %q, want nothing", reports)
 	}
 }

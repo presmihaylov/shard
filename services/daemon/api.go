@@ -200,7 +200,13 @@ func (r reconciler) Reconcile(ctx context.Context, report func(string)) error {
 		return err
 	}
 
-	return svc.ReconcileAll(ctx, sandboxes, report, r.deps.reserve().retry)
+	if err := svc.ReconcileAll(ctx, sandboxes, report, r.deps.reserve().retry); err != nil {
+		return err
+	}
+	// Apart from the boot, since a guest's exec can wait on a wedged substrate; the hosts lock orders it with a link verb.
+	r.lifecycle.wg.Go(func() { svc.AdoptHosts(ctx, sandboxes) })
+
+	return nil
 }
 
 // sweepExecs removes the exec scratch a daemon that is gone left under dir, and reports how much there was.

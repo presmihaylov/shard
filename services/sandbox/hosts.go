@@ -68,6 +68,16 @@ func (s *Service) hostsReported(ctx context.Context, ids ...string) {
 	}
 }
 
+// AdoptHosts writes each running guest's block once a daemon starts, links or none: a remove the last daemon did not finish left a line no record names.
+func (s *Service) AdoptHosts(ctx context.Context, sandboxes []models.Sandbox) {
+	for _, sb := range sandboxes {
+		if ctx.Err() != nil {
+			return
+		}
+		s.hostsReported(ctx, sb.ID)
+	}
+}
+
 // hostsChanged writes the links of each sandbox into its guest's /etc/hosts, apart, so one guest that refuses leaves the rest written.
 func (s *Service) hostsChanged(ctx context.Context, ids ...string) error {
 	var errs []error
@@ -114,13 +124,13 @@ func (s *Service) writeHosts(ctx context.Context, id string) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	// A file shard-init will not read reads as empty, and a put would rename a links-only file over it.
-	if err == nil && !mode.IsRegular() {
-		return errors.New("the guest's /etc/hosts is not a regular file, so shard leaves it as it is")
-	}
 	hosts := supervisor.WithHosts(current, linkHosts(nameOf(id, sb), sb.Links))
 	if bytes.Equal(hosts, current) {
 		return nil
+	}
+	// A file shard-init will not read reads as empty, and a put would rename a links-only file over it.
+	if err == nil && !mode.IsRegular() {
+		return errors.New("the guest's /etc/hosts is not a regular file, so shard leaves it as it is")
 	}
 
 	conn, err := supervisor.OpenFiles(ctx, asRoot, "")
