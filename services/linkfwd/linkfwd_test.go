@@ -218,15 +218,22 @@ func TestDialReachesTheTargetPortOfTheLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	cleanupClose(t, conn)
 
 	if !slices.Equal(h.sandboxes.dialed, []string{"db-id:5432"}) {
 		t.Errorf("dialed %v, want the target's 5432", h.sandboxes.dialed)
 	}
-	go func() { _, _ = conn.Write([]byte("hi")) }()
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := conn.Write([]byte("hi"))
+		wrote <- err
+	}()
 	got := make([]byte, 2)
 	if _, err := io.ReadFull(h.sandboxes.peer(0), got); err != nil || string(got) != "hi" {
 		t.Errorf("the target read %q, %v", got, err)
+	}
+	if err := <-wrote; err != nil {
+		t.Errorf("write: %v", err)
 	}
 }
 
@@ -237,7 +244,7 @@ func TestDialServesPort22ThroughTheSSHServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	cleanupClose(t, conn)
 
 	select {
 	case opts := <-h.ssh.served:
@@ -298,7 +305,9 @@ func TestDialRefusesAStoppedTargetAndKeepsTheLink(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the link did not outlive the stop: %v", err)
 			}
-			_ = conn.Close()
+			if err := conn.Close(); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
@@ -316,7 +325,7 @@ func TestChangedEndsTheFlowsToAnUnlinkedTarget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = conn.Close() })
+		cleanupClose(t, conn)
 		conns = append(conns, conn)
 	}
 
@@ -344,7 +353,7 @@ func TestChangedEndsEveryFlowOnceTheSourceIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	cleanupClose(t, conn)
 
 	h.records.remove("agent")
 	if err := h.f.Changed(t.Context(), "agent"); err != nil {
@@ -361,7 +370,7 @@ func TestChangedEndsTheFlowsOfARecordItCannotRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	cleanupClose(t, conn)
 
 	cause := errors.New("record unreadable")
 	h.records.broken = map[string]error{"agent": cause}
@@ -421,12 +430,12 @@ func TestTheFlowKeepsTheTargetsHalfClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	cleanupClose(t, l)
 	tcp, err := net.Dial("tcp", l.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tcp.Close()
+	cleanupClose(t, tcp)
 	pipe, _ := net.Pipe()
 
 	f := New(&fakeRecords{}, &fakeSandboxes{}, fakeSSH{}, func(string) {})
@@ -484,7 +493,7 @@ func TestServeCarriesAGuestFlowAndResetsARefusedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer guest.Close()
+	cleanupClose(t, guest)
 	if _, err := guest.Write([]byte("hi")); err != nil {
 		t.Fatal(err)
 	}
@@ -513,12 +522,12 @@ func TestServeCarriesAGuestFlowAndResetsARefusedOne(t *testing.T) {
 }
 
 // refusal is how a flow to addr ends; on loopback the reset can beat the dial's own check, so the dial's error counts too.
-func refusal(addr string) error {
+func refusal(addr string) (err error) {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { err = errors.Join(err, quiet(conn.Close())) }()
 	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		return err
 	}
@@ -551,7 +560,7 @@ func TestServeEndsItsFlowsAndWaitsForThemOnceCtxEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer guest.Close()
+	cleanupClose(t, guest)
 	for h.flows() == 0 {
 		time.Sleep(time.Millisecond)
 	}
@@ -560,7 +569,7 @@ func TestServeEndsItsFlowsAndWaitsForThemOnceCtxEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer shell.Close()
+	cleanupClose(t, shell)
 	<-h.ssh.served
 	for h.flows() < 2 {
 		time.Sleep(time.Millisecond)
@@ -612,16 +621,17 @@ func tcpPair(t *testing.T) (*net.TCPConn, net.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	cleanupClose(t, l)
 	client, err := net.DialTCP("tcp", nil, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(l.Addr().String())))
 	if err != nil {
 		t.Fatal(err)
 	}
+	cleanupClose(t, client)
 	server, err := l.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = errors.Join(client.Close(), server.Close()) })
+	cleanupClose(t, server)
 
 	return client, server
 }
@@ -651,7 +661,7 @@ func TestServeEndsAHalfClosedFlowToASilentTarget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer guest.Close()
+			cleanupClose(t, guest)
 			if err := guest.CloseWrite(); err != nil {
 				t.Fatal(err)
 			}
@@ -671,4 +681,70 @@ func TestServeEndsAHalfClosedFlowToASilentTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refusingListener closes, which wakes Accept, and still answers a failure, as does every close of each connection it hands out.
+type refusingListener struct {
+	net.Listener
+	err, connErr error
+}
+
+func (l refusingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+
+	return refusingConn{Conn: conn, err: l.connErr}, nil
+}
+
+func (l refusingListener) Close() error { return errors.Join(l.Listener.Close(), l.err) }
+
+type refusingConn struct {
+	net.Conn
+	err error
+}
+
+func (c refusingConn) Close() error { return errors.Join(quiet(c.Conn.Close()), c.err) }
+
+func TestServeAnswersTheShutdownClosesThatFailed(t *testing.T) {
+	loopback := netip.MustParseAddr("127.0.0.1")
+	source := agent(link("db", dbLink))
+	source.Address = netip.PrefixFrom(loopback, 8)
+	h := newHarness(t, source)
+	h.f.original = func(net.Conn) (netip.AddrPort, error) { return netip.AddrPortFrom(dbLink, 5432), nil }
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenerErr, guestErr := errors.New("the listener refused its close"), errors.New("the guest refused its close")
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- h.f.Serve(ctx, refusingListener{Listener: l, err: listenerErr, connErr: guestErr}) }()
+
+	guest, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanupClose(t, guest)
+	for h.sandboxes.dials() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	cancel()
+	err = <-served
+	if !errors.Is(err, listenerErr) || !errors.Is(err, guestErr) {
+		t.Errorf("Serve = %v, want both failed closes", err)
+	}
+}
+
+// cleanupClose closes c once the test ends, and fails it on any error but a close already done.
+func cleanupClose(t *testing.T, c io.Closer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := quiet(c.Close()); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
 }

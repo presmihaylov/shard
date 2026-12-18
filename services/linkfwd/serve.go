@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
@@ -21,17 +22,18 @@ const acceptBackoff = 100 * time.Millisecond
 func (f *Forwarder) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var carriers sync.WaitGroup
-	err := f.accept(ctx, l, &carriers)
+	var shut failures
+	err := f.accept(ctx, l, &carriers, &shut)
 	cancel()
 	carriers.Wait()
 	f.sessions.Wait()
 
-	return err
+	return errors.Join(err, shut.joined())
 }
 
-func (f *Forwarder) accept(ctx context.Context, l net.Listener, carriers *sync.WaitGroup) error {
-	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
-	defer stop()
+func (f *Forwarder) accept(ctx context.Context, l net.Listener, carriers *sync.WaitGroup, shut *failures) (err error) {
+	closed := closeAtEnd(ctx, "the link listener", l)
+	defer func() { err = errors.Join(err, closed()) }()
 
 	for {
 		conn, err := l.Accept()
@@ -47,21 +49,21 @@ func (f *Forwarder) accept(ctx context.Context, l net.Listener, carriers *sync.W
 
 			continue
 		}
-		carriers.Go(func() { f.carry(ctx, conn) })
+		carriers.Go(func() { shut.add(f.carry(ctx, conn)) })
 	}
 }
 
-// carry reaches the target for one guest connection; the guest's handshake is done already, so a refusal is a reset.
-func (f *Forwarder) carry(ctx context.Context, guest net.Conn) {
-	stopGuest := context.AfterFunc(ctx, func() { _ = guest.Close() })
-	defer stopGuest()
+// carry reaches the target for one guest connection, where a refusal is a reset since the handshake is done; it answers only its failed closes at shutdown.
+func (f *Forwarder) carry(ctx context.Context, guest net.Conn) (err error) {
+	guestClosed := closeAtEnd(ctx, "the guest end of a link flow", guest)
+	defer func() { err = errors.Join(err, guestClosed()) }()
 
 	source, dst, err := f.addresses(guest)
 	if err != nil {
 		f.report(fmt.Sprintf("link: %v", err))
 		f.reset(guest)
 
-		return
+		return nil
 	}
 
 	host, err := f.Dial(ctx, source, dst)
@@ -72,15 +74,61 @@ func (f *Forwarder) carry(ctx context.Context, guest net.Conn) {
 		}
 		f.reset(guest)
 
-		return
+		return nil
 	}
 	// After the guest's half close the splice reads only the target, which closing the guest cannot wake.
-	stopHost := context.AfterFunc(ctx, func() { _ = host.Close() })
-	defer stopHost()
+	hostClosed := closeAtEnd(ctx, fmt.Sprintf("the target end of a link flow to %s", dst), host)
+	defer func() { err = errors.Join(err, hostClosed()) }()
 
 	if err := splice.Conns(guest, host); err != nil {
 		f.report(fmt.Sprintf("link: from %s to %s broke: %v", source, dst, err))
 	}
+
+	return nil
+}
+
+// closeAtEnd closes c once ctx ends; the func it answers stops that close, or waits it out and answers how it failed.
+func closeAtEnd(ctx context.Context, what string, c io.Closer) func() error {
+	closed := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() {
+		if err := quiet(c.Close()); err != nil {
+			closed <- fmt.Errorf("close %s at shutdown: %w", what, err)
+
+			return
+		}
+		closed <- nil
+	})
+
+	return func() error {
+		if stop() {
+			return nil
+		}
+
+		return <-closed
+	}
+}
+
+// failures gathers what the carriers' closes at shutdown failed with, for Serve to answer.
+type failures struct {
+	mu   sync.Mutex
+	errs []error
+}
+
+// add keeps only a failure, since a carrier ends for every flow the daemon ever carried.
+func (s *failures) add(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.errs = append(s.errs, err)
+}
+
+func (s *failures) joined() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return errors.Join(s.errs...)
 }
 
 // addresses are the guest that dialed and the link address it dialed, before the dnat.

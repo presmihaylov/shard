@@ -31,7 +31,6 @@ func TestDialPortKeepsTheStreamOpenOnAHalfClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
 	half, ok := conn.(interface{ CloseWrite() error })
 	if !ok {
 		t.Fatalf("DialPort answered a %T, which takes no half close", conn)
@@ -62,17 +61,27 @@ func streamPair(t *testing.T) (net.Conn, net.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	cleanupClose(t, l)
 	dialed, err := net.Dial("tcp", l.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = dialed.Close() })
+	cleanupClose(t, dialed)
 	accepted, err := l.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = accepted.Close() })
+	cleanupClose(t, accepted)
 
 	return dialed, accepted
+}
+
+// cleanupClose closes c once the test ends, and fails it on any error.
+func cleanupClose(t *testing.T, c io.Closer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
 }
