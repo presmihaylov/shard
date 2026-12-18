@@ -301,14 +301,47 @@ func TestRemoveOfATargetDropsItsLinksFromEverySource(t *testing.T) {
 	if got := h.links(t, "agent2"); len(got) != 0 {
 		t.Errorf("agent2 holds %+v, want no link to a sandbox that is gone", got)
 	}
-	got, want := h.heard.told()[before:], []string{h.ids["agent1"], h.ids["agent2"]}
+	got, want := h.heard.told()[before:], []string{h.ids["agent1"], h.ids["agent2"], h.ids["web1"]}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("the seam heard %v, want both sources that lost a link %v", got, want)
+		t.Errorf("the seam heard %v, want both sources that lost a link and web1 itself %v", got, want)
 	}
 	if got := h.link(t, "agent2", "db1").Address; got != db.Address {
 		t.Errorf("agent2 sees db1 at %s, want the address agent1 sees it at, %s", got, db.Address)
+	}
+}
+
+// Only the seam can end a removed source's flows: after the guest's half close, a silent target never would.
+func TestRemoveOfASourceTellsTheSeamItIsGone(t *testing.T) {
+	h := newLinkHost(t, "agent1", "web1")
+	h.link(t, "agent1", "web1")
+	before := len(h.heard.told())
+
+	if err := h.svc.Remove(t.Context(), "agent1", false); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	if got := h.heard.told()[before:]; !slices.Contains(got, h.ids["agent1"]) {
+		t.Errorf("the seam heard %v, want the removed source %s", got, h.ids["agent1"])
+	}
+}
+
+func TestRemoveOfASourceTellsTheSeamItIsGoneThoughALinkToItWillNotDrop(t *testing.T) {
+	h := newLinkHost(t, "agent1", "agent2", "web1")
+	h.link(t, "agent1", "web1")
+	h.link(t, "agent2", "agent1")
+	before := len(h.heard.told())
+	svc, _ := newService(t, &recorder{}, stopped(), func(cfg *sandbox.Config) {
+		cfg.Repo, cfg.Links = refusingRepo{Repository: h.repo, id: h.ids["agent2"]}, h.heard
+	})
+
+	if err := svc.Remove(t.Context(), "agent1", false); err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		t.Fatalf("remove = %v, want agent2's failed write", err)
+	}
+
+	if got := h.heard.told()[before:]; !slices.Equal(got, []string{h.ids["agent1"]}) {
+		t.Errorf("the seam heard %v, want the removed source %s, which a retry of the remove can no longer reach", got, h.ids["agent1"])
 	}
 }
 
@@ -408,8 +441,8 @@ func TestRemoveOfATargetDropsEveryLinkThoughASourceIsRemovedBesideIt(t *testing.
 	if got := h.links(t, "agent2"); len(got) != 0 {
 		t.Errorf("agent2 holds %+v, want no link to a sandbox that is gone", got)
 	}
-	if got := h.heard.told()[before:]; !slices.Equal(got, []string{h.ids["agent2"]}) {
-		t.Errorf("the seam heard %v, want only agent2 %s", got, h.ids["agent2"])
+	if got, want := h.heard.told()[before:], []string{h.ids["agent2"], h.ids["web1"]}; !slices.Equal(got, want) {
+		t.Errorf("the seam heard %v, want only agent2 and web1 itself %v", got, want)
 	}
 }
 
@@ -446,11 +479,11 @@ func TestRemoveOfATargetDropsAndTellsEverySourceThoughOneWillNotWrite(t *testing
 			t.Errorf("%s holds %+v, want no link to a sandbox that is gone", source, got)
 		}
 	}
-	got, want := h.heard.told()[before:], []string{h.ids["agent1"], h.ids["agent3"]}
+	got, want := h.heard.told()[before:], []string{h.ids["agent1"], h.ids["agent3"], h.ids["web1"]}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("the seam heard %v, want every source that lost its link %v", got, want)
+		t.Errorf("the seam heard %v, want every source that lost its link and web1 itself %v", got, want)
 	}
 }
 

@@ -1611,10 +1611,11 @@ func (s *Service) free(ctx context.Context, id string) error {
 		{heldRuntime, func() error { return s.cfg.Provider.Remove(ctx, id) }},
 		{heldNetwork, func() error { return s.cfg.Network.Release(ctx, id) }},
 		{heldRecord, func() error { return s.cfg.Repo.Delete(id) }},
-		{"links that reach it and the routes from the sandboxes that linked it", func() error {
+		{"links that reach it, the routes from the sandboxes that linked it and its own flows", func() error {
 			linked, err := s.dropLinksTo(id)
 			// A source that gave its link up is told even when another would not, since a retry finds no record to remove.
-			return errors.Join(err, s.linksChanged(ctx, linked...))
+			// The sandbox itself is told too: only that ends its flows to a silent target after its guest's half close.
+			return errors.Join(err, s.linksChanged(ctx, append(linked, id)...))
 		}},
 		// The ruleset is rendered from the records and the leases, so it is right only once this sandbox is in neither.
 		{"host rules", func() error { return s.cfg.Network.ReapplyAll(ctx) }},
