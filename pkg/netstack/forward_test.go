@@ -868,7 +868,7 @@ func TestARefusedInterceptResetsTheGuest(t *testing.T) {
 	}
 }
 
-// An intercept may hand back a pipe, as the ssh server's is, and the far side closing it under the flow is an end and no fault.
+// An intercept may hand back a pipe, as the ssh server's is; an unlink closing it under an idle guest ends the whole flow, and no fault.
 func TestAPipeClosedUnderAnInterceptedFlowIsNoFault(t *testing.T) {
 	var judged atomic.Int32
 	pipes := make(chan net.Conn, 1)
@@ -903,9 +903,6 @@ func TestAPipeClosedUnderAnInterceptedFlowIsNoFault(t *testing.T) {
 	}
 	if n, err := conn.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("the guest read %d, %v after the pipe closed, want its end", n, err)
-	}
-	if _, err := conn.Write([]byte("late")); err != nil {
-		t.Fatal(err)
 	}
 	flowsEndWithoutFault(t, host, link)
 }
