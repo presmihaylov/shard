@@ -478,6 +478,23 @@ func Run(t *testing.T, s Subject) {
 		}
 	})
 
+	// As on Docker, a setuid binary gains what its file grants, which sudo needs; /tmp is nosuid, so the probe sits at the root.
+	t.Run("ASetuidBinaryRunsAsItsOwner", func(t *testing.T) {
+		if s.SharedScratch {
+			t.Skip("a fake guest execs on the host as the test's own user, so no setuid bit is the sandbox's to set")
+		}
+		id := s.running(t)
+
+		status, out := s.exec(t, id, models.ExecSpec{Argv: s.Shell("cat > /suidprobe && chmod 4755 /suidprobe"), Stdin: setuidProbe(t)})
+		if status.Code != 0 {
+			t.Fatalf("root could not install the probe, exit %d: %s", status.Code, out)
+		}
+		status, out = s.exec(t, id, models.ExecSpec{Argv: []string{"/suidprobe"}, User: "nobody"})
+		if status.Code != 0 || out != "euid 0\n" {
+			t.Errorf("nobody ran the setuid-root probe and got %q, exit %d, want euid 0, without which sudo cannot work", out, status.Code)
+		}
+	})
+
 	// Refuse, never downgrade: an exec into nothing is an error, not an exit code.
 	t.Run("ExecRefusesAnIdTheSubstrateNeverHeld", func(t *testing.T) {
 		_, err := s.Provider.Exec(t.Context(), "conformance-never-created", models.ExecSpec{Argv: s.Shell("true")})
@@ -1053,6 +1070,23 @@ func (s Subject) exec(t *testing.T, id string, spec models.ExecSpec) (models.Exi
 	}
 
 	return status, string(written)
+}
+
+// setuidProbe opens a freshly built suidprobe, for a root exec's stdin to copy into the guest.
+func setuidProbe(t *testing.T) *os.File {
+	t.Helper()
+
+	f, err := os.Open(buildProbe(t, "suidprobe"))
+	if err != nil {
+		t.Fatalf("open the setuid probe: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("close the setuid probe: %v", err)
+		}
+	})
+
+	return f
 }
 
 // run starts one named process, which a required verb must do.
