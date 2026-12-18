@@ -296,8 +296,22 @@ var open = models.Policy{Name: "open", Rules: []models.Rule{
 }}
 
 // Many tenants on one host: each sandbox holds its own secret in the same variable under the same placeholder, and the
-// proxy puts in the value of the sandbox that sent the request. No placeholder, shared or not, redeems another's secret.
+// proxy puts in the value of the sandbox that sent the request. No placeholder, shared or not, redeems another's secret,
+// and a * secret, whose placeholder would carry it to any host, holds to that too.
 func TestTheProxyGivesEachSandboxItsOwnSecretUnderOnePlaceholder(t *testing.T) {
+	for _, grant := range []struct{ dest, url string }{
+		{"api.example.com", "https://api.example.com/v1"},
+		{"*", "https://other.example.com/v1"},
+	} {
+		t.Run(grant.dest, func(t *testing.T) {
+			eachSandboxItsOwnSecret(t, grant.dest, grant.url)
+		})
+	}
+}
+
+func eachSandboxItsOwnSecret(t *testing.T, dest, url string) {
+	t.Helper()
+
 	s := newStack(t, []models.Sandbox{
 		{ID: "tenant-a", Secrets: []string{"TENANT_A_GITHUB", "TENANT_A_ONLY"}, SecretEnv: map[string]string{"TENANT_A_GITHUB": "GITHUB_TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")},
 		{ID: "tenant-b", Secrets: []string{"TENANT_B_GITHUB"}, SecretEnv: map[string]string{"TENANT_B_GITHUB": "GITHUB_TOKEN"}, Address: netip.MustParsePrefix("10.87.0.3/16")},
@@ -309,7 +323,7 @@ func TestTheProxyGivesEachSandboxItsOwnSecretUnderOnePlaceholder(t *testing.T) {
 		{"TENANT_B_GITHUB", "tenant-b-value-0002", "ghp_placeholder01"},
 		{"TENANT_A_ONLY", "tenant-a-only-0003", ""},
 	} {
-		if _, err := s.secrets.Set(sec.name, sec.value, []string{"api.example.com"}, sec.placeholder); err != nil {
+		if _, err := s.secrets.Set(sec.name, sec.value, []string{dest}, sec.placeholder); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -322,9 +336,9 @@ func TestTheProxyGivesEachSandboxItsOwnSecretUnderOnePlaceholder(t *testing.T) {
 		{"tenant-c", "Bearer ghp_placeholder01", "Bearer ghp_placeholder01"},
 		{"tenant-c", "Bearer mock-TENANT_A_ONLY", "Bearer mock-TENANT_A_ONLY"},
 	} {
-		status, sent := s.send(t, tc.from, "https://api.example.com/v1", tc.sends)
+		status, sent := s.send(t, tc.from, url, tc.sends)
 		if status != http.StatusBadGateway || sent != tc.want {
-			t.Errorf("%s sent %q: the guest got %d and the broker let out %q, want %q", tc.from, tc.sends, status, sent, tc.want)
+			t.Errorf("%s sent %q to %s: the guest got %d and the broker let out %q, want %q", tc.from, tc.sends, url, status, sent, tc.want)
 		}
 	}
 }
