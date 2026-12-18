@@ -27,10 +27,8 @@ const sshValued = "bceilmopBDEFIJLOPQRSwW"
 // shellSafe is a word the shell reads as itself, so the ProxyCommand stays readable when nothing needs quoting.
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@=+,-]+$`)
 
-// sshOption is one ssh_config keyword and its value, quoted the way ssh reads it.
 type sshOption struct{ key, value string }
 
-// sshFlags is one parsed shard ssh invocation.
 type sshFlags struct {
 	id      string
 	user    string
