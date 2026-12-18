@@ -58,6 +58,7 @@ func TestSSHConfigSendsEveryShardHostThroughTheProxy(t *testing.T) {
 		"  UserKnownHostsFile " + filepath.Join(config, "shard", "ssh", "known_hosts-local"),
 		"  HostKeyAlias shard-local",
 		"  StrictHostKeyChecking yes",
+		"  ControlPath none",
 		"  User root",
 	}, "\n") + "\n"
 	if out.String() != want {
@@ -153,6 +154,10 @@ func TestSSHExecsTheClientWithTheConfigsOptions(t *testing.T) {
 	var ours []string
 	for _, o := range options {
 		ours = append(ours, "-o", o.key+"="+o.value)
+	}
+	// A master another daemon's session opened would carry the command past this daemon's proxy and pin.
+	if !slices.Contains(ours, "ControlPath=none") {
+		t.Errorf("shard ssh passes %q, want ControlPath=none", ours)
 	}
 
 	cases := map[string]struct {

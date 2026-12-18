@@ -243,6 +243,8 @@ func (a App) sshOptions() ([]sshOption, error) {
 		{"UserKnownHostsFile", configQuote(strings.ReplaceAll(pin.KnownHosts, "%", "%%"))},
 		{"HostKeyAlias", pin.Alias},
 		{"StrictHostKeyChecking", "yes"},
+		// A shared master skips the ProxyCommand and the pin, so a session opened to another daemon would carry this command there.
+		{"ControlPath", "none"},
 	}, nil
 }
 
