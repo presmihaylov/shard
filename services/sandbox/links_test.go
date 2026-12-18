@@ -327,6 +327,24 @@ func TestRemoveOfASourceTellsTheSeamItIsGone(t *testing.T) {
 	}
 }
 
+func TestRemoveOfASourceTellsTheSeamItIsGoneThoughALinkToItWillNotDrop(t *testing.T) {
+	h := newLinkHost(t, "agent1", "agent2", "web1")
+	h.link(t, "agent1", "web1")
+	h.link(t, "agent2", "agent1")
+	before := len(h.heard.told())
+	svc, _ := newService(t, &recorder{}, stopped(), func(cfg *sandbox.Config) {
+		cfg.Repo, cfg.Links = refusingRepo{Repository: h.repo, id: h.ids["agent2"]}, h.heard
+	})
+
+	if err := svc.Remove(t.Context(), "agent1", false); err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		t.Fatalf("remove = %v, want agent2's failed write", err)
+	}
+
+	if got := h.heard.told()[before:]; !slices.Equal(got, []string{h.ids["agent1"]}) {
+		t.Errorf("the seam heard %v, want the removed source %s, which a retry of the remove can no longer reach", got, h.ids["agent1"])
+	}
+}
+
 func TestConcurrentLinksNeverGiveTwoTargetsOneAddress(t *testing.T) {
 	const n = 6
 	var names []string
