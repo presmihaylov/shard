@@ -210,7 +210,7 @@ func TestTheJudgeOpensARangeOnlyToARuleThatNamesIt(t *testing.T) {
 		{ID: "no-ssh", Action: models.ActionDeny, Protocol: "tcp", Ports: []int{22}, Prefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}},
 		{ID: "any", Action: models.ActionAllow, Prefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}},
 		{ID: "backend", Action: models.ActionAllow, Protocol: "tcp", Ports: []int{8080}, Prefixes: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}},
-	}}, {Address: otherGuest}})
+	}}, {Address: otherGuest}}, nil)
 
 	for _, tc := range []struct {
 		name string
