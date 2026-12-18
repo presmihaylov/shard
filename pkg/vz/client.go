@@ -80,7 +80,12 @@ func Start(ctx context.Context, shim string, cfg Config) (*Client, Info, error) 
 		case <-ctx.Done():
 			return nil, Info{}, errors.Join(ctx.Err(), client.end(cmd))
 		case waitErr := <-exited:
-			return nil, Info{}, fmt.Errorf("the shim exited before its socket answered (%w): %s", waitErr, tail(logPath))
+			err := fmt.Errorf("the shim exited before its socket answered (%w): %s", waitErr, tail(logPath))
+			if exit, ok := errors.AsType[*exec.ExitError](waitErr); ok && exit.ExitCode() == restoreDeniedExit {
+				err = fmt.Errorf("%w: %w", ErrRestoreDenied, err)
+			}
+
+			return nil, Info{}, err
 		case <-deadline:
 			return nil, Info{}, errors.Join(fmt.Errorf("the shim socket did not answer within %s: %s", startTimeout, tail(logPath)), client.end(cmd))
 		case <-time.After(50 * time.Millisecond):

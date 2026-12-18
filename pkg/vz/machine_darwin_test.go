@@ -2,6 +2,7 @@ package vz
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"runtime"
@@ -134,5 +135,28 @@ func TestEveryDiskIsCachedWithFullSync(t *testing.T) {
 	}
 	if diskSync != vz.DiskImageSynchronizationModeFull {
 		t.Fatalf("disk synchronization mode = %d, want full (%d)", diskSync, vz.DiskImageSynchronizationModeFull)
+	}
+}
+
+// Code 12 is every restore error, so only its permission denied is the locked session; invalid argument is a fresh machine identifier (spike item 8).
+func TestOnlyARestoreDeniedWithPermissionDeniedIsTheLockedSession(t *testing.T) {
+	const deniedText = "An error occurred while restoring the virtual machine. The virtual machine failed to restore with error \u201cpermission denied\u201d."
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"the restore denied", &vz.NSError{Domain: "VZErrorDomain", Code: int(vz.ErrorRestore), LocalizedDescription: deniedText}, true},
+		{"the reason only in the user info", &vz.NSError{Domain: "VZErrorDomain", Code: int(vz.ErrorRestore), UserInfo: `NSLocalizedFailureReason = "failed with error permission denied"`}, true},
+		{"wrapped", fmt.Errorf("restore: %w", &vz.NSError{Domain: "VZErrorDomain", Code: int(vz.ErrorRestore), LocalizedDescription: deniedText}), true},
+		{"a fresh machine identifier", &vz.NSError{Domain: "VZErrorDomain", Code: int(vz.ErrorRestore), LocalizedDescription: "failed to restore with error \u201cinvalid argument\u201d."}, false},
+		{"another code", &vz.NSError{Domain: "VZErrorDomain", Code: int(vz.ErrorSave), LocalizedDescription: deniedText}, false},
+		{"another domain", &vz.NSError{Domain: "NSPOSIXErrorDomain", Code: int(vz.ErrorRestore), LocalizedDescription: deniedText}, false},
+		{"no NSError", errors.New("permission denied"), false},
+	}
+	for _, c := range cases {
+		if got := deniedRestore(c.err); got != c.want {
+			t.Errorf("%s: deniedRestore = %t, want %t", c.name, got, c.want)
+		}
 	}
 }

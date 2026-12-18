@@ -15,6 +15,11 @@ func (p *Provider) SetHost(read func() (hostinfo.Host, error)) {
 	p.readHost = read
 }
 
+// SetScreenLocked stands in for the console session, which a test must never lock.
+func (p *Provider) SetScreenLocked(read func() (locked, known bool)) {
+	p.screenLocked = read
+}
+
 // SupervisorFailedFile holds shard-init's reason for its own death, which a test turns into a fifo to hold the report's write.
 const SupervisorFailedFile = supervisorFailedFile
 

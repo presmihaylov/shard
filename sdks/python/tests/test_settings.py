@@ -13,6 +13,7 @@ from useshards._wire import STDERR, STDOUT
 from useshards.errors import (
     APIError,
     CheckpointIncompatibleError,
+    CheckpointLockedSessionError,
     CommandNotStartedError,
     ConfigurationError,
     ConflictError,
@@ -151,6 +152,16 @@ def test_a_checkpoint_from_another_host_is_its_own_conflict() -> None:
     assert isinstance(err, ConflictError), "a caller that catches every conflict still catches it"
     assert (err.status, err.code) == (409, "checkpoint_incompatible")
     assert isinstance(failure_error("checkpoint_incompatible", "m"), CheckpointIncompatibleError)
+
+
+def test_a_resume_refused_on_a_locked_mac_is_its_own_conflict() -> None:
+    body = b'{"error":{"code":"checkpoint_locked_session","message":"sandbox web cannot resume on vz"}}'
+    err = api_error(409, body)
+    assert isinstance(err, CheckpointLockedSessionError)
+    assert isinstance(err, ConflictError), "a caller that catches every conflict still catches it"
+    assert not isinstance(err, CheckpointIncompatibleError)
+    assert (err.status, err.code) == (409, "checkpoint_locked_session")
+    assert isinstance(failure_error("checkpoint_locked_session", "m"), CheckpointLockedSessionError)
 
 
 def test_refusal_that_is_not_json() -> None:

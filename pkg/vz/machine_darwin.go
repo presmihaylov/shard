@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -142,6 +143,10 @@ func (m *VM) Boot(cfg *Config) error {
 	}
 
 	if err := restore(m.vm, cfg.Restore); err != nil {
+		if deniedRestore(err) {
+			return fmt.Errorf("restore %s: %w: %w", cfg.Restore, ErrRestoreDenied, err)
+		}
+
 		return fmt.Errorf("restore %s: %w", cfg.Restore, err)
 	}
 	if err := m.vm.Resume(); err != nil {
@@ -149,6 +154,16 @@ func (m *VM) Boot(cfg *Config) error {
 	}
 
 	return nil
+}
+
+// deniedRestore is the framework's restore error with permission denied; the same code with invalid argument is a fresh machine identifier (spike item 8).
+func deniedRestore(err error) bool {
+	nserr, ok := errors.AsType[*vz.NSError](err)
+	if !ok || nserr.Domain != "VZErrorDomain" || nserr.Code != int(vz.ErrorRestore) {
+		return false
+	}
+
+	return strings.Contains(strings.ToLower(nserr.LocalizedDescription+" "+nserr.UserInfo), "permission denied")
 }
 
 // Changed delivers every state change, so the shim can end when the VM does.

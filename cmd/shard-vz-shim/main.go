@@ -24,7 +24,7 @@ import (
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "shard-vz-shim:", err)
-		os.Exit(1)
+		os.Exit(vz.ExitCode(err))
 	}
 }
 

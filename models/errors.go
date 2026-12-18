@@ -171,6 +171,36 @@ func (e *CheckpointIncompatibleError) fix() string {
 	return fmt.Sprintf("stop it with shard stop %s, then start it with shard start %s, which boots it from its disk without the memory the pause saved", e.Sandbox, e.Sandbox)
 }
 
+// CheckpointLockedSessionError is a resume macOS refused because a locked login session withholds the key that unseals the saved memory.
+type CheckpointLockedSessionError struct {
+	Sandbox  string
+	Provider string
+	// Seen is the session found locked after the refusal; without it the lock is only the likely cause.
+	Seen bool
+	Err  error
+}
+
+func (e *CheckpointLockedSessionError) Error() string {
+	if e.Err == nil {
+		return e.Public()
+	}
+
+	return e.Public() + ": " + e.Err.Error()
+}
+
+func (e *CheckpointLockedSessionError) Unwrap() error { return e.Err }
+
+// Public says why and what to run, and leaves out the shim's log, which names host paths.
+func (e *CheckpointLockedSessionError) Public() string {
+	cause := "macOS refused to restore its saved memory with permission denied, which it does while the login session is locked"
+	if e.Seen {
+		cause = "macOS refuses to restore saved memory while the login session is locked"
+	}
+
+	return fmt.Sprintf("sandbox %s cannot resume on %s: %s: unlock the Mac and run shard resume %s again, or stop it with shard stop %s, then start it with shard start %s, which boots it from its disk without the memory the pause saved",
+		e.Sandbox, e.Provider, cause, e.Sandbox, e.Sandbox, e.Sandbox)
+}
+
 // joinAnd lists words as a sentence does: a, b and c.
 func joinAnd(words []string) string {
 	if len(words) < 2 {

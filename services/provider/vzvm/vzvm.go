@@ -118,6 +118,8 @@ type Provider struct {
 	initrd string
 	// readHost reports the macOS build and the CPU a save is written and restored on; a test swaps it for a host that changed.
 	readHost func() (hostinfo.Host, error)
+	// screenLocked reads the console session after a restore macOS denied; a test swaps it for a session it cannot lock.
+	screenLocked func() (locked, known bool)
 
 	mu sync.Mutex
 	// machines is every shim this daemon has spoken to; a shim it has not is adopted by its socket.
@@ -143,7 +145,7 @@ func New(cfg Config) (*Provider, error) {
 		cfg.Log = log.New(io.Discard, "", 0)
 	}
 
-	return &Provider{cfg: cfg, initrd: initrd, readHost: hostinfo.Read, machines: map[string]*machine{}, unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{}}, nil
+	return &Provider{cfg: cfg, initrd: initrd, readHost: hostinfo.Read, screenLocked: vz.ScreenLocked, machines: map[string]*machine{}, unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{}}, nil
 }
 
 func (p *Provider) Name() string { return Name }

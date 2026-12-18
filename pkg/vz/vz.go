@@ -11,6 +11,21 @@ import (
 // ErrUnsupported is what every verb returns off a Mac, and what save and restore return on an Intel one.
 var ErrUnsupported = errors.New("vz: Virtualization.framework needs macOS on Apple silicon")
 
+// ErrRestoreDenied is a restore the framework refused with permission denied, which a locked login session causes (docs/provider-vz.md, spike item 9).
+var ErrRestoreDenied = errors.New("vz: the framework refused to restore the saved state: permission denied")
+
+// restoreDeniedExit is how a shim tells Start that its restore was ErrRestoreDenied, since only its exit status crosses back.
+const restoreDeniedExit = 3
+
+// ExitCode is the status the shim ends with on err, which Start reads back as the same error.
+func ExitCode(err error) int {
+	if errors.Is(err, ErrRestoreDenied) {
+		return restoreDeniedExit
+	}
+
+	return 1
+}
+
 // Config is what the shim boots. It is the argument of the shim's -config flag, as JSON.
 type Config struct {
 	Kernel  string `json:"kernel"`

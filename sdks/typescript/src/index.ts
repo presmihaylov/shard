@@ -35,6 +35,7 @@ export {
   APIError,
   AuthenticationError,
   CheckpointIncompatibleError,
+  CheckpointLockedSessionError,
   CommandNotStartedError,
   ConfigurationError,
   ConflictError,
