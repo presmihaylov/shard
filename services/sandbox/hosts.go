@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/bundle"
@@ -68,13 +69,32 @@ func (s *Service) hostsReported(ctx context.Context, ids ...string) {
 	}
 }
 
+// DefaultHostsBudget bounds one rewrite of a guest's block that the daemon starts on its own, so a guest whose exec stalls holds no other guest's.
+const DefaultHostsBudget = 20 * time.Second
+
+func (s *Service) hostsBudget() time.Duration {
+	if s.cfg.HostsBudget != 0 {
+		return s.cfg.HostsBudget
+	}
+
+	return DefaultHostsBudget
+}
+
+// hostsRefreshed is hostsReported under a budget of its own, for a daemon loop whose context lives as long as the daemon, so one stalled guest cannot hold it.
+func (s *Service) hostsRefreshed(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(ctx, s.hostsBudget())
+	defer cancel()
+
+	s.hostsReported(ctx, id)
+}
+
 // AdoptHosts writes each running guest's block once a daemon starts, links or none: a remove the last daemon did not finish left a line no record names.
 func (s *Service) AdoptHosts(ctx context.Context, sandboxes []models.Sandbox) {
 	for _, sb := range sandboxes {
 		if ctx.Err() != nil {
 			return
 		}
-		s.hostsReported(ctx, sb.ID)
+		s.hostsRefreshed(ctx, sb.ID)
 	}
 }
 

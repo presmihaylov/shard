@@ -51,6 +51,13 @@ type linkHost struct {
 func newLinkHost(t *testing.T, names ...string) linkHost {
 	t.Helper()
 
+	return tunedLinkHost(t, func(*sandbox.Config) {}, names...)
+}
+
+// tunedLinkHost is newLinkHost with the service's config tuned, as a budget a test shortens.
+func tunedLinkHost(t *testing.T, tune func(*sandbox.Config), names ...string) linkHost {
+	t.Helper()
+
 	repo, err := sandboxstate.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("sandboxstate.New: %v", err)
@@ -66,6 +73,7 @@ func newLinkHost(t *testing.T, names ...string) linkHost {
 	h.svc, h.layers = newService(t, &recorder{}, stopped(), func(cfg *sandbox.Config) {
 		cfg.Repo, cfg.Links = repo, h.heard
 		cfg.Report = func(line string) { *h.reports = append(*h.reports, line) }
+		tune(cfg)
 	})
 
 	return h

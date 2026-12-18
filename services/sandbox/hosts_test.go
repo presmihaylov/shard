@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -420,5 +421,69 @@ func removeStopped(t *testing.T, h linkHost, name string) {
 
 	if err := h.svc.Remove(t.Context(), name, false); err != nil {
 		t.Fatalf("remove %s: %v", name, err)
+	}
+}
+
+func TestADaemonStartRewritesEveryGuestThoughOneGuestsExecStalls(t *testing.T) {
+	h := tunedLinkHost(t, func(cfg *sandbox.Config) { cfg.HostsBudget = 50 * time.Millisecond }, "agent1", "agent2")
+	g := &guestFiles{hosts: map[string]string{}}
+	for _, name := range []string{"agent1", "agent2"} {
+		h.setState(t, name, models.StateRunning)
+		g.hosts[h.ids[name]] = guestHosts + hostsBegin + webLine + hostsEnd
+	}
+	h.provider.status = models.Status{Exists: true, State: models.StateRunning, PID: 42}
+	// agent1 answers Status, but its shard-init never takes a files exec.
+	files := g.serve(t, h.provider)
+	h.provider.serve = func(spec models.ExecSpec) (models.ExitStatus, error) {
+		ctx := h.provider.execCtx
+		if h.provider.execID != h.ids["agent1"] {
+			return files(spec)
+		}
+		<-ctx.Done()
+
+		return models.ExitStatus{}, ctx.Err()
+	}
+
+	adopted := make(chan struct{})
+	go func() {
+		defer close(adopted)
+		h.svc.AdoptHosts(t.Context(), []models.Sandbox{{ID: h.ids["agent1"]}, {ID: h.ids["agent2"]}})
+	}()
+	select {
+	case <-adopted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the daemon start still waits on agent1's stalled exec")
+	}
+
+	if got := g.hosts[h.ids["agent2"]]; got != guestHosts {
+		t.Errorf("agent2's hosts = %q, want the guest's own %q", got, guestHosts)
+	}
+	if !slices.ContainsFunc(*h.reports, func(line string) bool { return strings.Contains(line, h.ids["agent1"]) }) {
+		t.Errorf("reports = %q, want one naming agent1's rewrite that ran out of time", *h.reports)
+	}
+}
+
+func TestAGuestThatAnswersAgainLosesTheLineOfALinkDroppedWhileItDidNot(t *testing.T) {
+	h, g := runningLinkHost(t, []string{"agent1", "my_db"}, "agent1")
+	h.link(t, "agent1", "my_db")
+	h.setState(t, "agent1", models.StateUnresponsive)
+	removeStopped(t, h, "my_db")
+	if got := g.hosts[h.ids["agent1"]]; got != linkedHosts {
+		t.Fatalf("while unresponsive agent1's hosts = %q, want the lines it stopped answering with %q", got, linkedHosts)
+	}
+	sb, err := h.repo.Get(h.ids["agent1"])
+	if err != nil {
+		t.Fatalf("get agent1: %v", err)
+	}
+
+	if err := h.svc.Liveness(t.Context(), []models.Sandbox{sb}, time.Now().UTC(), func(string) {}); err != nil {
+		t.Fatalf("liveness: %v", err)
+	}
+
+	if got, err := h.repo.Get(h.ids["agent1"]); err != nil || got.State != models.StateRunning {
+		t.Fatalf("agent1 = %s, %v, want running once it answers", got.State, err)
+	}
+	if got := g.hosts[h.ids["agent1"]]; got != guestHosts {
+		t.Errorf("once agent1 answers again its hosts = %q, want the guest's own %q", got, guestHosts)
 	}
 }
