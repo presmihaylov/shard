@@ -287,7 +287,7 @@ var helps = map[string]verbHelp{
 			para(
 				"Runs the ssh on your PATH with the options 'shard ssh-config' prints.",
 				"Options for ssh go after the sandbox, and a command after --.",
-				"-L reaches ports on the sandbox's 127.0.0.1 only.",
+				"-L and -D reach ports on the sandbox's 127.0.0.1 only.",
 				"Agent forwarding, X11 and -R are refused.",
 				"ssh asks for no password or key: access to the API is the check.",
 				"The exit code is ssh's exit code.",
