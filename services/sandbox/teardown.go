@@ -11,6 +11,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/network"
+	"github.com/presmihaylov/shard/services/sandboxstate"
 )
 
 // teardownBudget bounds the whole give-back after a failed claim, on a context the verb's own cannot cancel.
@@ -35,7 +36,7 @@ func (t *Teardown) Push(what string, give func(context.Context) error) {
 func (t *Teardown) Discard() { t.steps = nil }
 
 // After gives the stack back under refusal on a context no cancel ends, and a give-back that fails outranks the refusal, whose fix would meet what is left.
-func (t *Teardown) After(ctx context.Context, sandbox string, refusal error) error {
+func (t *Teardown) After(ctx context.Context, records Reader, id string, refusal error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownBudget)
 	defer cancel()
 
@@ -44,20 +45,36 @@ func (t *Teardown) After(ctx context.Context, sandbox string, refusal error) err
 		if err == nil {
 			continue
 		}
+		if recordGone(records, id) {
+			return &CleanupError{
+				Refusal: refusal,
+				Err:     err,
+				Then:    fmt.Sprintf("deleting the record of sandbox %s failed partway, so what is left of its state directory stays on the host", id),
+				Fix:     "no shard command reaches it once the record is gone: ask the server administrator to check the daemon log, which names it",
+			}
+		}
 		left := make([]string, 0, i+1)
 		for _, rest := range slices.Backward(t.steps[:i+1]) {
 			left = append(left, rest.what)
 		}
 
+		// The id, never the name: a record delete drops the name first, and another sandbox can take it.
 		return &CleanupError{
 			Refusal: refusal,
 			Err:     err,
-			Then:    fmt.Sprintf("giving back what sandbox %s claimed failed, and its %s are left on the host", sandbox, strings.Join(left, ", its ")),
-			Fix:     "remove it with shard remove " + sandbox,
+			Then:    fmt.Sprintf("giving back what sandbox %s claimed failed, and its %s are left on the host", id, strings.Join(left, ", its ")),
+			Fix:     "remove it by its id with shard remove " + id,
 		}
 	}
 
 	return refusal
+}
+
+// recordGone is a record delete that failed past the move of its directory, which leaves nothing a verb can name.
+func recordGone(records Reader, id string) bool {
+	_, err := records.Get(id)
+
+	return errors.Is(err, sandboxstate.ErrNotFound)
 }
 
 // cleanupGeneric stands for a refusal that made nothing public, as the API's own text for a failure does.
@@ -93,13 +110,28 @@ func afterReconcile(refusal, err error, name string) error {
 	if err == nil {
 		return refusal
 	}
+	if _, ok := errors.AsType[*runningAnyway](err); ok {
+		return &CleanupError{
+			Refusal: refusal,
+			Err:     err,
+			Then:    fmt.Sprintf("its provider reports sandbox %s running anyway, and its record now says so", name),
+			Fix:     fmt.Sprintf("check it with shard inspect %s, and stop it with shard stop %s if it should not run", name, name),
+		}
+	}
 
 	return &CleanupError{
 		Refusal: refusal,
 		Err:     err,
-		Then:    fmt.Sprintf("checking sandbox %s against its provider failed, so its state is not known", name),
-		Fix:     fmt.Sprintf("run shard get %s to see it before you run anything on it", name),
+		Then:    fmt.Sprintf("checking sandbox %s against its provider failed, so its record may not match what runs", name),
+		Fix:     fmt.Sprintf("shard inspect %s shows the saved record, which may be stale, so check its live state with the provider before you retry", name),
 	}
+}
+
+// runningAnyway is a failed start or resume whose sandbox came up anyway, which Reconcile recorded running.
+type runningAnyway struct{ sandbox string }
+
+func (e *runningAnyway) Error() string {
+	return fmt.Sprintf("sandbox %s may be running and it stays on the host", e.sandbox)
 }
 
 // resolvedThrough turns a policy sandbox's lookups to shard's resolver, the one place its policy lets a name be asked.
@@ -152,7 +184,7 @@ func Reconcile(ctx context.Context, repo Repository, provider models.Provider, i
 		return err
 	}
 
-	return fmt.Errorf("sandbox %s may be running and it stays on the host", id)
+	return &runningAnyway{sandbox: id}
 }
 
 // RecordRunning writes the substrate's pid into the record; resumed is a run the pause froze, which goes on.

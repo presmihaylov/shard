@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -360,7 +359,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 	// After the unlock defer, so the unwind runs first and no verb sees the half-built copy.
 	defer func() {
 		if err != nil {
-			err = td.After(ctx, cmp.Or(req.Name, claim.id), err)
+			err = td.After(ctx, s.cfg.Repo, claim.id, err)
 		}
 	}()
 

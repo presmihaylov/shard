@@ -870,11 +870,11 @@ func TestTheStatusAndTheCodeFollowTheError(t *testing.T) {
 		{"a refusal whose cleanup failed", &sandbox.CleanupError{
 			Refusal: &models.CheckpointLockedSessionError{Sandbox: "web", Provider: "vz", Verb: models.VerbFork, Seen: true, Err: errors.New("permission denied")},
 			Err:     errors.New("release the lease of quiet-heron-3f0a: /var/lib/shard/leases: input/output error"),
-			Then:    "giving back what sandbox web-2 claimed failed, and its netns, veth and address lease are left on the host",
-			Fix:     "remove it with shard remove web-2",
+			Then:    "giving back what sandbox quiet-heron-3f0a claimed failed, and its netns, veth and address lease are left on the host",
+			Fix:     "remove it by its id with shard remove quiet-heron-3f0a",
 		}, http.StatusInternalServerError, "internal", "sandbox web cannot be forked on vz: macOS refuses to restore saved memory while the login session is locked: " +
-			"unlock the Mac and run shard fork web again; sandbox web runs on as it was, and no fork was made; then giving back what sandbox web-2 claimed failed, " +
-			"and its netns, veth and address lease are left on the host: remove it with shard remove web-2"},
+			"unlock the Mac and run shard fork web again; sandbox web runs on as it was, and no fork was made; then giving back what sandbox quiet-heron-3f0a claimed failed, " +
+			"and its netns, veth and address lease are left on the host: remove it by its id with shard remove quiet-heron-3f0a"},
 	}
 
 	for _, c := range cases {

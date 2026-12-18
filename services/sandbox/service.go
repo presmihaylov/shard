@@ -844,7 +844,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 
 	defer func() {
 		if err != nil {
-			err = td.After(ctx, nameOf(id, sb), err)
+			err = td.After(ctx, s.cfg.Repo, id, err)
 		}
 	}()
 
