@@ -598,6 +598,38 @@ func TestAClientThatLeavesMidCommandEndsItsExecAndLeavesNoGoroutine(t *testing.T
 	settles(t, before)
 }
 
+func TestAClientThatLeavesDuringTheLaunchStillEndsItsExec(t *testing.T) {
+	fake := &fakeSandboxes{
+		command: func(_ *fakeExec, streams sandbox.Streams) models.ExitStatus {
+			if _, err := io.Copy(io.Discard, streams.Stdin); err != nil && !gone(err) {
+				t.Errorf("read stdin: %v", err)
+			}
+
+			return models.ExitStatus{}
+		},
+		launching: make(chan struct{}, 1),
+		launched:  make(chan struct{}),
+	}
+	s := serve(t, fake, "root")
+
+	session, err := s.client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Start("sleep 600"); err != nil {
+		t.Fatal(err)
+	}
+	<-fake.launching
+	// The connection ends before the provider reports the pid, so the create's answer comes after the hang-up.
+	s.cancel()
+	close(fake.launched)
+	s.wait(t)
+
+	if e := fake.only(t); !e.deleted {
+		t.Error("the exec outlived the session that left during its launch")
+	}
+}
+
 func TestServeEndsEveryChannelWhenItsContextEnds(t *testing.T) {
 	before := runtime.NumGoroutine()
 	fake := &fakeSandboxes{

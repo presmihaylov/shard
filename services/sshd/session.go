@@ -222,7 +222,8 @@ func (s *session) exec(argv []string, tty bool) ending {
 	size := s.size
 	s.mu.Unlock()
 	req := sandbox.ExecRequest{Command: argv, Env: s.environment(tty), User: s.conn.user, Stdin: true, TTY: tty, Size: size, Attach: true}
-	created, err := sandboxes.CreateExec(s.ctx, ref, req)
+	// A client gone mid-launch would leave a create with no exec id to clean up; the service bounds the launch itself.
+	created, err := sandboxes.CreateExec(context.WithoutCancel(s.ctx), ref, req)
 	if err != nil {
 		return s.refused(err, tty)
 	}

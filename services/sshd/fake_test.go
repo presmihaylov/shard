@@ -40,6 +40,9 @@ type fakeSandboxes struct {
 	createErr error
 	attachErr error
 	dial      func(port uint16) (net.Conn, error)
+	// launching hears that a create waits on its launch, which ends when launched closes, as the provider reports the pid.
+	launching chan struct{}
+	launched  chan struct{}
 
 	mu       sync.Mutex
 	execs    []*fakeExec
@@ -47,11 +50,26 @@ type fakeSandboxes struct {
 	attached atomic.Int32
 }
 
-func (f *fakeSandboxes) CreateExec(_ context.Context, _ string, req sandbox.ExecRequest) (models.Exec, error) {
+func (f *fakeSandboxes) CreateExec(ctx context.Context, _ string, req sandbox.ExecRequest) (models.Exec, error) {
 	if f.createErr != nil {
 		return models.Exec{}, f.createErr
 	}
 
+	e := f.add(req)
+	if f.launched == nil {
+		return models.Exec{ID: e.id, State: models.ExecRunning}, nil
+	}
+	f.launching <- struct{}{}
+	<-f.launched
+	// As the service does, a create its caller left answers with the error alone, and the exec runs on as a listed one.
+	if err := ctx.Err(); err != nil {
+		return models.Exec{}, err
+	}
+
+	return models.Exec{ID: e.id, State: models.ExecRunning}, nil
+}
+
+func (f *fakeSandboxes) add(req sandbox.ExecRequest) *fakeExec {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := &fakeExec{
@@ -63,7 +81,7 @@ func (f *fakeSandboxes) CreateExec(_ context.Context, _ string, req sandbox.Exec
 	}
 	f.execs = append(f.execs, e)
 
-	return models.Exec{ID: e.id, State: models.ExecRunning}, nil
+	return e
 }
 
 func (f *fakeSandboxes) Attach(ctx context.Context, _, execID string, streams sandbox.Streams) (sandbox.Attached, error) {
