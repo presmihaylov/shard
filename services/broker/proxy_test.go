@@ -257,9 +257,9 @@ func (s *stack) send(t *testing.T, id, url, authorization string) (int, string) 
 	return resp.StatusCode, sent
 }
 
-// The every-host opt-in through the proxy itself: the value goes into any HTTPS host the policy lets the sandbox reach,
-// and a deny rule, the floor and plain HTTP all still keep it out.
-func TestTheProxyPutsAnAnyDestinationValueInWhereThePolicyAllows(t *testing.T) {
+// A * secret through the proxy itself: the value goes into any HTTPS host the policy lets the sandbox reach, and a deny
+// rule, the floor and plain HTTP all still keep it out.
+func TestTheProxyPutsAStarValueInWhereThePolicyAllows(t *testing.T) {
 	sandboxes := []models.Sandbox{{ID: "fenced", Policy: "fence", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")}}
 	fence := models.Policy{Name: "fence", Rules: []models.Rule{
 		{Action: models.ActionDeny, Destination: models.Destination{Kind: models.DestinationDomain, Value: "evil.example.net"}, Protocol: "tcp", Ports: []int{80, 443}},
@@ -267,7 +267,7 @@ func TestTheProxyPutsAnAnyDestinationValueInWhereThePolicyAllows(t *testing.T) {
 	}}
 	s := newStack(t, sandboxes, fence)
 
-	if _, err := s.secrets.SetAnyDestination("TOKEN", "sk_live_synthetic_0001", ""); err != nil {
+	if _, err := s.secrets.Set("TOKEN", "sk_live_synthetic_0001", []string{"*"}, ""); err != nil {
 		t.Fatal(err)
 	}
 

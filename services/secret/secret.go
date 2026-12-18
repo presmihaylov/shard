@@ -1,5 +1,5 @@
 // Package secret keeps the secrets a sandbox may use, on the host and never in a sandbox. A secret is
-// granted to a destination, or to every one by explicit opt-in, never to a sandbox alone: the proxy hands the value only there.
+// granted to a destination, never to a sandbox alone: the proxy hands the value only to that host.
 package secret
 
 import (
@@ -36,8 +36,6 @@ type Secret struct {
 	Name string `json:"name"`
 	// Destinations is where the value may go. A request to any other host never carries it.
 	Destinations []string `json:"destinations"`
-	// AnyDestination sends the value to every host, which only an explicit opt-in sets; Destinations is then empty.
-	AnyDestination bool `json:"any_destination,omitempty" doc:"The value goes to every host over HTTPS, and destinations is empty."`
 	// Placeholder is what the guest holds in place of the value, so it is not secret and it is printed.
 	Placeholder string    `json:"placeholder"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -89,11 +87,10 @@ func (e *UnreadableError) Public() string {
 
 // record is the file on disk. It is the only place the value is written.
 type record struct {
-	Value          string    `json:"value"`
-	Destinations   []string  `json:"destinations"`
-	AnyDestination bool      `json:"any_destination,omitempty"`
-	Placeholder    string    `json:"placeholder"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Value        string    `json:"value"`
+	Destinations []string  `json:"destinations"`
+	Placeholder  string    `json:"placeholder"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // Store is the secret repository. One file per secret, mode 0600, under a directory nobody else
@@ -125,15 +122,6 @@ func New(dir string, holders Holders) (*Store, error) {
 // Set writes the secret, or replaces the one of that name. A replace is the rotation: nothing
 // caches a value, so a live sandbox uses the new one on its next request.
 func (s *Store) Set(name, value string, destinations []string, placeholder string) (Secret, error) {
-	return s.set(name, value, destinations, false, placeholder)
-}
-
-// SetAnyDestination is Set for a value that goes to every host; a bare * is refused, so only this call grants that.
-func (s *Store) SetAnyDestination(name, value, placeholder string) (Secret, error) {
-	return s.set(name, value, nil, true, placeholder)
-}
-
-func (s *Store) set(name, value string, destinations []string, anyDestination bool, placeholder string) (Secret, error) {
 	if err := ValidName(name); err != nil {
 		return Secret{}, &InvalidError{Err: err}
 	}
@@ -156,11 +144,11 @@ func (s *Store) set(name, value string, destinations []string, anyDestination bo
 		return Secret{}, err
 	}
 
-	if len(destinations) == 0 && !anyDestination {
-		destinations, anyDestination = existing.Destinations, existing.AnyDestination
+	if len(destinations) == 0 {
+		destinations = existing.Destinations
 	}
-	if len(destinations) == 0 && !anyDestination {
-		return Secret{}, &InvalidError{Err: fmt.Errorf("secret %s has no destination: a secret is granted to a host, or to any host with --any-destination, never to a sandbox alone", name)}
+	if len(destinations) == 0 {
+		return Secret{}, &InvalidError{Err: fmt.Errorf("secret %s has no destination: a secret is granted to a host, never to a sandbox alone", name)}
 	}
 
 	bound := make([]string, 0, len(destinations))
@@ -174,8 +162,12 @@ func (s *Store) set(name, value string, destinations []string, anyDestination bo
 			bound = append(bound, canonical)
 		}
 	}
+	// A host beside * would read as a limit that * does not have.
+	if len(bound) > 1 && slices.Contains(bound, everyHost) {
+		return Secret{}, &InvalidError{Err: fmt.Errorf("secret %s names * and another destination: * sends the value to every host, so it must be the only destination", name)}
+	}
 
-	rec := record{Value: value, Destinations: bound, AnyDestination: anyDestination, Placeholder: chosen, UpdatedAt: time.Now().UTC()}
+	rec := record{Value: value, Destinations: bound, Placeholder: chosen, UpdatedAt: time.Now().UTC()}
 
 	blob, err := json.Marshal(rec)
 	if err != nil {
@@ -417,8 +409,11 @@ func (s *Store) read(name string) (record, error) {
 func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
 
 func (r record) public(name string) Secret {
-	return Secret{Name: name, Destinations: slices.Clone(r.Destinations), AnyDestination: r.AnyDestination, Placeholder: r.Placeholder, UpdatedAt: r.UpdatedAt}
+	return Secret{Name: name, Destinations: slices.Clone(r.Destinations), Placeholder: r.Placeholder, UpdatedAt: r.UpdatedAt}
 }
+
+// everyHost is the one destination that sends a value to every host, and it is then the only one.
+const everyHost = "*"
 
 // DefaultPlaceholder is what the guest holds in place of the value when the operator names none.
 func DefaultPlaceholder(name string) string { return "mock-" + name }
@@ -497,9 +492,9 @@ func validDestination(subject, dest string) (string, error) {
 // label alone over a registrable domain, so *.*, *.com, api.openai.* and *.co.uk never bind a value to
 // hosts the owner does not control.
 func validSecretDestination(subject, dest string) (string, error) {
-	// Only the explicit opt-in sends a value to every host, so a bare * points at it.
-	if CanonicalHost(dest) == "*" {
-		return "", fmt.Errorf("the %s is a bare *, which would send the value to every host: pass --any-destination to mean that", subject)
+	// Set refuses * beside another destination, so a record that names it names nothing else.
+	if CanonicalHost(dest) == everyHost {
+		return everyHost, nil
 	}
 	canonical, err := validDestination(subject, dest)
 	if err != nil {

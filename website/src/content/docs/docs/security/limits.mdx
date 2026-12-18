@@ -115,7 +115,7 @@ For policies and the decision log, see [egress](/docs/security/egress/).
 
 - **Only a header value gets the secret.** The host puts the value in only over TLS on port `443`, to a destination of the secret, and only where the placeholder appears exactly in a header. HTTP Basic auth works. A placeholder in the URL or the body goes out unchanged, and a client that signs a request with the key, instead of sending the key, gets no value.
 - **A granted host that echoes a header returns the value.** The host never reads the response, so grant a secret only to hosts that never send the credential back.
-- **An every-host secret goes wherever the sandbox can go.** A secret set with `--any-destination` reaches a host that code in the sandbox controls, which can send it back. Only a policy limits where it goes.
+- **A `*` secret goes wherever the sandbox can go.** A secret whose destination is `*` reaches a host that code in the sandbox controls, which can send it back. Only a policy limits where it goes.
 - **A secret does not stop misuse of the key.** A sandbox that can call a granted host can make any call the key allows. Limit what the key can do at the API provider.
 - **On runc, the proxy is the only barrier.** Code that escapes the sandbox can read the secret store just as the host does.
 

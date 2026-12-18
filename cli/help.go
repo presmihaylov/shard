@@ -592,8 +592,7 @@ var helps = map[string]verbHelp{
 			{"VALUE", "secret value; omit it to read from input or a hidden prompt"},
 		},
 		flags: []flagHelp{
-			{"--dest, --destination <host>", "approved destination; repeatable; required unless --any-destination", ""},
-			{"--any-destination", "approve every HTTPS destination; never with --destination", ""},
+			{"--dest, --destination <host>", "approved destination; required and repeatable; '*' alone is every host", ""},
 			{"--placeholder <string>", "value visible inside the sandbox", "mock-NAME"},
 		},
 		notes: []note{
@@ -602,7 +601,7 @@ var helps = map[string]verbHelp{
 				"In HTTPS request headers sent to approved destinations, shard puts the value in its place.",
 			),
 			para(
-				"A bare * is refused as a destination. Use --any-destination for a secret with no host restriction.",
+				"A destination of '*', on its own, sends the value to every host. Quote it, or the shell expands it into file names.",
 				"Network policies still decide which hosts the sandbox can reach.",
 			),
 			para(
@@ -614,14 +613,14 @@ var helps = map[string]verbHelp{
 		examples: []string{
 			"shard secret set --destination api.example.com API_TOKEN",
 			`printf '%s' "$TOKEN" | shard secret set --destination api.example.com API_TOKEN`,
-			`printf '%s' "$TOKEN" | shard secret set --any-destination API_TOKEN`,
+			`printf '%s' "$TOKEN" | shard secret set --destination '*' API_TOKEN`,
 		},
 	},
 	"secret list": {
 		usage:    []string{"secret list [OPTIONS]"},
 		summary:  "list secrets without their values",
 		flags:    []flagHelp{formatTableHelp},
-		notes:    []note{para("Shows secret names, approved destinations, placeholders and update times.", "A secret set with --any-destination shows * (any).")},
+		notes:    []note{para("Shows secret names, approved destinations, placeholders and update times.")},
 		examples: []string{"shard secret list", "shard secret list --format json"},
 	},
 	"secret remove": {

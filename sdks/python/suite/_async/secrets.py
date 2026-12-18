@@ -57,29 +57,26 @@ async def grant_ungrant(ctx: AsyncContext) -> None:
     equal((await holder.exec(f"printenv {name}")).stdout, f"mock-{name}\n", "a create grants it too")
 
 
-async def any_destination(ctx: AsyncContext) -> None:
+async def every_host(ctx: AsyncContext) -> None:
     name = ctx.variable("anywhere")
     secret = value()
-    await ctx.secret(name, secret, any_destination=True)
+    await ctx.secret(name, secret, ("*",))
     entry = next((each for each in (await ctx.shard.secrets.list()).secrets if each.name == name), None)
     if entry is None:
         raise AssertionError("list holds the secret")
-    equal((entry.any_destination, entry.destinations), (True, ()), "list says the value goes to every host")
+    equal(entry.destinations, ("*",), "list says the value goes to every host")
     rotated = await ctx.shard.secrets.set(name, value=f"{secret}-rotated")
-    ok(rotated.any_destination, "a rotation keeps every host")
+    equal(rotated.destinations, ("*",), "a rotation keeps every host")
     await rejects(
         InvalidRequestError,
-        lambda: ctx.shard.secrets.set(name, value=secret, destinations=DESTINATIONS, any_destination=True),
-    )
-    await rejects(
-        InvalidRequestError, lambda: ctx.shard.secrets.set(ctx.variable("bare"), value=secret, destinations=("*",))
+        lambda: ctx.shard.secrets.set(ctx.variable("mixed"), value=secret, destinations=("*", *DESTINATIONS)),
     )
     listed = await ctx.shard.secrets.set(name, value=secret, destinations=DESTINATIONS)
-    equal((listed.any_destination, listed.destinations), (False, DESTINATIONS), "a set with hosts replaces every host")
+    equal(listed.destinations, DESTINATIONS, "a set with hosts replaces every host")
 
 
 CHECKS = [
     Check("secrets.set_list_remove", set_list_remove),
     Check("secrets.grant_ungrant", grant_ungrant),
-    Check("secrets.any_destination", any_destination),
+    Check("secrets.every_host", every_host),
 ]

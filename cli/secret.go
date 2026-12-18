@@ -22,8 +22,6 @@ const maxSecretBytes = 64 << 10
 type secretSetOptions struct {
 	name         string
 	destinations []string
-	// anyDestination is the explicit opt-in to every host, which a bare * never is.
-	anyDestination bool
 	// placeholder overrides the default; empty leaves the default, or the stored one on a rotation.
 	placeholder string
 	// value is what followed the name, and hasValue tells an empty one from none at all.
@@ -59,7 +57,7 @@ func (a App) secretSet(ctx context.Context, args []string) error {
 		fmt.Fprintln(a.Err, cautionOnArgv)
 	}
 
-	sec, err := c.SetSecret(ctx, opts.name, sandbox.SecretRequest{Value: value, Destinations: opts.destinations, AnyDestination: opts.anyDestination, Placeholder: opts.placeholder})
+	sec, err := c.SetSecret(ctx, opts.name, value, opts.destinations, opts.placeholder)
 	if err != nil {
 		return err
 	}
@@ -127,7 +125,6 @@ func parseSecretSet(args []string) (secretSetOptions, error) {
 	flags := newFlags("secret set")
 	flags.Var((*hostList)(&opts.destinations), "destination", "")
 	flags.Var((*hostList)(&opts.destinations), "dest", "")
-	flags.BoolVar(&opts.anyDestination, "any-destination", false, "")
 	flags.StringVar(&opts.placeholder, "placeholder", "", "")
 
 	if err := parseVerb(flags, args); err != nil {
@@ -143,12 +140,9 @@ func parseSecretSet(args []string) (secretSetOptions, error) {
 	if len(rest) == 0 {
 		return secretSetOptions{}, errors.New("secret set takes a name and an optional value, got none")
 	}
-	if opts.anyDestination && len(opts.destinations) != 0 {
-		return secretSetOptions{}, errors.New("secret set takes --destination or --any-destination, not both")
-	}
 	// A value that starts with - needs a -- before it, so --placeholder=x after the name is refused, never stored.
 	if strings.HasPrefix(rest[0], "-") || (!guarded && slices.ContainsFunc(rest[1:], misplacedFlag)) {
-		return secretSetOptions{}, errors.New("secret set takes its flags before the name: shard secret set --destination <host> | --any-destination [--placeholder <string>] NAME [VALUE], with -- before a value that starts with -")
+		return secretSetOptions{}, errors.New("secret set takes its flags before the name: shard secret set --destination <host> [--placeholder <string>] NAME [VALUE], with -- before a value that starts with -")
 	}
 	if len(rest) > 2 {
 		// A count, never the arguments: one of them is the secret value.
@@ -234,7 +228,7 @@ func writeSecrets(w io.Writer, format outputFormat, result client.SecretsResult)
 	fmt.Fprintln(tw, "NAME\tDESTINATIONS\tPLACEHOLDER\tUPDATED")
 
 	for _, sec := range result.Secrets {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", sec.Name, destinationsOf(sec), sec.Placeholder, humanAge(sec.UpdatedAt))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", sec.Name, strings.Join(sec.Destinations, ","), sec.Placeholder, humanAge(sec.UpdatedAt))
 	}
 
 	if err := tw.Flush(); err != nil {
@@ -242,17 +236,6 @@ func writeSecrets(w io.Writer, format outputFormat, result client.SecretsResult)
 	}
 
 	return nil
-}
-
-// anyDestinationText is how a list shows a secret that goes to every host, so it never reads as a wildcard rule.
-const anyDestinationText = "* (any)"
-
-func destinationsOf(sec client.Secret) string {
-	if sec.AnyDestination {
-		return anyDestinationText
-	}
-
-	return strings.Join(sec.Destinations, ",")
 }
 
 // secretRemoveOptions is one parsed shard secret remove invocation.

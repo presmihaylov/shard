@@ -53,21 +53,18 @@ export const checks: Check[] = [
     },
   },
   {
-    name: "secrets.any_destination",
+    name: "secrets.every_host",
     run: async (ctx) => {
       const name = ctx.variable("anywhere");
       const value = `suite-value-${randomBytes(8).toString("hex")}`;
-      await ctx.secret(name, { value, anyDestination: true });
+      await ctx.secret(name, { value, destinations: ["*"] });
       const entry = (await ctx.shard.secrets.list()).secrets.find((each) => each.name === name);
-      assert.equal(entry?.anyDestination, true, "list says the value goes to every host");
-      assert.deepEqual(entry?.destinations, []);
+      assert.deepEqual(entry?.destinations, ["*"], "list says the value goes to every host");
       const rotated = await ctx.shard.secrets.set(name, { value: `${value}-rotated` });
-      assert.equal(rotated.anyDestination, true, "a rotation keeps every host");
-      await rejects(InvalidRequestError, () => ctx.shard.secrets.set(name, { value, destinations, anyDestination: true }));
-      await rejects(InvalidRequestError, () => ctx.shard.secrets.set(ctx.variable("bare"), { value, destinations: ["*"] }));
+      assert.deepEqual(rotated.destinations, ["*"], "a rotation keeps every host");
+      await rejects(InvalidRequestError, () => ctx.shard.secrets.set(ctx.variable("mixed"), { value, destinations: ["*", ...destinations] }));
       const listed = await ctx.shard.secrets.set(name, { value, destinations });
-      assert.equal(listed.anyDestination, false, "a set with hosts replaces every host");
-      assert.deepEqual(listed.destinations, destinations);
+      assert.deepEqual(listed.destinations, destinations, "a set with hosts replaces every host");
     },
   },
 ];

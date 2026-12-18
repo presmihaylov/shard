@@ -227,15 +227,13 @@ class AsyncSecrets:
         *,
         value: str,
         destinations: Sequence[str] | None = None,
-        any_destination: bool = False,
         placeholder: str | None = None,
     ) -> SecretInfo:
         """Store the secret, or replace its value. A sandbox sees only the placeholder, and the proxy puts the value in;
-        the SDK never reads the value back. any_destination sends it to every HTTPS host, never with destinations."""
+        the SDK never reads the value back."""
         body = models.SecretRequest(
             value=value,
             destinations=UNSET if destinations is None else builtins.list(destinations),
-            any_destination=any_destination or UNSET,
             placeholder=UNSET if placeholder is None else placeholder,
         )
         record = await self._transport.answer(

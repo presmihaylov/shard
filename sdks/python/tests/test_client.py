@@ -451,14 +451,6 @@ def test_resize_sends_only_the_bounds_it_names(daemon: FakeDaemon, shard: Shard)
     assert (sandbox.info.resources.memory_mib, sandbox.info.resources.vcpus) == (1024, 2)
 
 
-def test_a_secret_set_to_any_destination_sends_the_opt_in(daemon: FakeDaemon, shard: Shard) -> None:
-    stored = {"name": "TOKEN", "destinations": [], "any_destination": True, "placeholder": "ph_1"}
-    daemon.routes[("PUT", "/v0/secrets/TOKEN")] = (200, {**stored, "updated_at": "2026-10-04T10:00:00Z"})
-    info = shard.secrets.set("TOKEN", value="s3cr3t", any_destination=True)
-    assert sent(daemon, "PUT", "/v0/secrets/TOKEN") == {"value": "s3cr3t", "any_destination": True}
-    assert (info.any_destination, info.destinations) == (True, ())
-
-
 def test_logs_and_egress_log(daemon: FakeDaemon, shard: Shard) -> None:
     daemon.routes[("GET", "/v0/sandboxes/sb/processes/web/logs")] = (200, b"hello \xff")
     daemon.routes[("GET", "/v0/sandboxes/sb/egress-log")] = (200, [EGRESS_RECORD])

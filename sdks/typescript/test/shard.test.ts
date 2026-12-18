@@ -277,18 +277,6 @@ test("secrets set, remove with force, grant and ungrant", async () => {
   assert.equal(sent("DELETE", "/v0/secrets/token").url.searchParams.get("force"), "true");
   assert.deepEqual((await shard.secrets.grant("sb_1", "token")).secrets, ["token"]);
   assert.deepEqual((await shard.secrets.ungrant("sb_1", "token")).secrets, []);
-  assert.equal(info.anyDestination, false);
-});
-
-test("a secret set to any destination sends the opt-in and reads it back", async () => {
-  routes.set("PUT /v0/secrets/token", () => ({
-    status: 200,
-    json: { name: "token", destinations: [], any_destination: true, placeholder: "ph_1", updated_at: "2026-10-04T10:00:00Z" },
-  }));
-  const info = await shard.secrets.set("token", { value: "s3cr3t", anyDestination: true });
-  assert.deepEqual(JSON.parse(sent("PUT", "/v0/secrets/token").body), { value: "s3cr3t", any_destination: true });
-  assert.equal(info.anyDestination, true);
-  assert.deepEqual(info.destinations, []);
 });
 
 test("a snapshot create names its sandbox by id", async () => {

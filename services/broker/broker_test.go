@@ -114,7 +114,7 @@ func (r *rotating) Redeem(name string) (secret.Secret, string, error) {
 
 	r.reads++
 	if r.reads%2 == 1 {
-		return secret.Secret{Name: name, Placeholder: "mock-" + name, AnyDestination: true}, "wide-value", nil
+		return secret.Secret{Name: name, Placeholder: "mock-" + name, Destinations: []string{"*"}}, "wide-value", nil
 	}
 
 	return secret.Secret{Name: name, Placeholder: "mock-" + name, Destinations: []string{"api.example.com"}}, "narrow-value", nil
@@ -994,13 +994,13 @@ func TestRewriteReservesWhatAValueAddsBeforeItAllocates(t *testing.T) {
 	}
 }
 
-// An every-host secret drops the host check and nothing else: TLS, a header and the sandbox's own grant still decide.
-func TestRewritePutsAnAnyDestinationValueInOnEveryTLSHost(t *testing.T) {
+// A * secret drops the host check and nothing else: TLS, a header and the sandbox's own grant still decide.
+func TestRewritePutsAStarValueInOnEveryTLSHost(t *testing.T) {
 	records := fakeRecords{sandboxes: []models.Sandbox{
 		{ID: "holder", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")},
 		{ID: "other", Address: netip.MustParsePrefix("10.87.0.3/16")},
 	}}
-	secrets := fakeSecrets{"TOKEN": {Name: "TOKEN", Placeholder: "mock-TOKEN", AnyDestination: true}}
+	secrets := fakeSecrets{"TOKEN": {Name: "TOKEN", Placeholder: "mock-TOKEN", Destinations: []string{"*"}}}
 	b := newBroker(t, records, secrets)
 
 	for _, host := range []string{"api.example.com", "evil.example.net"} {
@@ -1055,13 +1055,13 @@ func TestARotationNeverPairsAnEveryHostGrantWithANarrowedValue(t *testing.T) {
 	}
 }
 
-// Every host is where the value may go, never where the sandbox may go: a deny rule and the floor still win.
-func TestAPolicyStillDecidesForAnAnyDestinationSecret(t *testing.T) {
+// * is where the value may go, never where the sandbox may go: a deny rule and the floor still win.
+func TestAPolicyStillDecidesForAStarSecret(t *testing.T) {
 	records := fakeRecords{sandboxes: []models.Sandbox{
 		{ID: "fenced", Policy: "fence", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")},
 		{ID: "free", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.3/16")},
 	}}
-	secrets := fakeSecrets{"TOKEN": {Name: "TOKEN", Placeholder: "mock-TOKEN", AnyDestination: true}}
+	secrets := fakeSecrets{"TOKEN": {Name: "TOKEN", Placeholder: "mock-TOKEN", Destinations: []string{"*"}}}
 	fence := models.Policy{Name: "fence", Rules: []models.Rule{
 		{Action: models.ActionDeny, Destination: models.Destination{Kind: models.DestinationDomain, Value: "evil.example.net"}, Protocol: "tcp", Ports: []int{80, 443}},
 		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationGroup, Value: "any"}},

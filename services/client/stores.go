@@ -103,7 +103,9 @@ func (c *Client) ListSecrets(ctx context.Context) (SecretsResult, error) {
 }
 
 // SetSecret is the one call that carries a value. Nothing on either side logs it or answers with it.
-func (c *Client) SetSecret(ctx context.Context, name string, req sandbox.SecretRequest) (Secret, error) {
+func (c *Client) SetSecret(ctx context.Context, name, value string, destinations []string, placeholder string) (Secret, error) {
+	req := sandbox.SecretRequest{Value: value, Destinations: destinations, Placeholder: placeholder}
+
 	var out Secret
 	if err := c.call(ctx, http.MethodPut, "/v0/secrets/"+url.PathEscape(name), req, &out, c.Timeout); err != nil {
 		return Secret{}, err

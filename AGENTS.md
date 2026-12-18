@@ -243,8 +243,7 @@ or a sandbox.
   daemon state: the local `tokens` verbs write it under `serve.tokens.lock`.
 - **Never log a secret value, and never write one into a state file.** A sandbox
   references a secret by name and never holds a value. A secret is granted to a
-  destination, or to every destination by an explicit opt-in that a bare `*` never
-  is, never to a sandbox alone.
+  destination, never to a sandbox alone.
 - **Host netfilter is the policy of record.** gVisor netstack iptables do not
   survive checkpoint and restore, so re-apply them after every restore.
 - **Drive bare `runsc`. No Docker, no containerd.** gVisor checkpoint and restore

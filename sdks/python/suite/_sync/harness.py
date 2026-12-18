@@ -117,8 +117,8 @@ class Context:
         self.defer(f"remove policy {name}", lambda: self.shard.policies.remove(name))
         return policy
 
-    def secret(self, name: str, value: str, destinations: Sequence[str] = (), *, any_destination: bool = False) -> None:
-        self.shard.secrets.set(name, value=value, destinations=destinations or None, any_destination=any_destination)
+    def secret(self, name: str, value: str, destinations: Sequence[str]) -> None:
+        self.shard.secrets.set(name, value=value, destinations=destinations)
         self.defer(f"remove secret {name}", lambda: self.shard.secrets.remove(name, force=True))
 
     def snapshot(self, source: Sandbox) -> Snapshot:

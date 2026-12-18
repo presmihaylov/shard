@@ -261,6 +261,8 @@ func tableCell(text string) string {
 }
 
 var (
+	// glob is a quoted wildcard, which keeps its quotes in the code span: they are what stop the shell expanding it.
+	glob = regexp.MustCompile(`(^|[\s(])('[*?]')([\s.,;:)]|$)`)
 	// quoted is a 'span' the help quotes, and never the apostrophe of a possessive.
 	quoted = regexp.MustCompile(`(^|[\s(])'([^'\s][^']*)'([\s.,;:)]|$)`)
 	// literal is a flag or a variable the help names in a sentence.
@@ -273,6 +275,7 @@ var (
 // prose turns a help sentence into Markdown: what it quotes or names is code, and the rest is escaped so MDX reads it as text.
 func prose(text string) string {
 	text = product.ReplaceAllString(text, "shard")
+	text = untilStable(text, func(s string) string { return glob.ReplaceAllString(s, "$1`$2`$3") })
 	text = untilStable(text, func(s string) string { return quoted.ReplaceAllString(s, "$1`$2`$3") })
 
 	parts := strings.Split(text, "`")

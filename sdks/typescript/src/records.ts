@@ -157,8 +157,6 @@ export interface SecretInfo {
   name: string;
   /** The hosts the secret's value goes to. */
   destinations: string[];
-  /** The value goes to every HTTPS host, and destinations is empty. */
-  anyDestination: boolean;
   /** What the sandbox holds in the value's place. */
   placeholder: string;
   updatedAt: Date;
@@ -266,7 +264,6 @@ export function secretInfo(value: unknown): SecretInfo {
   return {
     name: fields.string("name"),
     destinations: fields.strings("destinations"),
-    anyDestination: fields.bool("any_destination"),
     placeholder: fields.string("placeholder"),
     updatedAt: fields.date("updated_at"),
   };

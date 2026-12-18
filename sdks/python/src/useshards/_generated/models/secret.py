@@ -18,7 +18,6 @@ class Secret:
     name: str
     placeholder: str
     updated_at: datetime.datetime
-    any_destination: bool | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         destinations = self.destinations
@@ -28,8 +27,6 @@ class Secret:
         placeholder = self.placeholder
 
         updated_at = self.updated_at.isoformat()
-
-        any_destination = self.any_destination
 
         field_dict: dict[str, Any] = {}
 
@@ -41,8 +38,6 @@ class Secret:
                 "updated_at": updated_at,
             }
         )
-        if any_destination is not UNSET:
-            field_dict["any_destination"] = any_destination
 
         return field_dict
 
@@ -57,14 +52,11 @@ class Secret:
 
         updated_at = datetime.datetime.fromisoformat(d.pop("updated_at"))
 
-        any_destination = d.pop("any_destination", UNSET)
-
         secret = cls(
             destinations=destinations,
             name=name,
             placeholder=placeholder,
             updated_at=updated_at,
-            any_destination=any_destination,
         )
 
         return secret
