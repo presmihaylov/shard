@@ -377,7 +377,7 @@ func (s *Service) Kill(ctx context.Context, ref, name string, force bool) (model
 		return models.Process{}, err
 	}
 
-	grace := models.StopGrace
+	grace := sb.StopGrace()
 	if force {
 		grace = 0
 	}

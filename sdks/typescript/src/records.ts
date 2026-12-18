@@ -96,6 +96,8 @@ export interface SandboxInfo {
   policy: string | null;
   /** The host ports the sandbox forwards, whether or not they listen now. */
   ports: PortForward[];
+  /** The seconds every stop, forced remove and kill gives a process after SIGTERM before the kill. */
+  stopGraceSeconds: number;
   startedAt: Date | null;
   createdAt: Date;
 }
@@ -237,6 +239,8 @@ export function sandboxInfo(value: unknown): SandboxInfo {
     secrets: fields.strings("secrets"),
     policy: fields.optionalString("policy"),
     ports: fields.list("ports").map(portForward),
+    // A daemon from before the setting leaves it out, and gives every stop 30 seconds.
+    stopGraceSeconds: fields.optionalInt("stop_grace_seconds", 30),
     startedAt: fields.optionalDate("started_at"),
     createdAt: fields.date("created_at"),
   };

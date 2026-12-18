@@ -77,6 +77,7 @@ def create_body(
     disk_mib: int | None,
     ports: Sequence[PortForward] | None,
     swap_mib: int | None,
+    stop_grace_seconds: int | None,
 ) -> models.CreateRequest:
     """The body of a create. A None memory takes the snapshot's or provider's bound, any other None the default."""
     if (image is None) == (snapshot is None):
@@ -97,6 +98,7 @@ def create_body(
         secrets=list(secrets) if secrets else UNSET,
         policy=policy or UNSET,
         ports=[_port_forward(each) for each in ports] if ports else UNSET,
+        stop_grace_seconds=UNSET if stop_grace_seconds is None else stop_grace_seconds,
     )
 
 

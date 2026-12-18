@@ -98,7 +98,7 @@ Each sandbox is one `firecracker` process. The daemon starts it through Firecrac
 
 The guest's network joins the same bridge, `shard0`, as on the other Linux providers. An egress policy applies and logs the same way. The guest kernel has no IPv6, so a sandbox and any Docker inside it run IPv4 only.
 
-`shard stop` asks the guest to end the command and shut down cleanly. After a grace period of 30 seconds, it kills the VM. A guest `fsync` returns only after the data reaches the host disk.
+`shard stop` asks the guest to end the command and shut down cleanly. After a grace period, 30 seconds unless `--stop-grace` or `--grace` names another, it kills the VM. A guest `fsync` returns only after the data reaches the host disk.
 
 A sandbox outlives the daemon. After a restart, the daemon picks up each running VM again.
 

@@ -13,6 +13,11 @@ test("a sandbox create made runs no process", () => {
   assert.equal(info.createdAt.toISOString(), "2026-10-04T10:00:00.123Z");
 });
 
+test("a sandbox carries its stop grace, and a daemon from before the setting gives 30", () => {
+  assert.equal(sandboxInfo(sandboxRecord({ stop_grace_seconds: 0 })).stopGraceSeconds, 0);
+  assert.equal(sandboxInfo(sandboxRecord()).stopGraceSeconds, 30);
+});
+
 test("a fork names the sandbox it was forked from", () => {
   assert.equal(sandboxInfo(sandboxRecord({ forked_from: "sb_1" })).forkedFrom, "sb_1");
   assert.equal(sandboxInfo(sandboxRecord()).forkedFrom, null);

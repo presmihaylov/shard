@@ -70,6 +70,28 @@ func TestParseCreateFlags(t *testing.T) {
 
 }
 
+func TestParseCreateTakesAStopGrace(t *testing.T) {
+	req, err := parseCreate([]string{"--stop-grace", "10m", "alpine:3.20"})
+	if err != nil {
+		t.Fatalf("parseCreate --stop-grace: %v", err)
+	}
+	if req.StopGraceSeconds == nil || *req.StopGraceSeconds != 600 {
+		t.Errorf("--stop-grace 10m gave %v, want 600 seconds", req.StopGraceSeconds)
+	}
+
+	if req, err := parseCreate([]string{"alpine:3.20"}); err != nil || req.StopGraceSeconds != nil {
+		t.Errorf("no --stop-grace gave %v, %v; want none, so the daemon's 30s applies", req.StopGraceSeconds, err)
+	}
+	for value, want := range map[string]string{
+		"16m":  `invalid value "16m" for --stop-grace: want 0s to 15m`,
+		"2.5s": `invalid value "2.5s" for --stop-grace: want whole seconds`,
+	} {
+		if _, err := parseCreate([]string{"--stop-grace", value, "alpine:3.20"}); err == nil || err.Error() != want {
+			t.Errorf("parseCreate --stop-grace %s = %v, want %q", value, err, want)
+		}
+	}
+}
+
 func TestParseCreateTakesASizeWithAUnit(t *testing.T) {
 	req, err := parseCreate([]string{"--memory", "512MiB", "--disk", "2GiB", "alpine:3.20"})
 	if err != nil {

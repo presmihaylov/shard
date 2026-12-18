@@ -130,9 +130,10 @@ To create one and run commands in it, see [Create a sandbox, run commands and mo
 
 ### `stop`
 
-`stop` sends SIGTERM to the sandbox's processes, gives them 30 seconds to exit, then kills them. The files stay on disk.
+`stop` sends SIGTERM to the sandbox's processes, gives them a grace to exit, then kills them. The files stay on disk.
 
-- The 30 seconds are fixed.
+- The grace is 30 seconds. `shard create --stop-grace` sets another for every stop of the sandbox, and `shard stop --grace` for one stop. Both take 0 seconds to 15 minutes, and 0 kills at once.
+- A stop of a `paused` sandbox ends it at once, because nothing runs to signal. Its files stay as they were at the pause.
 - `stop` succeeds only once the processes have ended. If the provider still reports a live process after 5 more seconds, the stop fails and the state does not change.
 - A `stop` on a `pending` sandbox cancels the create. The sandbox becomes `failed` with the reason `the create was cancelled by shard stop`.
 
@@ -175,7 +176,7 @@ To make a snapshot and create from it, see [Snapshot a sandbox and create from i
 
 `remove` deletes the sandbox and its files.
 
-- It refuses a `running` or `paused` sandbox unless you pass `--force`. Then it stops the sandbox first, with the same 30 seconds.
+- It refuses a `running` or `paused` sandbox unless you pass `--force`. Then it stops the sandbox first, with the sandbox's own grace.
 - A `pending` sandbox needs no `--force`: the remove cancels its download.
 
 ## failed is terminal

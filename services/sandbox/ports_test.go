@@ -314,7 +314,10 @@ func TestTheLifecycleOpensAndClosesTheForwards(t *testing.T) {
 		verb func(*sandbox.Service) error
 		up   bool
 	}{
-		{"stop", running(), func(svc *sandbox.Service) error { _, err := svc.Stop(t.Context(), "sandbox1"); return err }, false},
+		{"stop", running(), func(svc *sandbox.Service) error {
+			_, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
+			return err
+		}, false},
 		{"pause", running(), func(svc *sandbox.Service) error { _, err := svc.Pause(t.Context(), "sandbox1"); return err }, false},
 		{"remove", stopped(), func(svc *sandbox.Service) error { return svc.Remove(t.Context(), "sandbox1", false) }, false},
 		{"resume", pausedSandbox(), func(svc *sandbox.Service) error { _, err := svc.Resume(t.Context(), "sandbox1"); return err }, true},

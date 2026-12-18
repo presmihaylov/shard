@@ -451,6 +451,37 @@ def test_resize_sends_only_the_bounds_it_names(daemon: FakeDaemon, shard: Shard)
     assert (sandbox.info.resources.memory_mib, sandbox.info.resources.vcpus) == (1024, 2)
 
 
+def test_stop_sends_a_grace_only_when_it_names_one(daemon: FakeDaemon, shard: Shard) -> None:
+    daemon.routes[("POST", "/v0/sandboxes/sb/stop")] = (200, {**SANDBOX, "state": "stopped", "stop_grace_seconds": 120})
+    sandbox = shard.get("sb")
+    assert sandbox.info.stop_grace_seconds == 30
+    sandbox.stop()
+    sandbox.stop(grace_seconds=0)
+    stops = [body for method, path, body in daemon.requests if (method, path) == ("POST", "/v0/sandboxes/sb/stop")]
+    assert [body and json.loads(body) for body in stops] == [b"", {"grace_seconds": 0}]
+    assert sandbox.info.stop_grace_seconds == 120
+
+
+def test_create_sends_a_stop_grace_of_0_and_leaves_none_to_the_daemon(daemon: FakeDaemon, shard: Shard) -> None:
+    daemon.routes[("POST", "/v0/sandboxes")] = (201, SANDBOX)
+    shard.create("alpine:3", stop_grace_seconds=0)
+    shard.create("alpine:3")
+    creates = [json.loads(body) for m, p, body in daemon.requests if (m, p) == ("POST", "/v0/sandboxes")]
+    assert [each.get("stop_grace_seconds") for each in creates] == [0, None]
+
+
+def test_a_grace_a_daemon_left_out_reads_30_and_an_explicit_0_stays_0(daemon: FakeDaemon, shard: Shard) -> None:
+    daemon.routes[("GET", "/v0/sandboxes/sb")] = (200, SANDBOX)
+    assert shard.get("sb").info.stop_grace_seconds == 30
+    daemon.routes[("GET", "/v0/sandboxes/sb")] = (200, {**SANDBOX, "stop_grace_seconds": 0})
+    assert shard.get("sb").info.stop_grace_seconds == 0
+    daemon.routes[("GET", "/v0/sandboxes")] = (
+        200,
+        {"sandboxes": [SANDBOX, {**SANDBOX, "id": "sb-2", "stop_grace_seconds": 0}], "next": None},
+    )
+    assert [each.info.stop_grace_seconds for each in shard.list().sandboxes] == [30, 0]
+
+
 def test_logs_and_egress_log(daemon: FakeDaemon, shard: Shard) -> None:
     daemon.routes[("GET", "/v0/sandboxes/sb/processes/web/logs")] = (200, b"hello \xff")
     daemon.routes[("GET", "/v0/sandboxes/sb/egress-log")] = (200, [EGRESS_RECORD])

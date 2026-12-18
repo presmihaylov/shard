@@ -259,7 +259,7 @@ and the exit arrive the way they do on `vz`. The vmm has no stop of its own. A s
 `shard-init` to end its processes and reboot, because a reboot is the one guest exit that makes
 firecracker end its process (a power off leaves it running). Before the reboot `shard-init` syncs
 and freezes the root, so a clean stop leaves a disk with no journal to replay. A forced stop does
-not freeze. When the 30 s grace runs out, the stop kills the process. A guest that the host can no longer reach over vsock is still a running VM.
+not freeze. When the grace runs out, 30 s unless the sandbox or the stop names another, the stop kills the process. A guest that the host can no longer reach over vsock is still a running VM.
 `inspect` says so, and `stop` kills it without waiting out a grace that the guest could not hear. A
 daemon restart adopts a running vmm by its socket. It also resumes a vmm that an interrupted `pause`
 left paused, because that stopped guest would answer no handshake. A vmm that does not answer that
@@ -396,7 +396,7 @@ record exists, as a disk only grows (SHARD-476). The grow needs a journal with n
 which only the freeze of a clean stop leaves. A snapshot of a sandbox that a forced stop ended
 cannot grow. To make a clean snapshot, start the source sandbox and end each of its processes with
 `shard kill`. Then run `shard stop` and snapshot it again. `shard stop` has no `--force` flag: it
-forces the stop when a process does not exit within its 30 s grace.
+forces the stop when a process does not exit within its grace, and `--grace 0s` forces it at once.
 A guest mount can take the metadata room that a larger disk needs, and then the refusal
 names the largest `--disk` that still grows.
 
@@ -698,7 +698,7 @@ outlives the `shard daemon` that created it, and the next daemon finds it by tha
 - `Stop` signals first and kills only when the grace runs out, against a process that ignores
   SIGTERM and against one that does not;
 - `Stop` returns as soon as every process that exits on SIGTERM is gone, and never waits out the
-  fixed 30 s grace (SHARD-460);
+  default 30 s grace (SHARD-460);
 - `Stop` is idempotent, ends a sandbox that never started, and survives a `Remove`;
 - `Remove` force-ends a running sandbox;
 - `Status` after `Create`, and `Status` on an id the substrate never held;

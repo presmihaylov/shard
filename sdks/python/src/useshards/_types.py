@@ -271,6 +271,7 @@ class SandboxInfo:
     secrets: tuple[str, ...]
     policy: str | None
     ports: tuple[PortForward, ...]
+    stop_grace_seconds: int
     started_at: datetime.datetime | None
     created_at: datetime.datetime
 
@@ -410,6 +411,8 @@ def sandbox_info(record: models.Sandbox | models.Inspection) -> SandboxInfo:
             PortForward(host_port=each.host_port, guest_port=each.guest_port, public=each.public or False)
             for each in record.ports or ()
         ),
+        # A daemon from before the setting leaves it out, and gives every stop 30 seconds.
+        stop_grace_seconds=30 if isinstance(record.stop_grace_seconds, Unset) else record.stop_grace_seconds,
         started_at=_time_or_none(record.started_at),
         created_at=record.created_at,
     )

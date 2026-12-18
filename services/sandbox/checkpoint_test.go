@@ -338,7 +338,7 @@ func TestStopDropsTheCheckpointOfAPausedSandbox(t *testing.T) {
 	svc, l := newService(t, &recorder{}, paused)
 	l.repo.checkpointDir = dir
 
-	sb, err := svc.Stop(t.Context(), "sandbox1")
+	sb, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	if err != nil {
 		t.Fatalf("stop: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestStopRetriesTheCheckpointDropAfterItsFirstFailure(t *testing.T) {
 	svc, l := newService(t, &recorder{}, paused)
 	l.repo.checkpointDir = dir
 
-	_, err := svc.Stop(t.Context(), "sandbox1")
+	_, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	if err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("first stop = %v, want the drop's permission error", err)
 	}
@@ -385,7 +385,7 @@ func TestStopRetriesTheCheckpointDropAfterItsFirstFailure(t *testing.T) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sb, err := svc.Stop(t.Context(), "sandbox1")
+	sb, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 	if err != nil {
 		t.Fatalf("retry stop: %v", err)
 	}
@@ -529,7 +529,7 @@ func TestAResumeRefusedForAChangedHostKeepsThePauseAndAStopAndStartBringItBack(t
 		}
 	}
 
-	if _, err := svc.Stop(t.Context(), "web"); err != nil {
+	if _, err := svc.Stop(t.Context(), "web", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("stop of the paused sandbox: %v", err)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
@@ -923,6 +923,8 @@ func withEveryPolicy(sb models.Sandbox) models.Sandbox {
 	sb.Processes = []models.Process{proc("web", models.RestartOnFailure), exitedProcess()}
 	// No create asks for it, but a fork runs the source's memory image and so its kernel (SHARD-745).
 	sb.Kernel = "kernel-6.12.110-3"
+	// The fork runs the source's processes, so they keep the grace they were given.
+	sb.StopGraceSeconds = new(300)
 
 	return sb
 }

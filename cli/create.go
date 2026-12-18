@@ -135,6 +135,7 @@ func sandboxFlags(flags *flag.FlagSet, req *sandbox.CreateRequest) {
 	flags.Var((*cpuCount)(&req.Resources.VCPUs), "vcpus", "")
 	flags.Var(sizeMiB{&req.Resources.DiskMiB}, "disk", "")
 	flags.Var(optionalMiB{&req.Resources.SwapMiB}, "swap", "")
+	flags.Var(graceFlag{&req.StopGraceSeconds}, "stop-grace", "")
 }
 
 // checkSandbox refuses what sandboxFlags parsed and the daemon would refuse only after a pull.

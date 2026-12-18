@@ -241,13 +241,14 @@ A `--format json` call writes one value or nothing:
     ],
     "secrets": ["API_TOKEN"],
     "policy": "api-only",
+    "stop_grace_seconds": 30,
     "started_at": "2026-10-01T09:30:05Z",
     "created_at": "2026-10-01T09:30:00Z"
   }
 ]
 ```
 
-`id`, `image`, `provider`, `state`, `resources` and `created_at` are always present. `state` is `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped` or `failed`. `resources` holds `memory_mib`, `vcpus` and `disk_mib`. Every other field is absent when empty:
+`id`, `image`, `provider`, `state`, `resources`, `stop_grace_seconds` and `created_at` are always present. `state` is `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped` or `failed`. `resources` holds `memory_mib`, `vcpus` and `disk_mib`. Every other field is absent when empty:
 
 | Field | Present when |
 | --- | --- |

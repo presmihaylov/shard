@@ -74,7 +74,7 @@ func TestLivenessSkipsASandboxAVerbHolds(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := lab.svc.Stop(t.Context(), "sandbox1")
+		_, err := lab.svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{})
 		stopped <- err
 	}()
 	<-entered

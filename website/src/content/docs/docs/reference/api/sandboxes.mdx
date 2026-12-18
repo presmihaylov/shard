@@ -323,6 +323,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `resources` | [ResourceRequest](#resourcerequest) | no |  |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no | The snapshot id or name to create from. A create names exactly one of image and snapshot. |
+| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once. From 0 to 900. |
 | `user` | string | no |  |
 | `workdir` | string | no |  |
 
@@ -407,6 +408,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `snapshot` | string | no |  |
 | `started_at` | string (date-time) | no |  |
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
+| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. One stop may name its own grace\_seconds. A daemon from before it leaves it out, and gives 30. |
 | `stopped_reason` | string | no |  |
 
 ### OOM
@@ -516,6 +518,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `snapshot` | string | no |  |
 | `started_at` | string (date-time) | no |  |
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
+| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. One stop may name its own grace\_seconds. A daemon from before it leaves it out, and gives 30. |
 | `stopped_reason` | string | no |  |
 
 ### SandboxesResponse
@@ -528,7 +531,8 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 
 ### StopRequest
 
-| Field | Type | Required |
-| --- | --- | --- |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `grace_seconds` | integer (int64) | no | How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop\_grace\_seconds. From 0 to 900. |
 
 {/* make openapi writes everything above this line. Write by hand below it. */}

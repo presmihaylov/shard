@@ -103,11 +103,49 @@ A process that `shard run` started with the `always` restart policy starts again
 
 ## How a stop ends the processes
 
-`stop` sends SIGTERM to every process in the sandbox, waits 30 seconds, then kills what is left.
+`stop` sends SIGTERM to every process in the sandbox, waits out a grace, then kills what is left.
 
-- The 30 seconds are fixed.
+- The grace is 30 seconds unless the sandbox or the stop names another, from 0 seconds to 15 minutes. 0 kills at once.
+- A sandbox that needs longer to flush, such as a database, takes its grace at create, and every stop, forced remove and kill uses it. One stop can name its own.
+- A paused sandbox runs nothing, so its stop ends it at once with its files as they were at the pause.
 - `stop` succeeds only once the processes have ended. If the provider still reports a live process 5 seconds later, the stop fails and the state does not change.
 - A `stop` on a sandbox that is still being created cancels the create.
+
+<Tabs syncKey="lang">
+	<TabItem label="CLI">
+
+```sh
+# Every stop of this sandbox gives its processes 2 minutes.
+shard create --name db --stop-grace 2m postgres:17
+
+# This one stop kills at once.
+shard stop --grace 0s db
+```
+
+	</TabItem>
+	<TabItem label="TypeScript">
+
+```ts
+// Every stop of this sandbox gives its processes 2 minutes.
+const db = await shard.create({ image: "postgres:17", name: "db", stopGraceSeconds: 120 });
+
+// This one stop kills at once.
+await db.stop({ graceSeconds: 0 });
+```
+
+	</TabItem>
+	<TabItem label="Python">
+
+```python
+# Every stop of this sandbox gives its processes 2 minutes.
+db = shard.create("postgres:17", name="db", stop_grace_seconds=120)
+
+# This one stop kills at once.
+db.stop(grace_seconds=0)
+```
+
+	</TabItem>
+</Tabs>
 
 ## Remove a stopped sandbox
 

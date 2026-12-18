@@ -1277,7 +1277,7 @@ func TestStopForgetsTheSandboxExecs(t *testing.T) {
 		t.Fatalf("CreateExec: %v", err)
 	}
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
@@ -1468,7 +1468,7 @@ func TestStopFreesTheRunningExecSlots(t *testing.T) {
 	l.provider.execWaits = make(chan struct{})
 	holdRunningExecs(t, svc, sandbox.MaxRunningExecsPerSandbox)
 
-	if _, err := svc.Stop(t.Context(), "sandbox1"); err != nil {
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 

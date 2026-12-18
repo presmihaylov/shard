@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -13,25 +14,26 @@ import (
 
 // Sandbox is the record a public route answers. It is built field by field, so a field the record gains stays off the wire until it is named here.
 type Sandbox struct {
-	ID            string               `json:"id"`
-	Name          string               `json:"name,omitempty"`
-	Image         string               `json:"image"`
-	Digest        string               `json:"digest,omitempty"`
-	Snapshot      string               `json:"snapshot,omitempty"`
-	ForkedFrom    string               `json:"forked_from,omitempty"`
-	Provider      string               `json:"provider"`
-	Kernel        string               `json:"kernel,omitempty"`
-	State         models.State         `json:"state" enum:"pending,created,running,paused,unresponsive,stopped,failed"`
-	StoppedReason string               `json:"stopped_reason,omitempty"`
-	OOM           *OOM                 `json:"oom,omitempty"`
-	FailedReason  string               `json:"failed_reason,omitempty"`
-	Resources     models.Resources     `json:"resources"`
-	Processes     []models.Process     `json:"processes,omitempty"`
-	Secrets       []string             `json:"secrets,omitempty"`
-	Policy        string               `json:"policy,omitempty"`
-	Ports         []models.PortForward `json:"ports,omitempty"`
-	StartedAt     time.Time            `json:"started_at,omitzero"`
-	CreatedAt     time.Time            `json:"created_at"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name,omitempty"`
+	Image            string               `json:"image"`
+	Digest           string               `json:"digest,omitempty"`
+	Snapshot         string               `json:"snapshot,omitempty"`
+	ForkedFrom       string               `json:"forked_from,omitempty"`
+	Provider         string               `json:"provider"`
+	Kernel           string               `json:"kernel,omitempty"`
+	State            models.State         `json:"state" enum:"pending,created,running,paused,unresponsive,stopped,failed"`
+	StoppedReason    string               `json:"stopped_reason,omitempty"`
+	OOM              *OOM                 `json:"oom,omitempty"`
+	FailedReason     string               `json:"failed_reason,omitempty"`
+	Resources        models.Resources     `json:"resources"`
+	Processes        []models.Process     `json:"processes,omitempty"`
+	Secrets          []string             `json:"secrets,omitempty"`
+	Policy           string               `json:"policy,omitempty"`
+	Ports            []models.PortForward `json:"ports,omitempty"`
+	StopGraceSeconds int                  `json:"stop_grace_seconds" required:"false" doc:"How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30."`
+	StartedAt        time.Time            `json:"started_at,omitzero"`
+	CreatedAt        time.Time            `json:"created_at"`
 }
 
 // OOM is what the host's memory kills did to the sandbox, which the daemon starts again after each one.
@@ -58,28 +60,57 @@ type Event struct {
 	Present   bool   `json:"present,omitempty"`
 }
 
+// UnmarshalJSON reads a daemon from before the stop grace, which leaves it out and waits the default, without turning that into an immediate kill.
+func (s *Sandbox) UnmarshalJSON(data []byte) error {
+	type plain Sandbox
+	out := plain{StopGraceSeconds: int(models.StopGrace / time.Second)}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	*s = Sandbox(out)
+
+	return nil
+}
+
+// UnmarshalJSON decodes the two halves apart, since the embedded Sandbox's own decode would otherwise take the whole record and drop egress.
+func (i *Inspection) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &i.Sandbox); err != nil {
+		return err
+	}
+	var rest struct {
+		Egress *egress.Effective `json:"egress"`
+	}
+	if err := json.Unmarshal(data, &rest); err != nil {
+		return err
+	}
+	i.Egress = rest.Egress
+
+	return nil
+}
+
 // PublicSandbox leaves out the host side: the pid, the netns, the veth, the address, the checkpoint path and the daemon's own diagnosis.
 func PublicSandbox(sb models.Sandbox) Sandbox {
 	return Sandbox{
-		ID:            sb.ID,
-		Name:          sb.Name,
-		Image:         sb.Image,
-		Digest:        sb.Digest,
-		Snapshot:      sb.Snapshot,
-		ForkedFrom:    sb.ForkedFrom,
-		Provider:      sb.Provider,
-		Kernel:        sb.Kernel,
-		State:         sb.State,
-		StoppedReason: publicStoppedReason(sb.StoppedReason),
-		OOM:           publicOOM(sb.OOM),
-		FailedReason:  sandbox.PublicReason(sb),
-		Resources:     sb.Resources,
-		Processes:     sb.Processes,
-		Secrets:       sb.Secrets,
-		Policy:        sb.Policy,
-		Ports:         sb.Ports,
-		StartedAt:     sb.StartedAt,
-		CreatedAt:     sb.CreatedAt,
+		ID:               sb.ID,
+		Name:             sb.Name,
+		Image:            sb.Image,
+		Digest:           sb.Digest,
+		Snapshot:         sb.Snapshot,
+		ForkedFrom:       sb.ForkedFrom,
+		Provider:         sb.Provider,
+		Kernel:           sb.Kernel,
+		State:            sb.State,
+		StoppedReason:    publicStoppedReason(sb.StoppedReason),
+		OOM:              publicOOM(sb.OOM),
+		FailedReason:     sandbox.PublicReason(sb),
+		Resources:        sb.Resources,
+		Processes:        sb.Processes,
+		Secrets:          sb.Secrets,
+		Policy:           sb.Policy,
+		Ports:            sb.Ports,
+		StopGraceSeconds: int(sb.StopGrace() / time.Second),
+		StartedAt:        sb.StartedAt,
+		CreatedAt:        sb.CreatedAt,
 	}
 }
 

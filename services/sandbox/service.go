@@ -180,6 +180,34 @@ type CreateRequest struct {
 	Resources ResourceRequest `json:"resources" required:"false"`
 	// Ports are the host ports forwarded into the sandbox from its first start, as port add would forward them.
 	Ports []models.PortForward `json:"ports,omitempty"`
+	// StopGraceSeconds is how long each stop, rm --force and kill gives a process after SIGTERM; nil is the daemon's 30.
+	StopGraceSeconds *int `json:"stop_grace_seconds,omitempty" minimum:"0" maximum:"900" doc:"How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once."`
+}
+
+// StopRequest is how one stop ends the sandbox's processes.
+type StopRequest struct {
+	GraceSeconds *int `json:"grace_seconds,omitempty" minimum:"0" maximum:"900" doc:"How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds."`
+}
+
+// MaxStopGraceSeconds is models.MaxStopGrace in the seconds the API counts, which the tags above spell as 900.
+const MaxStopGraceSeconds = int(models.MaxStopGrace / time.Second)
+
+// clonePtr copies the value behind p, so two records never share one.
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+
+	return new(*p)
+}
+
+// checkGrace refuses a grace outside 0 to 15 minutes, by the field the caller sent.
+func checkGrace(field string, seconds *int) error {
+	if seconds == nil || (*seconds >= 0 && *seconds <= MaxStopGraceSeconds) {
+		return nil
+	}
+
+	return &RequestError{Err: fmt.Errorf("%s is %d, and a grace is from 0 to %d seconds (%s)", field, *seconds, MaxStopGraceSeconds, models.MaxStopGrace)}
 }
 
 // ResourceRequest is the bounds a create asks for. A nil memory is an omitted --memory, which a snapshot fills, and 0 is no bound on a container substrate.
@@ -609,7 +637,9 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 		Secrets:   req.Secrets,
 		Policy:    req.Policy,
 		Ports:     byHostPort(req.Ports),
-		CreatedAt: time.Now().UTC(),
+		// Recorded, never resolved to 30 here, so a record says whether create named a grace.
+		StopGraceSeconds: clonePtr(req.StopGraceSeconds),
+		CreatedAt:        time.Now().UTC(),
 	}, admit...)
 	if err != nil {
 		// The record or the name failed after the admission, so nothing will ever write that disk.
@@ -992,6 +1022,9 @@ func validate(req CreateRequest) error {
 	if err := validPorts(req.Ports); err != nil {
 		return err
 	}
+	if err := checkGrace("stop_grace_seconds", req.StopGraceSeconds); err != nil {
+		return err
+	}
 
 	if req.Policy != "" {
 		if err := egress.ValidName(req.Policy); err != nil {
@@ -1199,7 +1232,11 @@ func (s *Service) recordFailedStart(ctx context.Context, id string) error {
 
 // Stop ends the processes and keeps everything rm frees: the record, the lease, the address and the
 // writable layer all outlive it, so a start can follow.
-func (s *Service) Stop(ctx context.Context, ref string) (models.Sandbox, error) {
+func (s *Service) Stop(ctx context.Context, ref string, req StopRequest) (models.Sandbox, error) {
+	if err := checkGrace("grace_seconds", req.GraceSeconds); err != nil {
+		return models.Sandbox{}, err
+	}
+
 	id, err := s.cfg.Repo.Resolve(ref)
 	if err != nil {
 		return models.Sandbox{}, err
@@ -1233,14 +1270,19 @@ func (s *Service) Stop(ctx context.Context, ref string) (models.Sandbox, error) 
 		return models.Sandbox{}, err
 	}
 
-	if err := s.stop(ctx, id, false); err != nil {
+	grace := sb.StopGrace()
+	if req.GraceSeconds != nil {
+		grace = time.Duration(*req.GraceSeconds) * time.Second
+	}
+	if err := s.stop(ctx, id, false, grace); err != nil {
 		return models.Sandbox{}, err
 	}
 
 	return s.record(id)
 }
 
-func (s *Service) stop(ctx context.Context, id string, force bool) error {
+// stop ends the sandbox, giving each process grace after SIGTERM; a paused one has nothing running to give it to.
+func (s *Service) stop(ctx context.Context, id string, force bool, grace time.Duration) error {
 	sb, err := s.cfg.Repo.Get(id)
 	if err != nil {
 		return err
@@ -1285,7 +1327,7 @@ func (s *Service) stop(ctx context.Context, id string, force bool) error {
 	}
 
 	// The table is read only after the stop, so a guest whose table the host lost still stops.
-	if err := s.cfg.Provider.Stop(ctx, id, models.StopGrace); err != nil {
+	if err := s.cfg.Provider.Stop(ctx, id, grace); err != nil {
 		return err
 	}
 
@@ -1432,7 +1474,7 @@ func (s *Service) endIfAlive(ctx context.Context, id string, sb models.Sandbox, 
 			return err
 		}
 
-		return s.stop(ctx, id, force)
+		return s.stop(ctx, id, force, sb.StopGrace())
 	}
 	if err != nil {
 		return err
@@ -1450,7 +1492,7 @@ func (s *Service) refuseOrStop(ctx context.Context, id string, sb models.Sandbox
 		return &StateError{Sandbox: nameOf(id, sb), State: state, Fix: fmt.Sprintf("stop it first with shard stop %s, or pass --force", nameOf(id, sb)), Code: models.CodeSandboxNotStopped}
 	}
 
-	return s.stop(ctx, id, force)
+	return s.stop(ctx, id, force, sb.StopGrace())
 }
 
 // reclaim is the kill rm --force falls back to on a wedge; no kill on offer, or one that misses, keeps the typed wedge so the API still answers 504.

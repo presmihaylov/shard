@@ -93,8 +93,9 @@ class Shard:
         disk_mib: int | None = None,
         ports: Sequence[PortForward] | None = None,
         swap_mib: int | None = None,
+        stop_grace_seconds: int | None = None,
     ) -> Sandbox:
-        """create a sandbox"""
+        """create a sandbox; stop_grace_seconds, 0 to 900, is how long every stop gives a process to exit, None 30"""
         body = create_body(
             image,
             snapshot=snapshot,
@@ -109,6 +110,7 @@ class Shard:
             disk_mib=disk_mib,
             ports=ports,
             swap_mib=swap_mib,
+            stop_grace_seconds=stop_grace_seconds,
         )
         return Sandbox(self._transport, self._create(body))
 

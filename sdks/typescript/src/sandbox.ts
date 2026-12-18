@@ -21,6 +21,12 @@ export interface ResizeOptions {
   swapMiB?: number;
 }
 
+/** StopOptions name the grace of one stop. */
+export interface StopOptions {
+  /** The seconds each process gets after SIGTERM before the kill, from 0 to 900; left out, the sandbox's own grace. */
+  graceSeconds?: number;
+}
+
 export interface FollowOptions {
   /** An abort ends the follow with the signal's reason; what it follows runs on. */
   signal?: AbortSignal;
@@ -69,8 +75,9 @@ export class Sandbox {
   }
 
   /** stop a sandbox and preserve its files */
-  async stop(): Promise<void> {
-    await this.verb(this.transport.api.POST("/v0/sandboxes/{id}/stop", { params: this.params, fetch: this.transport.waiting }));
+  async stop(options: StopOptions = {}): Promise<void> {
+    const body = options.graceSeconds === undefined ? undefined : { grace_seconds: options.graceSeconds };
+    await this.verb(this.transport.api.POST("/v0/sandboxes/{id}/stop", { params: this.params, body, fetch: this.transport.waiting }));
   }
 
   /** start a stopped sandbox with its saved files */

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,12 +85,12 @@ func TestStartSandboxPostsToTheReference(t *testing.T) {
 	}
 }
 
-// The grace is fixed, so the stop carries no body for a daemon to read one from (SHARD-460).
+// A stop that names no grace takes the sandbox's, so it carries no body for a daemon to read one from.
 func TestStopSandboxPostsNoBody(t *testing.T) {
 	var saw seen
 	c := serve(t, shortRoot(t), echo(http.StatusOK, `{"id":"sandbox1","state":"stopped"}`, &saw))
 
-	sb, err := c.StopSandbox(t.Context(), "web")
+	sb, err := c.StopSandbox(t.Context(), "web", sandbox.StopRequest{})
 	if err != nil || sb.State != models.StateStopped {
 		t.Fatalf("StopSandbox = %+v, %v; want stopped", sb, err)
 	}
@@ -98,7 +99,19 @@ func TestStopSandboxPostsNoBody(t *testing.T) {
 	}
 }
 
-// The stop may wait the fixed grace out before it answers, so the deadline is the grace on top of the timeout.
+func TestStopSandboxSendsTheGraceItNames(t *testing.T) {
+	var saw seen
+	c := serve(t, shortRoot(t), echo(http.StatusOK, `{"id":"sandbox1","state":"stopped"}`, &saw))
+
+	if _, err := c.StopSandbox(t.Context(), "web", sandbox.StopRequest{GraceSeconds: new(0)}); err != nil {
+		t.Fatalf("StopSandbox = %v", err)
+	}
+	if string(saw.body) != `{"grace_seconds":0}` {
+		t.Errorf("the body was %q, want the grace of 0, which kills at once and is not the sandbox's own", saw.body)
+	}
+}
+
+// The stop may wait the sandbox's grace out before it answers, and only the daemon knows it, so the deadline is the longest grace on top of the timeout.
 func TestStopSandboxWaitsTheGraceOnTopOfTheTimeout(t *testing.T) {
 	c := serve(t, shortRoot(t), func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(100 * time.Millisecond)
@@ -106,8 +119,22 @@ func TestStopSandboxWaitsTheGraceOnTopOfTheTimeout(t *testing.T) {
 	})
 	c.Timeout = 20 * time.Millisecond
 
-	if _, err := c.StopSandbox(t.Context(), "sandbox1"); err != nil {
+	if _, err := c.StopSandbox(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
 		t.Errorf("StopSandbox = %v, want the record once the grace ran out", err)
+	}
+}
+
+// A stop that names its grace waits that grace and no more on top of the timeout.
+func TestStopSandboxWithAGraceWaitsThatGraceAlone(t *testing.T) {
+	c := serve(t, shortRoot(t), func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(time.Second + 300*time.Millisecond)
+		answer(http.StatusOK, `{"id":"sandbox1"}`)(w, r)
+	})
+	c.Timeout = 20 * time.Millisecond
+
+	_, err := c.StopSandbox(t.Context(), "sandbox1", sandbox.StopRequest{GraceSeconds: new(1)})
+	if err == nil || !strings.Contains(err.Error(), "gave no answer within 1.02s") {
+		t.Errorf("StopSandbox = %v, want no answer within the timeout plus the one second named", err)
 	}
 }
 
@@ -197,7 +224,7 @@ func TestTheLifecycleVerbsTurnA404IntoNotFound(t *testing.T) {
 
 	calls := map[string]func() error{
 		"start":  func() error { _, err := c.StartSandbox(t.Context(), "ghost"); return err },
-		"stop":   func() error { _, err := c.StopSandbox(t.Context(), "ghost"); return err },
+		"stop":   func() error { _, err := c.StopSandbox(t.Context(), "ghost", sandbox.StopRequest{}); return err },
 		"remove": func() error { return c.RemoveSandbox(t.Context(), "ghost", false) },
 		"pause":  func() error { _, err := c.PauseSandbox(t.Context(), "ghost"); return err },
 		"resume": func() error { _, err := c.ResumeSandbox(t.Context(), "ghost"); return err },

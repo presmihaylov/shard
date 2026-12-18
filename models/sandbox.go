@@ -70,9 +70,21 @@ type Sandbox struct {
 	// Ports are the host ports the daemon forwards into this sandbox while it runs; a fork starts with none.
 	Ports []PortForward `json:"ports,omitempty"`
 
+	// StopGraceSeconds is the grace create named for every stop, rm --force and kill; nil takes StopGrace.
+	StopGraceSeconds *int `json:"stop_grace_seconds,omitempty"`
+
 	// StartedAt is when the daemon last started the sandbox, which a resume keeps: ls reads its uptime from it.
 	StartedAt time.Time `json:"started_at,omitzero"`
 	// RunStartedAt is when this run began, a resume included, so liveness tells one run from the next; never served.
 	RunStartedAt time.Time `json:"run_started_at,omitzero"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+// StopGrace is how long a process of this sandbox gets after SIGTERM before the kill.
+func (sb Sandbox) StopGrace() time.Duration {
+	if sb.StopGraceSeconds == nil {
+		return StopGrace
+	}
+
+	return time.Duration(*sb.StopGraceSeconds) * time.Second
 }

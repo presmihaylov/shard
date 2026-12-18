@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/api"
@@ -112,7 +113,7 @@ func TestRemoveForceStopsThenRemovesThroughTheDaemon(t *testing.T) {
 
 	provider := d.providerSvc.(*fakeLifecycleProvider)
 	if !provider.stopped || !provider.removed || provider.grace != models.StopGrace {
-		t.Errorf("remove --force stopped=%v removed=%v grace=%s, want both with the fixed %s", provider.stopped, provider.removed, provider.grace, models.StopGrace)
+		t.Errorf("remove --force stopped=%v removed=%v grace=%s, want both with the default %s", provider.stopped, provider.removed, provider.grace, models.StopGrace)
 	}
 	if got := strings.TrimSpace(out.String()); got != "sandbox1" {
 		t.Errorf("remove printed %q, want the bare id", out.String())
@@ -150,7 +151,7 @@ func TestRemoveForceOfAMissingSandboxWarnsAndExitsZero(t *testing.T) {
 	}
 }
 
-func TestStopGivesTheFixedGraceThroughTheDaemon(t *testing.T) {
+func TestStopGivesTheDefaultGraceThroughTheDaemon(t *testing.T) {
 	var out bytes.Buffer
 
 	app, d := newClientApp(t, &out, running())
@@ -160,10 +161,43 @@ func TestStopGivesTheFixedGraceThroughTheDaemon(t *testing.T) {
 	}
 
 	if got := d.providerSvc.(*fakeLifecycleProvider).grace; got != models.StopGrace {
-		t.Errorf("the provider got the grace %s, want the fixed %s", got, models.StopGrace)
+		t.Errorf("the provider got the grace %s, want the default %s", got, models.StopGrace)
 	}
 	if got := strings.TrimSpace(out.String()); got != "sandbox1" {
 		t.Errorf("stop printed %q, want the bare id", out.String())
+	}
+}
+
+// --grace crosses the socket and wins over the grace the sandbox was created with.
+func TestStopGivesTheGraceItNamedThroughTheDaemon(t *testing.T) {
+	var out bytes.Buffer
+
+	sb := running()
+	sb.StopGraceSeconds = new(5)
+	app, d := newClientApp(t, &out, sb)
+
+	if err := app.Run(t.Context(), []string{"stop", "--grace", "2m", "sandbox1"}); err != nil {
+		t.Fatalf("stop --grace 2m: %v", err)
+	}
+
+	if got := d.providerSvc.(*fakeLifecycleProvider).grace; got != 2*time.Minute {
+		t.Errorf("the provider got the grace %s, want the 2m the stop named", got)
+	}
+}
+
+func TestStopGivesTheSandboxGraceThroughTheDaemon(t *testing.T) {
+	var out bytes.Buffer
+
+	sb := running()
+	sb.StopGraceSeconds = new(5)
+	app, d := newClientApp(t, &out, sb)
+
+	if err := app.Run(t.Context(), []string{"stop", "sandbox1"}); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+
+	if got := d.providerSvc.(*fakeLifecycleProvider).grace; got != 5*time.Second {
+		t.Errorf("the provider got the grace %s, want the 5s the sandbox was created with", got)
 	}
 }
 

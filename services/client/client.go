@@ -379,9 +379,16 @@ func (c *Client) StartSandbox(ctx context.Context, ref string) (Sandbox, error) 
 }
 
 // StopSandbox waits the grace on top of the usual bound, because the daemon may spend it before it answers.
-func (c *Client) StopSandbox(ctx context.Context, ref string) (Sandbox, error) {
+func (c *Client) StopSandbox(ctx context.Context, ref string, req sandbox.StopRequest) (Sandbox, error) {
+	// The sandbox's own grace is on the daemon, so a stop that names none waits out the longest one a sandbox can hold.
+	var body any
+	grace := models.MaxStopGrace
+	if req.GraceSeconds != nil {
+		body, grace = req, time.Duration(*req.GraceSeconds)*time.Second
+	}
+
 	var out Sandbox
-	if err := c.call(ctx, http.MethodPost, "/v0/sandboxes/"+url.PathEscape(ref)+"/stop", nil, &out, c.plus(models.StopGrace)); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/v0/sandboxes/"+url.PathEscape(ref)+"/stop", body, &out, c.plus(grace)); err != nil {
 		return Sandbox{}, missing(ref, err)
 	}
 
@@ -430,14 +437,14 @@ func (c *Client) grant(ctx context.Context, method, ref, name string) (Sandbox, 
 	return out, nil
 }
 
-// RemoveSandbox frees a stopped sandbox; force stops a live one first, with the grace a stop gives.
+// RemoveSandbox frees a stopped sandbox; force stops a live one first, with the sandbox's grace, which may be the longest one.
 func (c *Client) RemoveSandbox(ctx context.Context, ref string, force bool) error {
 	path := "/v0/sandboxes/" + url.PathEscape(ref)
 	if force {
 		path += "?force=true"
 	}
 
-	if err := c.call(ctx, http.MethodDelete, path, nil, nil, c.plus(models.StopGrace)); err != nil {
+	if err := c.call(ctx, http.MethodDelete, path, nil, nil, c.plus(models.MaxStopGrace)); err != nil {
 		return missing(ref, err)
 	}
 
