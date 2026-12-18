@@ -14,6 +14,7 @@ import (
 	fcapi "github.com/presmihaylov/shard/pkg/firecracker"
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/services/bundle"
+	"github.com/presmihaylov/shard/services/checkpointhost"
 	"github.com/presmihaylov/shard/services/supervisor"
 )
 
@@ -26,6 +27,8 @@ type checkpoint struct {
 	Run       supervisor.Base  `json:"run"`
 	// Jailed says the vmstate names each drive by its path in the jail, which every jailed restore has; one from before the jail names host paths (SHARD-306).
 	Jailed bool `json:"jailed"`
+	// Host is the vmm and the host a pause saved under, which a resume must match; a fork's capture and a pause from before the record have none.
+	Host *checkpointhost.Host `json:"host,omitempty"`
 }
 
 // Pause writes the paused VM into dir and ends its vmm: the memory and the overlay are on disk, and the record stays for the resume.
@@ -63,6 +66,11 @@ func (p *Provider) install(ctx context.Context, id string, dir string) (*machine
 	if err != nil {
 		return nil, fmt.Errorf("sandbox %s: %w", id, err)
 	}
+	// The vmm that writes the snapshot may predate the binary a resume loads it under, so the record names the vmm's own version.
+	host, err := p.host(info.Version)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox %s: %w", id, err)
+	}
 	// A pause cut after the vCPUs stopped left the VM paused, and this one carries on from there.
 	if info.State != fcapi.StatePaused {
 		// A guest process the checkpoint held mid-run would draw from the saved crng key before a restore's reseed, so the guest is frozen first (SHARD-409).
@@ -73,7 +81,7 @@ func (p *Provider) install(ctx context.Context, id string, dir string) (*machine
 			return nil, p.abandon(m, tmp, fmt.Errorf("pause sandbox %s: %w", id, err))
 		}
 	}
-	if err := p.stageCheckpoint(m, r, models.VerbPause, stateDir, tmp); err != nil {
+	if err := p.stageCheckpoint(m, r, models.VerbPause, stateDir, tmp, &host); err != nil {
 		return nil, p.abandon(m, tmp, fmt.Errorf("sandbox %s: %w", id, err))
 	}
 	if err := store.SwapDir(tmp, dir); err != nil {
@@ -120,7 +128,7 @@ func (p *Provider) checkpointSource(ctx context.Context, id, verb string) (*mach
 }
 
 // stageCheckpoint writes the vmm's state and memory, a copy of the overlay and the metadata into tmp, and marks it complete; the vCPUs are stopped, so the overlay is still.
-func (p *Provider) stageCheckpoint(m *machine, r record, verb, stateDir, tmp string) error {
+func (p *Provider) stageCheckpoint(m *machine, r record, verb, stateDir, tmp string, host *checkpointhost.Host) error {
 	snap := filepath.Join(m.jail, jailSnap)
 	if err := p.snapshotInto(m, r, verb, snap, tmp); err != nil {
 		return errors.Join(err, os.RemoveAll(snap))
@@ -129,7 +137,7 @@ func (p *Provider) stageCheckpoint(m *machine, r record, verb, stateDir, tmp str
 	if err := bundle.Reflink(filepath.Join(stateDir, bundle.OverlayDiskFile), filepath.Join(tmp, bundle.OverlayDiskFile)); err != nil {
 		return fmt.Errorf("copy the overlay: %w", err)
 	}
-	meta := checkpoint{BaseDisk: r.BaseDisk, RootFS: r.RootFS, Roots: r.Roots, Resources: r.Resources, Run: r.Run, Jailed: true}
+	meta := checkpoint{BaseDisk: r.BaseDisk, RootFS: r.RootFS, Roots: r.Roots, Resources: r.Resources, Run: r.Run, Jailed: true, Host: host}
 	if err := writeJSON(filepath.Join(tmp, checkpointMeta), meta); err != nil {
 		return err
 	}
@@ -309,8 +317,13 @@ func (p *Provider) Resume(ctx context.Context, id string, dir string) error {
 	if err := p.lost(id); err != nil {
 		return err
 	}
-	if _, err := readCheckpoint(dir); err != nil {
+	snap, err := readCheckpoint(dir)
+	if err != nil {
 		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+	// The refusal comes before anything is touched, so the sandbox stays paused over its checkpoint and its disk.
+	if err := p.checkHost(id, snap.Host); err != nil {
+		return err
 	}
 	m, err := p.lookup(ctx, id, stateDir, r)
 	if err != nil {
@@ -417,6 +430,39 @@ func (p *Provider) restore(ctx context.Context, id, stateDir string, r record, d
 	return m, nil
 }
 
+// CheckResume answers the refusal Resume gives a checkpoint this host cannot load, and touches nothing, so the orchestrator asks before it rebuilds the network.
+func (p *Provider) CheckResume(id, dir string) error {
+	snap, err := readCheckpoint(dir)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return p.checkHost(id, snap.Host)
+}
+
+// checkHost refuses a checkpoint saved under another vmm or host; one with no record loads as before, with no probe that could fail it.
+func (p *Provider) checkHost(id string, saved *checkpointhost.Host) error {
+	if saved == nil {
+		return nil
+	}
+	now, err := p.host(p.version)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return checkpointhost.Check(id, Name, saved, now)
+}
+
+// host is what a snapshot of a vmm of version leans on; shard requires an exact match because Firecracker guarantees no safe upgrade range (docs/snapshotting/versioning.md).
+func (p *Provider) host(version string) (checkpointhost.Host, error) {
+	h, err := p.readHost()
+	if err != nil {
+		return checkpointhost.Host{}, err
+	}
+
+	return checkpointhost.Host{Runtime: Name + " " + version, Kernel: h.Kernel, Arch: h.Arch, CPU: h.CPU, CPUFlags: h.Flags}, nil
+}
+
 // AdoptStaging drops the checkpoint staging a cut pause left: resume reads the committed dir, never dir+".tmp", so a leftover stage is dead weight (SHARD-404).
 func (p *Provider) AdoptStaging(dir string) error {
 	return os.RemoveAll(dir + ".tmp")
@@ -477,7 +523,7 @@ func (p *Provider) hold(ctx context.Context, id, dir string) (*machine, error) {
 	if err := m.client.Pause(); err != nil {
 		return m, fmt.Errorf("pause sandbox %s for the capture: %w", id, err)
 	}
-	if err := p.stageCheckpoint(m, r, models.VerbFork, m.dir, dir); err != nil {
+	if err := p.stageCheckpoint(m, r, models.VerbFork, m.dir, dir, nil); err != nil {
 		return m, fmt.Errorf("sandbox %s: %w", id, err)
 	}
 

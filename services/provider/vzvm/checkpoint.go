@@ -14,6 +14,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/pkg/vz"
 	"github.com/presmihaylov/shard/services/bundle"
+	"github.com/presmihaylov/shard/services/checkpointhost"
 )
 
 // Pause saves the VM into dir and stops it: the memory is on disk, the shim is gone, and the record says paused.
@@ -32,6 +33,10 @@ func (p *Provider) Pause(ctx context.Context, id string, dir string) error {
 	m, r, err := p.checkpointSource(ctx, id, models.VerbPause)
 	if err != nil {
 		return err
+	}
+	host, err := p.host()
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
 	}
 
 	// Everything that can fail happens while the VM is only paused, so a failed pause resumes it and loses nothing.
@@ -56,7 +61,7 @@ func (p *Provider) Pause(ctx context.Context, id string, dir string) error {
 			return p.abandon(m, tmp, fmt.Errorf("pause sandbox %s: %w", id, err))
 		}
 	}
-	if err := stageCheckpoint(m, r, models.VerbPause, stateDir, tmp); err != nil {
+	if err := stageCheckpoint(m, r, models.VerbPause, stateDir, tmp, &host); err != nil {
 		return p.abandon(m, tmp, fmt.Errorf("sandbox %s: %w", id, err))
 	}
 	// The record says paused before the swap, so a crash between the two leaves a resume that installs the staged checkpoint and ends the shim.
@@ -141,7 +146,7 @@ func (p *Provider) endLeftover(ctx context.Context, id, stateDir string) error {
 }
 
 // stageCheckpoint writes the save, the disk and the metadata into tmp and marks it complete; the VM is paused, so the disk is still.
-func stageCheckpoint(m *machine, r record, verb, stateDir, tmp string) error {
+func stageCheckpoint(m *machine, r record, verb, stateDir, tmp string, host *checkpointhost.Host) error {
 	// A save may reset every vsock stream of the guest, so the run after it dials the control stream again should the thaw find it gone.
 	m.resetBy = verb
 	if _, err := m.client.Save(filepath.Join(tmp, checkpointState)); err != nil {
@@ -150,7 +155,7 @@ func stageCheckpoint(m *machine, r record, verb, stateDir, tmp string) error {
 	if _, err := bundle.CloneFile(filepath.Join(stateDir, diskFile), filepath.Join(tmp, checkpointDiskFile)); err != nil {
 		return fmt.Errorf("copy the disk: %w", err)
 	}
-	snap := checkpoint{MachineID: r.MachineID, Pause: r.Pauses + 1, RootFS: r.RootFS, Roots: r.Roots, Resources: r.Resources, Run: r.Run}
+	snap := checkpoint{MachineID: r.MachineID, Pause: r.Pauses + 1, RootFS: r.RootFS, Roots: r.Roots, Resources: r.Resources, Run: r.Run, Host: host}
 	if err := writeJSON(filepath.Join(tmp, checkpointMeta), snap); err != nil {
 		return err
 	}
@@ -232,6 +237,26 @@ func (p *Provider) redial(m *machine, verb string) error {
 }
 
 // installStaged finishes a pause that crashed after its record: a staged checkpoint newer than the one in dir goes in, an older one goes.
+// winner is the save a resume loads: the staged one when a cut pause left a newer complete one beside dir. It writes nothing.
+func winner(dir string) (checkpoint, error) {
+	staged, err := readCheckpoint(dir + ".tmp")
+	if errors.Is(err, fs.ErrNotExist) {
+		return readCheckpoint(dir)
+	}
+	if err != nil {
+		return checkpoint{}, err
+	}
+	current, err := readCheckpoint(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return checkpoint{}, err
+	}
+	if err == nil && current.Pause >= staged.Pause {
+		return current, nil
+	}
+
+	return staged, nil
+}
+
 func installStaged(dir string) error {
 	tmp := dir + ".tmp"
 	staged, err := readCheckpoint(tmp)
@@ -267,6 +292,10 @@ func (p *Provider) Resume(ctx context.Context, id string, dir string) error {
 	}
 	if !r.Paused {
 		return fmt.Errorf("sandbox %s is not paused on %s", id, Name)
+	}
+	// The refusal comes before anything is touched, the staged save included, so the sandbox stays paused over both saves and its disk.
+	if err := p.CheckResume(id, dir); err != nil {
+		return err
 	}
 	if err := installStaged(dir); err != nil {
 		return fmt.Errorf("sandbox %s: %w", id, err)
@@ -313,6 +342,34 @@ func restoreDisk(id, dir, disk string) error {
 	}
 
 	return nil
+}
+
+// CheckResume answers the refusal Resume gives a save this Mac cannot load, and touches nothing, so the orchestrator asks before it builds the network.
+func (p *Provider) CheckResume(id, dir string) error {
+	snap, err := winner(dir)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+	// A save with no record loads as before, with no probe that could fail it.
+	if snap.Host == nil {
+		return nil
+	}
+	now, err := p.host()
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return checkpointhost.Check(id, Name, snap.Host, now)
+}
+
+// host is what a save leans on: Apple documents no restore across macOS releases, and the framework ships with macOS, so its build is the runtime.
+func (p *Provider) host() (checkpointhost.Host, error) {
+	h, err := p.readHost()
+	if err != nil {
+		return checkpointhost.Host{}, err
+	}
+
+	return checkpointhost.Host{Runtime: "Virtualization.framework on " + h.OS, Arch: h.Arch, CPU: h.CPU}, nil
 }
 
 // AdoptStaging keeps the checkpoint staging a cut pause left: a resume finishes it through installStaged, so dropping it would discard a saved VM (SHARD-404).
@@ -382,7 +439,7 @@ func (p *Provider) hold(ctx context.Context, id, dir string) (*machine, error) {
 	if _, err := m.client.Pause(); err != nil {
 		return m, fmt.Errorf("pause sandbox %s for the capture: %w", id, err)
 	}
-	if err := stageCheckpoint(m, r, models.VerbFork, m.dir, dir); err != nil {
+	if err := stageCheckpoint(m, r, models.VerbFork, m.dir, dir, nil); err != nil {
 		return m, fmt.Errorf("sandbox %s: %w", id, err)
 	}
 

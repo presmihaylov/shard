@@ -7,6 +7,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	fcapi "github.com/presmihaylov/shard/pkg/firecracker"
+	"github.com/presmihaylov/shard/pkg/hostinfo"
 )
 
 // BoundVMM makes the host cgroup a boot spawns the vmm into. A test cannot reach it through Create,
@@ -121,3 +122,8 @@ func (p *Provider) Holds(id string) bool {
 
 // RestoreFiles swaps the checkpoint's overlay under the sandbox, which a test drives directly to prove a failed copy keeps the live overlay.
 func RestoreFiles(dir, stateDir string) error { return restoreFiles(dir, stateDir) }
+
+// SetHost stands in for the kernel and the CPU the host reports, which a test cannot change under itself.
+func (p *Provider) SetHost(read func() (hostinfo.Host, error)) {
+	p.readHost = read
+}

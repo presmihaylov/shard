@@ -449,6 +449,29 @@ checkpoint_steps
 VMM_PID=$(record_pid "${ID}")
 expect "$(ps -o comm= -p "${VMM_PID}" | tr -d ' ')" "firecracker" "a fresh vmm ${VMM_PID} drives the resumed microVM"
 
+step "a resume under another firecracker is refused, and a stop and a start boot the disk"
+# The run cannot swap the binary under itself, so a version no binary has stands in for the upgrade in the record.
+shard exec "${ID}" /bin/sh -c 'echo before-the-refusal > /root/at-refusal' >/dev/null
+timed "pause" pause_it
+CHECKPOINT=$(grep -o '"checkpoint": *"[^"]*"' "${RECORD}" | cut -d'"' -f4)
+grep -q '"runtime": *"firecracker [^"]*"' "${CHECKPOINT}/checkpoint.json" || fail "the checkpoint at ${CHECKPOINT} records no firecracker version"
+sed -i 's/"runtime": *"firecracker [^"]*"/"runtime": "firecracker 0.0.0-e2e"/' "${CHECKPOINT}/checkpoint.json"
+CODE=0
+REFUSAL=$(shard resume "${ID}" 2>&1) || CODE=$?
+[ "${CODE}" != "0" ] || fail "resume loaded a checkpoint whose record names another firecracker"
+grep -q "the runtime changed since its pause" <<<"${REFUSAL}" || fail "resume said '${REFUSAL}', want it to name the runtime"
+grep -q "shard stop ${ID}, then start it with shard start ${ID}" <<<"${REFUSAL}" || fail "resume said '${REFUSAL}', want it to name the stop and the start"
+grep -q '"state": *"paused"' "${RECORD}" || fail "the refused resume moved the record off paused"
+[ -f "${CHECKPOINT}/checkpoint.img" ] || fail "the refused resume dropped the checkpoint at ${CHECKPOINT}"
+say "resume refused by name, and the sandbox stays paused over its checkpoint"
+shard stop "${ID}" >/dev/null || fail "stop of the paused sandbox failed"
+[ ! -e "${CHECKPOINT}" ] || fail "the stop kept the checkpoint at ${CHECKPOINT}"
+shard start "${ID}" >/dev/null || fail "start after the refused resume failed"
+grep -q '"state": *"running"' "${RECORD}" || fail "the record does not say running after the start"
+expect_exec "before-the-refusal" "the start booted the disk the pause left" /bin/cat /root/at-refusal
+VMM_PID=$(record_pid "${ID}")
+expect "$(ps -o comm= -p "${VMM_PID}" | tr -d ' ')" "firecracker" "a booted vmm ${VMM_PID} drives the microVM"
+
 step "stop the microVM"
 stop_it() { shard stop "${ID}" >/dev/null; }
 timed "stop" stop_it
@@ -610,4 +633,4 @@ say "the root, the image, the fstab line, every cgroup of the run and the parent
 
 trap - EXIT
 echo
-echo "e2e PASSED on firecracker: install, xfs bootstrap, daemon up, create, the vmm's host cgroup, run, ps, logs, exec, a process exit and kill, an OOM stop and the start again, network, policy, proxy, daemon restart, reconcile, a live fork, pause, resume, stop, snapshot, create twice from it, start, remove, prune, daemon down, and a host with no cgroup, no bridge and no policy table left"
+echo "e2e PASSED on firecracker: install, xfs bootstrap, daemon up, create, the vmm's host cgroup, run, ps, logs, exec, a process exit and kill, an OOM stop and the start again, network, policy, proxy, daemon restart, reconcile, a live fork, pause, resume, a resume refused under another firecracker and the start after it, stop, snapshot, create twice from it, start, remove, prune, daemon down, and a host with no cgroup, no bridge and no policy table left"

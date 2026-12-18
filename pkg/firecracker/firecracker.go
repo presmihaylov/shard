@@ -105,6 +105,8 @@ const (
 type Info struct {
 	State State
 	PID   int
+	// Version is the vmm's own, as GET / names it; a vmm spawned before the binary was replaced names the old one.
+	Version string
 }
 
 // GuestCID is the vsock address of every guest; each microVM has its own vmm, so they never meet.

@@ -141,6 +141,32 @@ To keep a pool of warm sandboxes, prepare one sandbox, then fork it once for eac
 - **A fork starts with empty logs.** It also does not get the source's port forwards.
 - **A Firecracker fork needs XFS or Btrfs.** The fork shares the source's disk blocks. On any other filesystem, the daemon puts its data directory on an XFS image. See [the data directory](/docs/concepts/data-directory/).
 
+## Upgrades and paused sandboxes
+
+Shard resumes the saved memory of a paused sandbox only under the runtime and on the host that saved it. So at each pause, shard records what the resume depends on:
+
+| Provider | Recorded at the pause |
+| --- | --- |
+| `firecracker` | The Firecracker version, the host kernel release, the CPU model and its flags |
+| `vz` | The macOS version and build, and the chip |
+| `gvisor` | Nothing more: runsc writes its own version into the checkpoint and refuses a restore under another, which the daemon answers as `internal` |
+
+For Firecracker, the exact version match is shard's own rule. Firecracker versions its snapshot format apart from its releases and names no range of releases that load each other's snapshots.
+
+A resume compares that record with the host. If anything differs, the resume fails with `checkpoint_incompatible` and changes nothing. The sandbox stays paused, with its checkpoint and its files. The message names what changed:
+
+```
+shard: sandbox demo cannot resume on firecracker: the runtime changed since its pause: stop it with shard stop demo, then start it with shard start demo, which boots it from its disk without the memory the pause saved
+```
+
+The daemon log has the old and new values, such as `was firecracker 1.13.1, now firecracker 1.14.0`.
+
+To bring the sandbox back, stop it and start it. The start boots it from its disk, which holds the files it had at the pause, and its processes start again from the beginning.
+
+A running sandbox keeps the Firecracker it started with through an upgrade and a daemon restart. Its next pause records that older version, so a resume after it is refused too. Stop and start the sandbox to move it to the new version.
+
+A sandbox paused by a shard older than this record has none, and its resume is tried as before.
+
 ## Fork or snapshot
 
 A snapshot also copies a sandbox, but only its files:

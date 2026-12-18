@@ -378,6 +378,10 @@ type fakeProvider struct {
 	diskGrow bool
 	// pauseErr is what Pause refuses with, the way vz refuses a pause into a silent shim.
 	pauseErr error
+	// checkResumeErr is what CheckResume answers, the way a VM substrate refuses a checkpoint from another host before anything is touched.
+	checkResumeErr error
+	// resumeErr is what Resume refuses with, as a host that changed between the check and the load makes it.
+	resumeErr error
 	// createErr and forkErr are what Create and Fork refuse with, the way a VM substrate refuses a disk.
 	createErr error
 	forkErr   error
@@ -635,11 +639,17 @@ func (f *fakeProvider) Resume(_ context.Context, _ string, dir string) error {
 	if err := f.r.record("provider.Resume"); err != nil {
 		return err
 	}
+	if f.resumeErr != nil {
+		return f.resumeErr
+	}
 	f.resumed, f.checkpointDir = true, dir
 	f.status = models.Status{Exists: true, State: models.StateRunning, PID: 7}
 
 	return nil
 }
+
+// CheckResume records nothing, so the calls a refused resume makes are the ones that follow it.
+func (f *fakeProvider) CheckResume(string, string) error { return f.checkResumeErr }
 
 func (f *fakeProvider) Fork(_ context.Context, source string, spec models.SandboxSpec) error {
 	if f.onFork != nil {

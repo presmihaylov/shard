@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   APIError,
   AuthenticationError,
+  CheckpointIncompatibleError,
   ConflictError,
   InvalidRequestError,
   NotFoundError,
@@ -45,6 +46,15 @@ test("unsupported wins over its status", () => {
   assert.ok(err instanceof APIError);
 });
 
+test("a checkpoint from another host is its own conflict", () => {
+  const err = apiError(409, body("checkpoint_incompatible", "sandbox web cannot resume on firecracker: the runtime changed since its pause"));
+  assert.ok(err instanceof CheckpointIncompatibleError);
+  assert.ok(err instanceof ConflictError, "a caller that catches every conflict still catches it");
+  assert.equal(err.name, "CheckpointIncompatibleError");
+  assert.equal(err.code, "checkpoint_incompatible");
+  assert.ok(failureError("checkpoint_incompatible", "why") instanceof CheckpointIncompatibleError);
+});
+
 test("holders are optional and keep an empty array", () => {
   const empty = refused(409, Buffer.from(JSON.stringify({ error: { code: "in_use", message: "held", holders: [] } })));
   assert.deepEqual(empty.holders, []);
@@ -79,6 +89,7 @@ test("a stream failure takes the status its code answers with", () => {
   const cases: Array<[string, number, new (...args: never[]) => APIError]> = [
     ["not_found", 404, NotFoundError],
     ["exec_exited", 409, ConflictError],
+    ["checkpoint_incompatible", 409, CheckpointIncompatibleError],
     ["exec_limit", 429, APIError],
     ["unsupported", 409, UnsupportedError],
     ["timeout", 504, ServerError],

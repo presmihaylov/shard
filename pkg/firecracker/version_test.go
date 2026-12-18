@@ -35,12 +35,19 @@ func TestOnlyAVersionFrom113OnPasses(t *testing.T) {
 
 func TestCheckVersionRefusesAnOlderBinaryByItsVersion(t *testing.T) {
 	old := script(t, "Firecracker v1.12.1")
-	err := CheckVersion(old)
+	_, err := CheckVersion(old)
 	if err == nil || !strings.Contains(err.Error(), "1.12.1") || !strings.Contains(err.Error(), "1.13.0") {
 		t.Fatalf("CheckVersion of a 1.12.1 binary = %v, want a refusal that names both versions", err)
 	}
-	if err := CheckVersion(script(t, "Firecracker v1.17.0")); err != nil {
-		t.Fatalf("CheckVersion of a 1.17.0 binary = %v, want nil", err)
+	if v, err := CheckVersion(script(t, "Firecracker v1.17.0")); err != nil || v != "1.17.0" {
+		t.Fatalf("CheckVersion of a 1.17.0 binary = %q, %v, want 1.17.0", v, err)
+	}
+}
+
+// The version a checkpoint records comes from GET /, which keeps a build's suffix, so the binary's version keeps it too.
+func TestCheckVersionAnswersTheWholeVersionTheBinaryNames(t *testing.T) {
+	if v, err := CheckVersion(script(t, "Firecracker v1.18.0-dev")); err != nil || v != "1.18.0-dev" {
+		t.Fatalf("CheckVersion of a 1.18.0-dev binary = %q, %v, want 1.18.0-dev", v, err)
 	}
 }
 

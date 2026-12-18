@@ -75,7 +75,7 @@ const (
 	// holdSnapshotFile, while it exists, has a snapshot create hold the API as a large memory write does, and write heldSnapshotFile once it holds.
 	holdSnapshotFile = "hold-snapshot"
 	heldSnapshotFile = "held-snapshot"
-	// fakeVersionEnv is the version the fake vmm names on --version, 1.17.0 when unset.
+	// fakeVersionEnv is the version the fake vmm names on --version and on GET /, 1.17.0 when unset.
 	fakeVersionEnv = "SHARD_FAKE_FIRECRACKER_VERSION"
 )
 
@@ -391,7 +391,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/" {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"fake","state":%q,"vmm_version":"0.0.0","app_name":"Firecracker"}`, f.state)
+		fmt.Fprintf(w, `{"id":"fake","state":%q,"vmm_version":%q,"app_name":"Firecracker"}`, f.state, cmp.Or(os.Getenv(fakeVersionEnv), "1.17.0"))
 
 		return
 	}

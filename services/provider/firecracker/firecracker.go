@@ -19,6 +19,7 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/cgroup"
 	fcapi "github.com/presmihaylov/shard/pkg/firecracker"
+	"github.com/presmihaylov/shard/pkg/hostinfo"
 	"github.com/presmihaylov/shard/pkg/netns"
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/services/bundle"
@@ -180,10 +181,14 @@ var _ models.Provider = (*Provider)(nil)
 
 // Provider implements models.Provider on Firecracker.
 type Provider struct {
-	cfg    Config
-	exec   string
-	kernel string
-	initrd string
+	cfg  Config
+	exec string
+	// version is exec's, the one every vmm this daemon spawns runs, so every resume loads under it.
+	version string
+	kernel  string
+	initrd  string
+	// readHost reports the kernel and the CPU a checkpoint is saved and loaded on; a test swaps it for a host that changed.
+	readHost func() (hostinfo.Host, error)
 	// cgroupRoot is the host cgroup v2 mount, under which every vmm is bounded. A test points it at a directory it owns, or at nothing.
 	cgroupRoot string
 
@@ -210,11 +215,6 @@ func New(cfg Config) (*Provider, error) {
 	if cfg.Binary == "" || cfg.Jailer == "" || cfg.Kernel == "" || cfg.Init == "" || cfg.Dir == "" || cfg.JailBase == "" || cfg.Dirs == nil || cfg.Checkpoints == nil {
 		return nil, errors.New("the firecracker provider needs a binary, a jailer, a kernel, a shard-init, a directory, a jail base, a state directory lookup and a checkpoint directory lookup")
 	}
-	// Every load turns the dirty-page log on, which only firecracker 1.13 and newer take (SHARD-458).
-	if err := fcapi.CheckVersion(cfg.Binary); err != nil {
-		return nil, err
-	}
-
 	// The directory is the provider's own, so a fresh data root gets it here and not from every caller.
 	if err := os.MkdirAll(cfg.Dir, 0o750); err != nil {
 		return nil, fmt.Errorf("create the firecracker directory: %w", err)
@@ -231,6 +231,11 @@ func New(cfg Config) (*Provider, error) {
 	if err := copyIn(cfg.Binary, exec, 0o755); err != nil {
 		return nil, err
 	}
+	// Every load turns the dirty-page log on, which only firecracker 1.13 and newer take (SHARD-458); the copy is what runs, so an upgrade that lands mid-copy is the version read.
+	version, err := fcapi.CheckVersion(exec)
+	if err != nil {
+		return nil, err
+	}
 	kernel := filepath.Join(cfg.Dir, kernelFile)
 	if err := copyIn(cfg.Kernel, kernel, 0o600); err != nil {
 		return nil, err
@@ -240,7 +245,7 @@ func New(cfg Config) (*Provider, error) {
 	}
 
 	return &Provider{
-		cfg: cfg, exec: exec, kernel: kernel, initrd: initrd, cgroupRoot: cgroup.Root,
+		cfg: cfg, exec: exec, version: version, kernel: kernel, initrd: initrd, cgroupRoot: cgroup.Root, readHost: hostinfo.Read,
 		machines: map[string]*machine{}, spawning: map[string]bool{}, lostRuns: map[string]lostRun{},
 		unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{},
 		chown: os.Chown, ownTap: netns.ChownTapIn,

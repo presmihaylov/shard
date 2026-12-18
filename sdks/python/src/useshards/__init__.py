@@ -48,6 +48,7 @@ from ._version import __version__
 from .errors import (
     APIError,
     AuthenticationError,
+    CheckpointIncompatibleError,
     CommandNotStartedError,
     ConfigurationError,
     ConflictError,
@@ -80,6 +81,7 @@ __all__ = [
     "AsyncSnapshots",
     "AuthenticationError",
     "Capabilities",
+    "CheckpointIncompatibleError",
     "Command",
     "CommandInfo",
     "CommandNotStartedError",

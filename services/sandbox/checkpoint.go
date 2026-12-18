@@ -261,12 +261,24 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 		return models.Sandbox{}, &StateError{Sandbox: nameOf(id, sb), State: sb.State, Fix: fmt.Sprintf("it has no saved state to resume; remove it with shard remove %s and create another sandbox", nameOf(id, sb)), Code: models.CodeNoCheckpoint}
 	}
 
+	// A checkpoint this host cannot load is refused before the network is built again, so the refusal changes nothing.
+	if checker, ok := s.cfg.Provider.(resumeChecker); ok {
+		if err := checker.CheckResume(id, sb.Checkpoint); err != nil {
+			return models.Sandbox{}, callerNamed(err, nameOf(id, sb))
+		}
+	}
+
 	// The lease survived the pause, so this hands back the same address over a namespace built again.
 	if _, err := s.cfg.Network.Allocate(ctx, id); err != nil {
 		return models.Sandbox{}, err
 	}
 
 	if err := s.cfg.Provider.Resume(ctx, id, sb.Checkpoint); err != nil {
+		// A refusal comes before the provider touches anything, so the record still says what the substrate holds.
+		if _, refused := errors.AsType[*models.CheckpointIncompatibleError](err); refused {
+			return models.Sandbox{}, callerNamed(err, nameOf(id, sb))
+		}
+
 		return models.Sandbox{}, imageGone(nameOf(id, sb), sb.Image, sb.Digest, "resume", errors.Join(err, Reconcile(ctx, s.cfg.Repo, s.cfg.Provider, id, true)))
 	}
 
@@ -285,6 +297,20 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 	}
 
 	return s.record(id)
+}
+
+// resumeChecker is a provider whose checkpoint records the host it was saved on, which it can check without touching anything.
+type resumeChecker interface {
+	CheckResume(id, dir string) error
+}
+
+// callerNamed puts the caller's name in a refusal the provider made by id, since the stop and start it names take that name.
+func callerNamed(err error, name string) error {
+	if refused, ok := errors.AsType[*models.CheckpointIncompatibleError](err); ok {
+		refused.Sandbox = name
+	}
+
+	return err
 }
 
 // Fork starts a new sandbox from a capture of another as it runs, and reads nothing else of the source.
