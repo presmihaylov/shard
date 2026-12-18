@@ -960,6 +960,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	if err != nil {
 		return fmt.Errorf("sandbox %s is running but its record was not updated: %w", id, err)
 	}
+	s.hostsCaughtUp(ctx, id, network.Hosts)
 
 	return s.openPorts(id)
 }

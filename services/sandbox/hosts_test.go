@@ -353,3 +353,72 @@ func TestCreateWithLinksHandsTheProviderTheirHosts(t *testing.T) {
 }
 
 func sameHost(a, b models.Host) bool { return a.Address == b.Address && slices.Equal(a.Names, b.Names) }
+
+// The create read its links before the pull, so a target removed since is still among the lines its guest booted with.
+func TestCreateTakesOutTheLineOfATargetRemovedWhileItCameUp(t *testing.T) {
+	h, g := runningLinkHost(t, []string{"my_db"})
+	req := alpine()
+	req.Name, req.Links = "agent2", []string{"my_db"}
+	sb, err := h.svc.Prepare(t.Context(), req)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	g.hosts[sb.ID] = linkedHosts
+	gate, entered := make(chan struct{}), make(chan struct{})
+	h.provider.gate, h.provider.entered = gate, entered
+	completed := make(chan error, 1)
+	go func() { completed <- h.svc.Complete(t.Context(), sb.ID, req) }()
+
+	<-entered
+	removeStopped(t, h, "my_db")
+	close(gate)
+	if err := <-completed; err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+
+	if got := h.provider.spec.Network.Hosts; len(got) != 1 {
+		t.Fatalf("the guest booted with hosts %+v, want the line of the link the create read", got)
+	}
+	if got := g.hosts[sb.ID]; got != guestHosts {
+		t.Errorf("after the create agent2's hosts = %q, want the guest's own %q", got, guestHosts)
+	}
+}
+
+func TestForkTakesOutTheLineOfATargetRemovedWhileItCameUp(t *testing.T) {
+	h, g := runningLinkHost(t, []string{"agent1", "my_db"}, "agent1")
+	h.link(t, "agent1", "my_db")
+	h.provider.onFork = func() {
+		fork, err := h.repo.Resolve("fork1")
+		if err != nil {
+			t.Errorf("resolve the fork: %v", err)
+
+			return
+		}
+		g.hosts[fork] = linkedHosts
+		removeStopped(t, h, "my_db")
+	}
+
+	sb, err := h.svc.Fork(t.Context(), "agent1", sandbox.CopyRequest{Name: "fork1"})
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+
+	if got := h.provider.spec.Network.Hosts; len(got) != 1 {
+		t.Fatalf("the fork came up with hosts %+v, want the line of the link it copied", got)
+	}
+	if got := g.hosts[sb.ID]; got != guestHosts {
+		t.Errorf("after the fork its hosts = %q, want the guest's own %q", got, guestHosts)
+	}
+}
+
+// removeStopped removes the named sandbox, which the one status the fake answers must call stopped meanwhile.
+func removeStopped(t *testing.T, h linkHost, name string) {
+	t.Helper()
+	live := h.provider.status
+	h.provider.status = models.Status{Exists: true, State: models.StateStopped}
+	defer func() { h.provider.status = live }()
+
+	if err := h.svc.Remove(t.Context(), name, false); err != nil {
+		t.Fatalf("remove %s: %v", name, err)
+	}
+}

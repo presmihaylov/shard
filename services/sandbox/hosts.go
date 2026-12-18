@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/presmihaylov/shard/models"
@@ -47,6 +48,18 @@ func validHostname(name string) bool {
 
 	return !strings.ContainsFunc(name, func(c rune) bool { return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' })
 }
+
+// hostsCaughtUp rewrites the lines of a guest that came up with booted if its links changed meanwhile, since a link change skips a sandbox not yet running.
+func (s *Service) hostsCaughtUp(ctx context.Context, id string, booted []models.Host) {
+	sb, err := s.cfg.Repo.Get(id)
+	// A record that cannot be read fails the write too, which reports it.
+	if err == nil && slices.EqualFunc(linkHosts(nameOf(id, sb), sb.Links), booted, sameHost) {
+		return
+	}
+	s.hostsReported(ctx, id)
+}
+
+func sameHost(a, b models.Host) bool { return a.Address == b.Address && slices.Equal(a.Names, b.Names) }
 
 // hostsReported is hostsChanged for a verb whose own work stands without the lines: a guest that refuses them is reported, and the next link change or start writes them again.
 func (s *Service) hostsReported(ctx context.Context, ids ...string) {

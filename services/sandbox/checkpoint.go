@@ -401,6 +401,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 	if err := RecordRunning(ctx, s.cfg.Repo, s.cfg.Provider, id, true); err != nil {
 		return models.Sandbox{}, err
 	}
+	s.hostsCaughtUp(ctx, id, claim.net.Hosts)
 
 	return s.record(id)
 }
