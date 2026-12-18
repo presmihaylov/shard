@@ -24,7 +24,7 @@ func InstallKeyProbe(t *testing.T, rootfs string) {
 	}
 }
 
-// buildProbe builds the static linux probe testdata/name and returns its path.
+// buildProbe builds testdata/name for linux without cgo, since a guest image may have no dynamic loader for it.
 func buildProbe(t *testing.T, name string) string {
 	t.Helper()
 
