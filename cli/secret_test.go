@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -275,7 +276,7 @@ func TestSecretSetKeepsTheStoredValueWhenAFlagFollowsTheName(t *testing.T) {
 		t.Fatal("secret set KEY --placeholder=... was taken")
 	}
 
-	got, err := store.Value("KEY")
+	_, got, err := store.Redeem("KEY")
 	if err != nil || got != "synthetic-before" {
 		t.Errorf("the stored value is %q, %v, want it unchanged", got, err)
 	}
@@ -328,6 +329,31 @@ func TestParseSecretSetTakesDestAsDestination(t *testing.T) {
 	opts, err := parseSecretSet([]string{"--dest", "api.example.com", "--destination", "uploads.example.com", "KEY"})
 	if err != nil || !slices.Equal(opts.destinations, []string{"api.example.com", "uploads.example.com"}) {
 		t.Errorf("parseSecretSet = %+v, %v, want both destinations in order", opts, err)
+	}
+}
+
+// --destination '*' reaches the store as every host and lists as *, and * beside a host is refused.
+func TestSecretSetStarRoundTrip(t *testing.T) {
+	var out bytes.Buffer
+
+	app, _ := newSecretApp(t, &out, "value-123456\n", &fakeLifecycleRepo{r: &recorder{}})
+
+	if err := app.Run(t.Context(), []string{"secret", "set", "--destination", "*", "TOKEN"}); err != nil {
+		t.Fatalf("secret set --destination '*': %v", err)
+	}
+
+	out.Reset()
+	if err := app.Run(t.Context(), []string{"secret", "list"}); err != nil {
+		t.Fatalf("secret list: %v", err)
+	}
+	if !regexp.MustCompile(`(?m)^TOKEN +\* +mock-TOKEN `).MatchString(out.String()) {
+		t.Errorf("list printed:\n%s\nwant * as the destination of TOKEN", out.String())
+	}
+
+	app, _ = newSecretApp(t, &out, "value-123456\n", &fakeLifecycleRepo{r: &recorder{}})
+	err := app.Run(t.Context(), []string{"secret", "set", "--destination", "*", "--destination", "api.example.com", "KEY"})
+	if err == nil || !strings.Contains(err.Error(), "must be the only destination") {
+		t.Errorf("set with * beside a host = %v, want the daemon's refusal", err)
 	}
 }
 

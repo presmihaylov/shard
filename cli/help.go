@@ -596,13 +596,17 @@ var helps = map[string]verbHelp{
 			{"VALUE", "secret value; omit it to read from input or a hidden prompt"},
 		},
 		flags: []flagHelp{
-			{"--dest, --destination <host>", "approved destination; required and repeatable", ""},
+			{"--dest, --destination <host>", "approved destination; required and repeatable; '*' alone is every host", ""},
 			{"--placeholder <string>", "value visible inside the sandbox", "mock-NAME"},
 		},
 		notes: []note{
 			para(
 				"The sandbox receives the placeholder instead of the secret value.",
 				"In HTTPS request headers sent to approved destinations, shard puts the value in its place.",
+			),
+			para(
+				"A destination of '*', on its own, sends the value to every host. Quote it, or the shell expands it into file names.",
+				"Network policies still decide which hosts the sandbox can reach.",
 			),
 			para(
 				"Set an existing secret again to update its value.",
@@ -613,6 +617,7 @@ var helps = map[string]verbHelp{
 		examples: []string{
 			"shard secret set --destination api.example.com API_TOKEN",
 			`printf '%s' "$TOKEN" | shard secret set --destination api.example.com API_TOKEN`,
+			`printf '%s' "$TOKEN" | shard secret set --destination '*' API_TOKEN`,
 		},
 	},
 	"secret list": {

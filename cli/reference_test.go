@@ -65,6 +65,7 @@ func TestProseMarksCodeAndEscapesMarkdown(t *testing.T) {
 		"Commands receive $NAME with a placeholder":            "Commands receive `$NAME` with a placeholder",
 		"Shard replaces it in <root>/auth {x} *bold* [a]":      `shard replaces it in \<root\>/auth \{x\} \*bold\* \[a\]`,
 		"'*.example.com' matches names under example.com":      "`*.example.com` matches names under example.com",
+		"A destination of '*', on its own, is every host.":     "A destination of `'*'`, on its own, is every host.",
 		"Use '--allow dns' to allow DNS. '--deny dns' is not.": "Use `--allow dns` to allow DNS. `--deny dns` is not.",
 	}
 	for in, want := range cases {

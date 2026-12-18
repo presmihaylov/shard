@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { ConflictError, NotFoundError } from "useshards";
+import { ConflictError, InvalidRequestError, NotFoundError } from "useshards";
 import { rejects, type Check } from "../harness.js";
 
 const destinations = ["api.example.com"];
@@ -50,6 +50,21 @@ export const checks: Check[] = [
       assert.equal((await sandbox.exec(`printenv ${name}`)).exitCode, 1, "an ungrant takes the placeholder back");
       const holder = await ctx.create({ secrets: [name] });
       assert.equal((await holder.exec(`printenv ${name}`)).stdout, `mock-${name}\n`, "a create grants it too");
+    },
+  },
+  {
+    name: "secrets.every_host",
+    run: async (ctx) => {
+      const name = ctx.variable("anywhere");
+      const value = `suite-value-${randomBytes(8).toString("hex")}`;
+      await ctx.secret(name, { value, destinations: ["*"] });
+      const entry = (await ctx.shard.secrets.list()).secrets.find((each) => each.name === name);
+      assert.deepEqual(entry?.destinations, ["*"], "list says the value goes to every host");
+      const rotated = await ctx.shard.secrets.set(name, { value: `${value}-rotated` });
+      assert.deepEqual(rotated.destinations, ["*"], "a rotation keeps every host");
+      await rejects(InvalidRequestError, () => ctx.shard.secrets.set(ctx.variable("mixed"), { value, destinations: ["*", ...destinations] }));
+      const listed = await ctx.shard.secrets.set(name, { value, destinations });
+      assert.deepEqual(listed.destinations, destinations, "a set with hosts replaces every host");
     },
   },
 ];

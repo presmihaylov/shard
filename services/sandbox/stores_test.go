@@ -208,6 +208,28 @@ func TestSecretRemoveRefusesWhileARecordDoesNotReadBack(t *testing.T) {
 	}
 }
 
+// * alone is a request the store takes, and * beside a host is the request's fault, refused before anything is stored.
+func TestSetSecretTakesAStarAlone(t *testing.T) {
+	secrets, err := secret.New(filepath.Join(t.TempDir(), "secrets"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := sandbox.NewStores(sandbox.StoresConfig{Repo: &fakeRepo{r: &recorder{}}, Secrets: secrets})
+
+	_, err = stores.SetSecret("TOKEN", sandbox.SecretRequest{Value: "synthetic-value", Destinations: []string{"*", "a.example.com"}})
+	if _, ok := errors.AsType[*sandbox.RequestError](err); !ok || !strings.Contains(err.Error(), "only destination") {
+		t.Errorf("SetSecret with * beside a host = %v, want a request error", err)
+	}
+	if _, err := secrets.Get("TOKEN"); !errors.Is(err, secret.ErrNotFound) {
+		t.Errorf("the refused set stored the secret: %v", err)
+	}
+
+	sec, err := stores.SetSecret("TOKEN", sandbox.SecretRequest{Value: "synthetic-value", Destinations: []string{"*"}})
+	if err != nil || !slices.Equal(sec.Destinations, []string{"*"}) {
+		t.Errorf("SetSecret = %+v, %v, want * alone", sec, err)
+	}
+}
+
 // The policy is stored by the time the holders are read, so the failure says so rather than leaving the
 // operator to guess whether it landed.
 func TestSetPolicySaysThePolicyLandedWhenItCannotTellWhoHoldsIt(t *testing.T) {

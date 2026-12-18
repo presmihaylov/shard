@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newStore(t *testing.T) (*Store, string) {
@@ -54,9 +55,9 @@ func TestSetWritesOneFileNobodyElseCanRead(t *testing.T) {
 		t.Errorf("the secret file is %o, want 0600", got)
 	}
 
-	value, err := s.Value("API_KEY")
+	_, value, err := s.Redeem("API_KEY")
 	if err != nil {
-		t.Fatalf("Value: %v", err)
+		t.Fatalf("Redeem: %v", err)
 	}
 	if value != "sk-live-1234567890" {
 		t.Errorf("Value read back %q", value)
@@ -125,7 +126,7 @@ func TestSetReplacesAndRemoveIsIdempotent(t *testing.T) {
 		t.Errorf("the second set did not replace the first: %+v", sec)
 	}
 
-	value, err := s.Value("TOKEN")
+	_, value, err := s.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func TestSetWithOnlyAValueRotatesAndKeepsTheRest(t *testing.T) {
 		t.Errorf("the rotation moved the placeholder to %q", sec.Placeholder)
 	}
 
-	value, err := s.Value("TOKEN")
+	_, value, err := s.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestSetRefusesToMoveAPlaceholderASandboxHolds(t *testing.T) {
 		t.Errorf("the refusal is %T, want a HeldError naming sandbox1", err)
 	}
 
-	value, err := held.Value("TOKEN")
+	_, value, err := held.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,12 +430,18 @@ func TestSetRefusals(t *testing.T) {
 		{"port in destination", "KEY", "v-1234567", []string{"example.com:443"}, "", "no scheme"},
 		{"address destination", "KEY", "v-1234567", []string{"10.0.0.1"}, "", "is an address"},
 		{"bare label", "KEY", "v-1234567", []string{"localhost"}, "", "has no dot"},
-		{"bare wildcard", "KEY", "v-1234567", []string{"*"}, "", "has no dot"},
+		{"every host beside a host", "KEY", "v-1234567", []string{"*", "example.com"}, "", "only destination"},
+		{"a host beside every host", "KEY", "v-1234567", []string{"example.com", "*"}, "", "only destination"},
+		{"every host with a trailing dot", "KEY", "v-1234567", []string{"*."}, "", "has no dot"},
+		{"every host with two trailing dots", "KEY", "v-1234567", []string{"*.."}, "", "not a host name"},
+		{"every host padded with spaces", "KEY", "v-1234567", []string{" * "}, "", "has no dot"},
 		{"wildcard both labels", "KEY", "v-1234567", []string{"*.*"}, "", "past the leftmost label"},
 		{"wildcard apex only", "KEY", "v-1234567", []string{"*.com"}, "", "public suffix"},
 		{"wildcard over a public suffix", "KEY", "v-1234567", []string{"*.co.uk"}, "", "public suffix"},
 		{"wildcard over a private suffix", "KEY", "v-1234567", []string{"*.github.io"}, "", "public suffix"},
 		{"wildcard rightmost label", "KEY", "v-1234567", []string{"api.openai.*"}, "", "past the leftmost label"},
+		{"wildcard over the last label", "KEY", "v-1234567", []string{"api.*"}, "", "past the leftmost label"},
+		{"wildcard inside a label", "KEY", "v-1234567", []string{"a*.example.com"}, "", "inside a label"},
 		{"bad label", "KEY", "v-1234567", []string{"exa_mple.com"}, "", "not a host name"},
 		{"default placeholder inside the value", "KEY", "abc-mock-KEY-1", []string{"example.com"}, "", "inside its value"},
 		{"chosen placeholder inside the value", "KEY", "abc-sk_test_shaped01-1", []string{"example.com"}, "sk_test_shaped01", "inside its value"},
@@ -508,7 +515,7 @@ func TestARotationRefusesAValueInsideTheRetainedPlaceholder(t *testing.T) {
 		t.Errorf("the refusal echoes the value or the placeholder: %v", err)
 	}
 
-	value, err := s.Value("TOKEN")
+	_, value, err := s.Redeem("TOKEN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,5 +756,125 @@ func TestRedactFailsOnARecordItCannotRead(t *testing.T) {
 
 	if got, err := s.Redact("a line"); err == nil {
 		t.Errorf("redact over an unreadable record = %q, want an error, since that record may hold a value in the line", got)
+	}
+}
+
+// * alone is every host: it reads back from disk, a rotation keeps it, a set that names hosts replaces it, and * beside
+// a host is refused without echoing either.
+func TestABareStarIsEveryHostAndStandsAlone(t *testing.T) {
+	s, _ := newStore(t)
+
+	if _, err := s.Set("TOKEN", "first-value-1", []string{"*"}, ""); err != nil {
+		t.Fatalf("Set *: %v", err)
+	}
+	if sec, err := s.Get("TOKEN"); err != nil || !slices.Equal(sec.Destinations, []string{"*"}) {
+		t.Errorf("the stored secret is %+v, %v, want * alone", sec, err)
+	}
+
+	if _, err := s.Set("TOKEN", "second-value-2", nil, ""); err != nil {
+		t.Fatalf("a rotation: %v", err)
+	}
+	if sec, err := s.Get("TOKEN"); err != nil || !slices.Equal(sec.Destinations, []string{"*"}) {
+		t.Errorf("the rotation left %+v, %v, want * kept", sec, err)
+	}
+
+	if _, err := s.Set("TOKEN", "third-value-3", []string{"api.example.com"}, ""); err != nil {
+		t.Fatalf("a set with a host: %v", err)
+	}
+	if sec, err := s.Get("TOKEN"); err != nil || !slices.Equal(sec.Destinations, []string{"api.example.com"}) {
+		t.Errorf("a set with a host left %+v, %v, want that host alone", sec, err)
+	}
+
+	_, err := s.Set("OTHER", "some-value-123", []string{"api.example.com", "*"}, "")
+	if _, ok := errors.AsType[*InvalidError](err); !ok {
+		t.Fatalf("* beside a host = %v, want a refusal", err)
+	}
+	if strings.Contains(err.Error(), "api.example.com") || strings.Contains(err.Error(), "some-value-123") {
+		t.Errorf("the refusal echoes a destination or the value: %v", err)
+	}
+	if _, err := s.Get("OTHER"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a refused * beside a host stored the secret: %v", err)
+	}
+}
+
+// The guest still sees only the placeholder, so its rules hold for an every-host secret too.
+func TestABareStarKeepsThePlaceholderRules(t *testing.T) {
+	s, _ := newStore(t)
+
+	if _, err := s.Set("TOKEN", "x-mock-TOKEN-x", []string{"*"}, ""); err == nil {
+		t.Error("an every-host secret took a value that holds its placeholder")
+	}
+	if _, err := s.Set("TOKEN", "some-value-123", []string{"*"}, "short"); err == nil {
+		t.Error("an every-host secret took a placeholder shorter than the rule")
+	}
+}
+
+// Only the exact string * is every host: a spelling that normalizes to it is refused, and the secret stays as it was.
+func TestOnlyAnExactStarIsEveryHost(t *testing.T) {
+	s, _ := newStore(t)
+
+	if _, err := s.Set("TOKEN", "first-value-1", []string{"api.example.com"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, dest := range []string{"*.", "*..", " * ", "*\t"} {
+		if _, err := s.Set("TOKEN", "second-value-2", []string{dest}, ""); err == nil {
+			t.Errorf("Set(%q) took a spelling of every host", dest)
+		}
+	}
+
+	sec, value, err := s.Redeem("TOKEN")
+	if err != nil || value != "first-value-1" || !slices.Equal(sec.Destinations, []string{"api.example.com"}) {
+		t.Errorf("the refused sets left %+v, %q, %v, want the first value and host", sec, value, err)
+	}
+}
+
+// A value-only rotation that overlaps a narrowing set never writes * back: each set reads, checks and writes as one
+// step, so the narrowing lands before or after the rotation, and whichever lands last is what a serial order leaves.
+func TestARotationNeverWritesBackAStarANarrowingSetReplaced(t *testing.T) {
+	var s *Store
+	var during func()
+	s, err := New(filepath.Join(t.TempDir(), "secrets"), func(string) ([]string, error) {
+		if during != nil {
+			during()
+		}
+
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Set("TOKEN", "wide-value-1", []string{"*"}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The rotation moves its placeholder too, so the holder lookup runs between its read and its write.
+	narrowed := make(chan error, 1)
+	early := false
+	during = func() {
+		during = nil
+		go func() {
+			_, err := s.Set("TOKEN", "narrow-value-3", []string{"api.example.com"}, "")
+			narrowed <- err
+		}()
+		select {
+		case err := <-narrowed:
+			early = true
+			narrowed <- err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if _, err := s.Set("TOKEN", "rotated-value-2", nil, "sk_test_rotated01"); err != nil {
+		t.Fatalf("the rotation: %v", err)
+	}
+	if err := <-narrowed; err != nil {
+		t.Fatalf("the narrowing set: %v", err)
+	}
+	if early {
+		t.Error("the narrowing set landed between the rotation's read and its write")
+	}
+
+	sec, value, err := s.Redeem("TOKEN")
+	if err != nil || value != "narrow-value-3" || !slices.Equal(sec.Destinations, []string{"api.example.com"}) {
+		t.Errorf("the overlapping sets left %+v, %q, %v, want the narrowing set's value and host", sec, value, err)
 	}
 }

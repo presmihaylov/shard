@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from useshards import ConflictError, NotFoundError
+from useshards import ConflictError, InvalidRequestError, NotFoundError
 
 from .._shared import equal, ok
 from .harness import Check, Context, rejects
@@ -58,7 +58,26 @@ def grant_ungrant(ctx: Context) -> None:
     equal((holder.exec(f"printenv {name}")).stdout, f"mock-{name}\n", "a create grants it too")
 
 
+def every_host(ctx: Context) -> None:
+    name = ctx.variable("anywhere")
+    secret = value()
+    ctx.secret(name, secret, ("*",))
+    entry = next((each for each in (ctx.shard.secrets.list()).secrets if each.name == name), None)
+    if entry is None:
+        raise AssertionError("list holds the secret")
+    equal(entry.destinations, ("*",), "list says the value goes to every host")
+    rotated = ctx.shard.secrets.set(name, value=f"{secret}-rotated")
+    equal(rotated.destinations, ("*",), "a rotation keeps every host")
+    rejects(
+        InvalidRequestError,
+        lambda: ctx.shard.secrets.set(ctx.variable("mixed"), value=secret, destinations=("*", *DESTINATIONS)),
+    )
+    listed = ctx.shard.secrets.set(name, value=secret, destinations=DESTINATIONS)
+    equal(listed.destinations, DESTINATIONS, "a set with hosts replaces every host")
+
+
 CHECKS = [
     Check("secrets.set_list_remove", set_list_remove),
     Check("secrets.grant_ungrant", grant_ungrant),
+    Check("secrets.every_host", every_host),
 ]

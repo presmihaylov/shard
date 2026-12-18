@@ -1048,7 +1048,7 @@ export interface components {
             updated_at: string;
         };
         SecretRequest: {
-            /** @description The hosts the secret goes to. The first put of a name needs one; a rotation with none keeps the old ones. */
+            /** @description The hosts the secret goes to, or * alone for every host. The first put of a name needs one; a rotation with none keeps the old ones. */
             destinations?: string[];
             placeholder?: string;
             value: string;

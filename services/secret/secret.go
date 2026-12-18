@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -98,6 +99,8 @@ type record struct {
 type Store struct {
 	dir     string
 	holders Holders
+	// mu makes each write's read, checks and write one step, so a rotation never writes back what a set just replaced.
+	mu sync.Mutex
 }
 
 // New prepares the store directory, which is <root>/secrets on the box. A nil holders cannot say who
@@ -122,6 +125,9 @@ func New(dir string, holders Holders) (*Store, error) {
 // Set writes the secret, or replaces the one of that name. A replace is the rotation: nothing
 // caches a value, so a live sandbox uses the new one on its next request.
 func (s *Store) Set(name, value string, destinations []string, placeholder string) (Secret, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if err := ValidName(name); err != nil {
 		return Secret{}, &InvalidError{Err: err}
 	}
@@ -161,6 +167,10 @@ func (s *Store) Set(name, value string, destinations []string, placeholder strin
 		if !slices.Contains(bound, canonical) {
 			bound = append(bound, canonical)
 		}
+	}
+	// A host beside * would read as a limit that * does not have.
+	if len(bound) > 1 && slices.Contains(bound, everyHost) {
+		return Secret{}, &InvalidError{Err: fmt.Errorf("secret %s names * and another destination: * sends the value to every host, so it must be the only destination", name)}
 	}
 
 	rec := record{Value: value, Destinations: bound, Placeholder: chosen, UpdatedAt: time.Now().UTC()}
@@ -287,14 +297,15 @@ func (s *Store) Get(name string) (Secret, error) {
 	return rec.public(name), nil
 }
 
-// Value reads the value. Only the proxy calls it, per request, so a rotation lands at once.
-func (s *Store) Value(name string) (string, error) {
+// Redeem reads a secret and its value from one record, so a rotation can never pair one revision's destinations with
+// another's value. Only the proxy calls it, per request, so a rotation lands at once.
+func (s *Store) Redeem(name string) (Secret, string, error) {
 	rec, err := s.read(name)
 	if err != nil {
-		return "", err
+		return Secret{}, "", err
 	}
 
-	return rec.Value, nil
+	return rec.public(name), rec.Value, nil
 }
 
 // List names every secret, sorted, with its destinations and never a value.
@@ -361,6 +372,9 @@ func (s *Store) Redact(text string) (string, error) {
 
 // Remove deletes the secret. It is idempotent: the store holding no such secret is the outcome asked for.
 func (s *Store) Remove(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if err := ValidName(name); err != nil {
 		return err
 	}
@@ -406,6 +420,9 @@ func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
 func (r record) public(name string) Secret {
 	return Secret{Name: name, Destinations: slices.Clone(r.Destinations), Placeholder: r.Placeholder, UpdatedAt: r.UpdatedAt}
 }
+
+// everyHost is the one destination that sends a value to every host, and it is then the only one.
+const everyHost = "*"
 
 // DefaultPlaceholder is what the guest holds in place of the value when the operator names none.
 func DefaultPlaceholder(name string) string { return "mock-" + name }
@@ -484,6 +501,10 @@ func validDestination(subject, dest string) (string, error) {
 // label alone over a registrable domain, so *.*, *.com, api.openai.* and *.co.uk never bind a value to
 // hosts the owner does not control.
 func validSecretDestination(subject, dest string) (string, error) {
+	// Only the exact string is every host: *. normalizes to it, and a destination built over an empty domain must not widen.
+	if dest == everyHost {
+		return everyHost, nil
+	}
 	canonical, err := validDestination(subject, dest)
 	if err != nil {
 		return "", err

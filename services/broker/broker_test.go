@@ -74,36 +74,50 @@ func (c *countingRecords) bump(sandboxes []models.Sandbox) {
 
 type fakeSecrets map[string]secret.Secret
 
-func (f fakeSecrets) Get(name string) (secret.Secret, error) {
+func (f fakeSecrets) Redeem(name string) (secret.Secret, string, error) {
 	sec, ok := f[name]
 	if !ok {
-		return secret.Secret{}, secret.ErrNotFound
+		return secret.Secret{}, "", secret.ErrNotFound
 	}
 
-	return sec, nil
+	return sec, "real-" + name, nil
 }
 
-func (f fakeSecrets) Value(name string) (string, error) {
-	if _, ok := f[name]; !ok {
-		return "", secret.ErrNotFound
-	}
-
-	return "real-" + name, nil
-}
-
-// fixedSecrets answers Value from its own map, for a case where "real-" + name would hide a wrong substitution.
+// fixedSecrets answers the value from its own map, for a case where "real-" + name would hide a wrong substitution.
 type fixedSecrets struct {
 	fakeSecrets
 	values map[string]string
 }
 
-func (f fixedSecrets) Value(name string) (string, error) {
+func (f fixedSecrets) Redeem(name string) (secret.Secret, string, error) {
+	sec, _, err := f.fakeSecrets.Redeem(name)
+	if err != nil {
+		return secret.Secret{}, "", err
+	}
 	value, ok := f.values[name]
 	if !ok {
-		return "", secret.ErrNotFound
+		return secret.Secret{}, "", secret.ErrNotFound
 	}
 
-	return value, nil
+	return sec, value, nil
+}
+
+// rotating is a store that a rotation rewrites after every read, between an every-host revision and one narrowed to a host.
+type rotating struct {
+	mu    sync.Mutex
+	reads int
+}
+
+func (r *rotating) Redeem(name string) (secret.Secret, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.reads++
+	if r.reads%2 == 1 {
+		return secret.Secret{Name: name, Placeholder: "mock-" + name, Destinations: []string{"*"}}, "wide-value", nil
+	}
+
+	return secret.Secret{Name: name, Placeholder: "mock-" + name, Destinations: []string{"api.example.com"}}, "narrow-value", nil
 }
 
 type fakeResolver map[string][]netip.Addr
@@ -977,5 +991,96 @@ func TestRewriteReservesWhatAValueAddsBeforeItAllocates(t *testing.T) {
 	}
 	if held := len(out.Header.Get("X-Key")); limit.granted < held {
 		t.Errorf("the rewrite reserved %d bytes and holds %d", limit.granted, held)
+	}
+}
+
+// A * secret drops the host check and nothing else: TLS, a header and the sandbox's own grant still decide.
+func TestRewritePutsAStarValueInOnEveryTLSHost(t *testing.T) {
+	records := fakeRecords{sandboxes: []models.Sandbox{
+		{ID: "holder", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")},
+		{ID: "other", Address: netip.MustParsePrefix("10.87.0.3/16")},
+	}}
+	secrets := fakeSecrets{"TOKEN": {Name: "TOKEN", Placeholder: "mock-TOKEN", Destinations: []string{"*"}}}
+	b := newBroker(t, records, secrets)
+
+	for _, host := range []string{"api.example.com", "evil.example.net"} {
+		out := request(t, http.MethodPost, "https://"+host+"/v1?key=mock-TOKEN")
+		out.Header.Set("Authorization", "Bearer mock-TOKEN")
+		if _, err := b.Rewrite(t.Context(), proxy.Request{Source: source, Host: host, Port: 443, TLS: true}, out, nil, unlimited); err != nil {
+			t.Fatalf("Rewrite: %v", err)
+		}
+		if out.Header.Get("Authorization") != "Bearer real-TOKEN" || out.URL.RawQuery != "key=mock-TOKEN" {
+			t.Errorf("a request to %s became %v %s, want the value in the header alone", host, out.Header, out.URL)
+		}
+	}
+
+	out := request(t, http.MethodPost, "http://api.example.com/v1")
+	out.Header.Set("Authorization", "Bearer mock-TOKEN")
+	if _, err := b.Rewrite(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 80}, out, nil, unlimited); err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	if out.Header.Get("Authorization") != "Bearer mock-TOKEN" {
+		t.Errorf("plain http got the value of an every-host secret: %v", out.Header)
+	}
+
+	out = request(t, http.MethodPost, "https://api.example.com/v1")
+	out.Header.Set("Authorization", "Bearer mock-TOKEN")
+	if _, err := b.Rewrite(t.Context(), proxy.Request{Source: netip.MustParseAddr("10.87.0.3"), Host: "api.example.com", Port: 443, TLS: true}, out, nil, unlimited); err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	if out.Header.Get("Authorization") != "Bearer mock-TOKEN" {
+		t.Errorf("a sandbox with no grant redeemed an every-host secret: %v", out.Header)
+	}
+}
+
+// A rotation that narrows an every-host secret lands between any two reads; the value that goes out is always the one its own revision lets go there.
+func TestARotationNeverPairsAnEveryHostGrantWithANarrowedValue(t *testing.T) {
+	records := fakeRecords{sandboxes: []models.Sandbox{{ID: "holder", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")}}}
+	store := &rotating{}
+	b := newBroker(t, records, store)
+
+	for i := range 8 {
+		out := request(t, http.MethodPost, "https://evil.example.net/v1")
+		out.Header.Set("Authorization", "Bearer mock-TOKEN")
+		if _, err := b.Rewrite(t.Context(), proxy.Request{Source: source, Host: "evil.example.net", Port: 443, TLS: true}, out, nil, unlimited); err != nil {
+			t.Fatalf("Rewrite: %v", err)
+		}
+		got := out.Header.Get("Authorization")
+		if got != "Bearer wide-value" && got != "Bearer mock-TOKEN" {
+			t.Fatalf("request %d to a host outside the narrowed list went out as %q", i, got)
+		}
+		if got == "Bearer mock-TOKEN" && i%2 == 0 {
+			t.Errorf("request %d read the every-host revision and still sent the placeholder", i)
+		}
+	}
+}
+
+// * is where the value may go, never where the sandbox may go: a deny rule and the floor still win.
+func TestAPolicyStillDecidesForAStarSecret(t *testing.T) {
+	records := fakeRecords{sandboxes: []models.Sandbox{
+		{ID: "fenced", Policy: "fence", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")},
+		{ID: "free", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.3/16")},
+	}}
+	secrets := fakeSecrets{"TOKEN": {Name: "TOKEN", Placeholder: "mock-TOKEN", Destinations: []string{"*"}}}
+	fence := models.Policy{Name: "fence", Rules: []models.Rule{
+		{Action: models.ActionDeny, Destination: models.Destination{Kind: models.DestinationDomain, Value: "evil.example.net"}, Protocol: "tcp", Ports: []int{80, 443}},
+		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationGroup, Value: "any"}},
+	}}
+	b := newBroker(t, records, secrets, fence)
+
+	got, err := b.Decide(t.Context(), proxy.Request{Source: source, Host: "evil.example.net", Port: 443, TLS: true})
+	if err != nil || got.Allowed || got.Rule != "deny evil.example.net tcp:80,443" {
+		t.Errorf("a denied host with an every-host secret got %+v, %v, want the deny rule", got, err)
+	}
+	got, err = b.Decide(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true})
+	if err != nil || !got.Allowed {
+		t.Errorf("an allowed host got %+v, %v", got, err)
+	}
+
+	for _, from := range []netip.Addr{source, netip.MustParseAddr("10.87.0.3")} {
+		got, err = b.Decide(t.Context(), proxy.Request{Source: from, Host: "private.example.net", Port: 443, TLS: true})
+		if err != nil || got.Allowed {
+			t.Errorf("a private address from %s got %+v, %v, want the floor to refuse it", from, got, err)
+		}
 	}
 }
