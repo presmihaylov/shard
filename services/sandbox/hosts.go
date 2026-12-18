@@ -110,10 +110,14 @@ func (s *Service) hostsChanged(ctx context.Context, ids ...string) error {
 	return errors.Join(errs...)
 }
 
+// lockHosts is a lock apart from the verb's, since a remove writes the sandboxes that linked it without holding theirs.
+func (s *Service) lockHosts(ctx context.Context, id string) (func(), error) {
+	return s.lock(ctx, "hosts/"+id)
+}
+
 // writeHosts rewrites shard's block of a running guest's /etc/hosts from its record; a guest that is not up gets it as it starts or resumes.
 func (s *Service) writeHosts(ctx context.Context, id string) error {
-	// A lock apart from the verb's, since a remove writes the sandboxes that linked it without holding theirs.
-	unlock, err := s.lock(ctx, "hosts/"+id)
+	unlock, err := s.lockHosts(ctx, id)
 	if err != nil {
 		return err
 	}

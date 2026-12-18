@@ -1,6 +1,8 @@
 package sandbox_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -485,5 +487,65 @@ func TestAGuestThatAnswersAgainLosesTheLineOfALinkDroppedWhileItDidNot(t *testin
 	}
 	if got := g.hosts[h.ids["agent1"]]; got != guestHosts {
 		t.Errorf("once agent1 answers again its hosts = %q, want the guest's own %q", got, guestHosts)
+	}
+}
+
+// heldLinks holds each change until the test answers it, as host rules slow to go on.
+type heldLinks struct {
+	entered chan struct{}
+	answer  chan error
+}
+
+func (l heldLinks) Changed(ctx context.Context, _ string) error {
+	l.entered <- struct{}{}
+	select {
+	case err := <-l.answer:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestALinkTheRulesRefuseLeavesNoLineThoughADaemonStartRewroteTheBlockMeanwhile(t *testing.T) {
+	held := heldLinks{entered: make(chan struct{}, 1), answer: make(chan error)}
+	h := tunedLinkHost(t, func(cfg *sandbox.Config) { cfg.Links = held }, "agent1", "my_db")
+	g := &guestFiles{hosts: map[string]string{}}
+	h.setState(t, "agent1", models.StateRunning)
+	g.hosts[h.ids["agent1"]] = guestHosts
+	h.provider.status = models.Status{Exists: true, State: models.StateRunning, PID: 42}
+	h.provider.serve = g.serve(t, h.provider)
+
+	added := make(chan error, 1)
+	go func() {
+		_, err := h.svc.AddLink(t.Context(), "agent1", "my_db")
+		added <- err
+	}()
+	select {
+	case <-held.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the link never reached its rules")
+	}
+	adopted := make(chan struct{})
+	go func() {
+		defer close(adopted)
+		h.svc.AdoptHosts(t.Context(), []models.Sandbox{{ID: h.ids["agent1"]}})
+	}()
+	// A rewrite that does not wait for the rules is done well inside this.
+	select {
+	case <-adopted:
+	case <-time.After(200 * time.Millisecond):
+	}
+	refused := errors.New("the host refused the rule")
+	held.answer <- refused
+	if err := <-added; !errors.Is(err, refused) {
+		t.Fatalf("AddLink = %v, want the rules' refusal", err)
+	}
+	<-adopted
+
+	if links := h.links(t, "agent1"); len(links) != 0 {
+		t.Errorf("agent1's links = %+v, want none once the rules refused", links)
+	}
+	if got := g.hosts[h.ids["agent1"]]; got != guestHosts {
+		t.Errorf("agent1's hosts = %q, want the guest's own %q", got, guestHosts)
 	}
 }

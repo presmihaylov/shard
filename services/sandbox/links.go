@@ -39,18 +39,32 @@ func (s *Service) AddLink(ctx context.Context, ref, target string) (models.Link,
 		return models.Link{}, err
 	}
 
-	link, added, err := s.writeLink(id, target)
+	link, err := s.servedLink(ctx, id, target)
 	if err != nil {
 		return models.Link{}, err
-	}
-	if added {
-		if err := s.linksChanged(ctx, id); err != nil {
-			return models.Link{}, s.refusedLink(id, link, err)
-		}
 	}
 	// A link it already held is written again too, since a hosts write that failed left it on the record without its line.
 	if err := s.hostsChanged(ctx, id); err != nil {
 		return models.Link{}, fmt.Errorf("the link to %s is on the record, but %w", link.Target, err)
+	}
+
+	return link, nil
+}
+
+// servedLink writes a new link and puts its rules on under the hosts lock, so a rewrite of the guest's block the daemon starts on its own never reads a link the rules then refuse.
+func (s *Service) servedLink(ctx context.Context, id, target string) (models.Link, error) {
+	unlock, err := s.lockHosts(ctx, id)
+	if err != nil {
+		return models.Link{}, err
+	}
+	defer unlock()
+
+	link, added, err := s.writeLink(id, target)
+	if err != nil || !added {
+		return link, err
+	}
+	if err := s.linksChanged(ctx, id); err != nil {
+		return models.Link{}, s.refusedLink(id, link, err)
 	}
 
 	return link, nil
