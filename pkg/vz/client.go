@@ -80,12 +80,23 @@ func Start(ctx context.Context, shim string, cfg Config) (*Client, Info, error) 
 		case <-ctx.Done():
 			return nil, Info{}, errors.Join(ctx.Err(), client.end(cmd))
 		case waitErr := <-exited:
-			return nil, Info{}, fmt.Errorf("the shim exited before its socket answered (%w): %s", waitErr, tail(logPath))
+			return nil, Info{}, shimExitError(waitErr, logPath)
 		case <-deadline:
 			return nil, Info{}, errors.Join(fmt.Errorf("the shim socket did not answer within %s: %s", startTimeout, tail(logPath)), client.end(cmd))
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// shimExitError is a shim that ended before its socket answered, with its log's tail; a restore denied comes back as ErrRestoreDenied.
+func shimExitError(waitErr error, logPath string) error {
+	err := fmt.Errorf("the shim exited before its socket answered (%w): %s", waitErr, tail(logPath))
+	exit, ok := errors.AsType[*exec.ExitError](waitErr)
+	if !ok || exit.ExitCode() != restoreDeniedExit {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", ErrRestoreDenied, err)
 }
 
 // Open names the shim on a socket and asks it nothing, so a stop can still kill one that never answers.

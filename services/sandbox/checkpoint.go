@@ -274,9 +274,10 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 	}
 
 	if err := s.cfg.Provider.Resume(ctx, id, sb.Checkpoint); err != nil {
+		err = callerNamed(err, nameOf(id, sb))
 		// A refusal comes before the provider touches anything, so the record still says what the substrate holds.
 		if _, refused := errors.AsType[*models.CheckpointIncompatibleError](err); refused {
-			return models.Sandbox{}, callerNamed(err, nameOf(id, sb))
+			return models.Sandbox{}, err
 		}
 
 		return models.Sandbox{}, imageGone(nameOf(id, sb), sb.Image, sb.Digest, "resume", errors.Join(err, Reconcile(ctx, s.cfg.Repo, s.cfg.Provider, id, true)))
@@ -304,10 +305,13 @@ type resumeChecker interface {
 	CheckResume(id, dir string) error
 }
 
-// callerNamed puts the caller's name in a refusal the provider made by id, since the stop and start it names take that name.
+// callerNamed puts the caller's name in a refusal the provider made by id, since the verbs it names take that name.
 func callerNamed(err error, name string) error {
 	if refused, ok := errors.AsType[*models.CheckpointIncompatibleError](err); ok {
 		refused.Sandbox = name
+	}
+	if locked, ok := errors.AsType[*models.CheckpointLockedSessionError](err); ok {
+		locked.Sandbox = name
 	}
 
 	return err

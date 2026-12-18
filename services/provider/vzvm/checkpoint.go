@@ -316,6 +316,11 @@ func (p *Provider) Resume(ctx context.Context, id string, dir string) error {
 
 	r.MachineID = snap.MachineID
 	m, err := p.boot(ctx, id, stateDir, r, filepath.Join(dir, checkpointState))
+	if errors.Is(err, vz.ErrRestoreDenied) {
+		locked, known := p.screenLocked()
+
+		return &models.CheckpointLockedSessionError{Sandbox: id, Provider: Name, Seen: known && locked, Err: err}
+	}
 	if err != nil {
 		return err
 	}

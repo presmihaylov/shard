@@ -4,6 +4,7 @@ import {
   APIError,
   AuthenticationError,
   CheckpointIncompatibleError,
+  CheckpointLockedSessionError,
   ConflictError,
   InvalidRequestError,
   NotFoundError,
@@ -55,6 +56,16 @@ test("a checkpoint from another host is its own conflict", () => {
   assert.ok(failureError("checkpoint_incompatible", "why") instanceof CheckpointIncompatibleError);
 });
 
+test("a resume refused on a locked Mac is its own conflict", () => {
+  const err = apiError(409, body("checkpoint_locked_session", "sandbox web cannot resume on vz: macOS refuses to restore saved memory while the login session is locked"));
+  assert.ok(err instanceof CheckpointLockedSessionError);
+  assert.ok(err instanceof ConflictError, "a caller that catches every conflict still catches it");
+  assert.ok(!(err instanceof CheckpointIncompatibleError));
+  assert.equal(err.name, "CheckpointLockedSessionError");
+  assert.equal(err.code, "checkpoint_locked_session");
+  assert.ok(failureError("checkpoint_locked_session", "why") instanceof CheckpointLockedSessionError);
+});
+
 test("holders are optional and keep an empty array", () => {
   const empty = refused(409, Buffer.from(JSON.stringify({ error: { code: "in_use", message: "held", holders: [] } })));
   assert.deepEqual(empty.holders, []);
@@ -90,6 +101,7 @@ test("a stream failure takes the status its code answers with", () => {
     ["not_found", 404, NotFoundError],
     ["exec_exited", 409, ConflictError],
     ["checkpoint_incompatible", 409, CheckpointIncompatibleError],
+    ["checkpoint_locked_session", 409, CheckpointLockedSessionError],
     ["exec_limit", 429, APIError],
     ["unsupported", 409, UnsupportedError],
     ["timeout", 504, ServerError],

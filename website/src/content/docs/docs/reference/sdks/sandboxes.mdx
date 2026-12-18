@@ -401,7 +401,7 @@ sandbox.resume()
 </TabItem>
 </Tabs>
 
-Processes continue from where they paused. If the runtime or the host changed since the pause, `resume()` raises `CheckpointIncompatibleError` and the sandbox stays paused. Stop it and start it to boot it from its disk. See [Upgrades and paused sandboxes](/docs/concepts/pause-resume-fork/#upgrades-and-paused-sandboxes).
+Processes continue from where they paused. If the runtime or the host changed since the pause, `resume()` raises `CheckpointIncompatibleError` and the sandbox stays paused. Stop it and start it to boot it from its disk. See [Upgrades and paused sandboxes](/docs/concepts/pause-resume-fork/#upgrades-and-paused-sandboxes). On `vz`, a resume while the Mac's login session is locked raises `CheckpointLockedSessionError`, and the sandbox stays paused until you unlock the Mac and resume again.
 
 ## sandbox.fork
 

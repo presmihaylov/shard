@@ -544,6 +544,33 @@ func TestAResumeRefusedForAChangedHostKeepsThePauseAndAStopAndStartBringItBack(t
 	}
 }
 
+// A restore macOS denied on a locked Mac names the sandbox as the caller knows it in every verb it suggests, and the pause stays for a resume after the unlock.
+func TestARestoreDeniedOnALockedMacKeepsThePauseAndNamesTheSandbox(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "checkpoint.img"), []byte("memory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paused := pausedSandbox()
+	paused.Checkpoint = dir
+	svc, l := newService(t, &recorder{}, paused)
+	l.repo.checkpointDir = dir
+	// vz reports a paused sandbox as stopped, since its shim ends with the save.
+	l.provider.status = models.Status{Exists: true, State: models.StateStopped}
+	l.provider.resumeErr = &models.CheckpointLockedSessionError{Sandbox: "sandbox1", Provider: "fake", Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err := svc.Resume(t.Context(), "web")
+	locked, ok := errors.AsType[*models.CheckpointLockedSessionError](err)
+	if !ok || locked.Sandbox != "web" {
+		t.Fatalf("resume = %v, want a CheckpointLockedSessionError that names web", err)
+	}
+	if public, _ := sandbox.PublicText(err); !strings.Contains(public, "shard resume web again, or stop it with shard stop web, then start it with shard start web") {
+		t.Errorf("the public text is %q, want every verb to name web", public)
+	}
+	if sb := l.repo.sb; sb.State != models.StatePaused || sb.Checkpoint != dir {
+		t.Errorf("the record is %s with checkpoint %q after the refusal, want paused with its checkpoint", sb.State, sb.Checkpoint)
+	}
+}
+
 // A host that changed between the check and the load is refused by the load, which reconciles nothing and names the sandbox as the caller knows it.
 func TestARefusalFromTheLoadItselfNamesTheSandboxAsTheCallerKnowsIt(t *testing.T) {
 	r := &recorder{}

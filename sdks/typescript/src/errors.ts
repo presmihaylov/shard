@@ -73,6 +73,9 @@ export class ConflictError extends APIError {}
 /** CheckpointIncompatibleError is a resume refused because the runtime or the host changed since the pause. Stop the sandbox and start it again to boot it from its disk. */
 export class CheckpointIncompatibleError extends ConflictError {}
 
+/** CheckpointLockedSessionError is a `vz` resume macOS refused because the Mac's login session is locked. Unlock the Mac and resume again, or stop the sandbox and start it to boot it from its disk. */
+export class CheckpointLockedSessionError extends ConflictError {}
+
 /** UnsupportedError is a verb the provider does not have. The message names the provider and the verb. */
 export class UnsupportedError extends APIError {}
 
@@ -104,6 +107,7 @@ const codeStatus: ReadonlyMap<string, number> = new Map([
   ["sandbox_failed", 409],
   ["no_checkpoint", 409],
   ["checkpoint_incompatible", 409],
+  ["checkpoint_locked_session", 409],
   ["unsupported", 409],
   ["in_use", 409],
   ["name_taken", 409],
@@ -143,6 +147,9 @@ function classified(status: number, code: string, detail: string, holders?: stri
   }
   if (code === "checkpoint_incompatible") {
     return new CheckpointIncompatibleError(status, code, detail, holders);
+  }
+  if (code === "checkpoint_locked_session") {
+    return new CheckpointLockedSessionError(status, code, detail, holders);
   }
   const Class = byStatus.get(status) ?? (status >= 500 ? ServerError : APIError);
 

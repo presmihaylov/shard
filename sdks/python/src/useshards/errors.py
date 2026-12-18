@@ -9,6 +9,7 @@ __all__ = [
     "APIError",
     "AuthenticationError",
     "CheckpointIncompatibleError",
+    "CheckpointLockedSessionError",
     "CommandNotStartedError",
     "ConfigurationError",
     "ConflictError",
@@ -103,6 +104,11 @@ class CheckpointIncompatibleError(ConflictError):
     again to boot it from its disk."""
 
 
+class CheckpointLockedSessionError(ConflictError):
+    """A ``vz`` resume macOS refused because the Mac's login session is locked. Unlock the Mac and resume again,
+    or stop the sandbox and start it to boot it from its disk."""
+
+
 class UnsupportedError(APIError):
     """The provider has no such verb. The message names the provider and the verb."""
 
@@ -134,6 +140,7 @@ _CODE_STATUS: Mapping[str, int] = {
     "sandbox_failed": 409,
     "no_checkpoint": 409,
     "checkpoint_incompatible": 409,
+    "checkpoint_locked_session": 409,
     "unsupported": 409,
     "in_use": 409,
     "name_taken": 409,
@@ -166,6 +173,8 @@ def _classified(status: int, code: str, message: str, holders: list[str] | None 
         return UnsupportedError(status, code, message, holders)
     if code == "checkpoint_incompatible":
         return CheckpointIncompatibleError(status, code, message, holders)
+    if code == "checkpoint_locked_session":
+        return CheckpointLockedSessionError(status, code, message, holders)
     cls = _CLASSES.get(status, ServerError if status >= 500 else APIError)
     return cls(status, code, message, holders)
 

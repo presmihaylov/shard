@@ -36,6 +36,8 @@ const (
 	fakeShimEnv = "VZVM_FAKE_SHIM"
 	fakeInitEnv = "VZVM_FAKE_INIT"
 	fakeRunEnv  = "VZVM_FAKE_RUN"
+	// fakeRestoreDeniedEnv makes every restore fail as macOS fails one on a locked login session.
+	fakeRestoreDeniedEnv = "VZVM_FAKE_RESTORE_DENIED"
 	// impostorRole runs the binary with a shim's arguments, serving nothing, as a process that only claims a socket would.
 	impostorRole = "impostor"
 	// marksFile in a harness root takes the shim and the guest session of every sandbox the harness starts, for its cleanup and the run's reaper to end.
@@ -88,7 +90,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeShimEnv) == "1" {
 		if err := fakeShim(); err != nil {
 			fmt.Fprintln(os.Stderr, "fake shim:", err)
-			os.Exit(1)
+			os.Exit(vz.ExitCode(err))
 		}
 
 		return
@@ -201,6 +203,9 @@ func fakeShim() error {
 	var cfg vz.Config
 	if err := json.Unmarshal([]byte(*encoded), &cfg); err != nil {
 		return fmt.Errorf("decode -config: %w", err)
+	}
+	if cfg.Restore != "" && os.Getenv(fakeRestoreDeniedEnv) == "1" {
+		return fmt.Errorf("restore %s: %w: Error Domain=VZErrorDomain Code=12", cfg.Restore, vz.ErrRestoreDenied)
 	}
 	fd, err := strconv.Atoi(os.Getenv(fakeRunEnv))
 	if err != nil {
