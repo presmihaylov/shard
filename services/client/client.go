@@ -395,14 +395,14 @@ func (c *Client) StopSandbox(ctx context.Context, ref string, req sandbox.StopRe
 	return out, nil
 }
 
-// GrantSecret hands a created or stopped sandbox the placeholder of a stored secret.
-func (c *Client) GrantSecret(ctx context.Context, ref, name string) (Sandbox, error) {
-	return c.grant(ctx, http.MethodPost, ref, name)
+// GrantSecret hands a created or stopped sandbox the placeholder of a stored secret; a grant with no variable takes a live one behind the proxy too.
+func (c *Client) GrantSecret(ctx context.Context, ref, name string, req sandbox.GrantRequest) (Sandbox, error) {
+	return c.grant(ctx, http.MethodPost, ref, name, req)
 }
 
 // UngrantSecret takes the placeholder back, and leaves the proxy CA the grant planted.
 func (c *Client) UngrantSecret(ctx context.Context, ref, name string) (Sandbox, error) {
-	return c.grant(ctx, http.MethodDelete, ref, name)
+	return c.grant(ctx, http.MethodDelete, ref, name, nil)
 }
 
 // AttachPolicy gives a created or stopped sandbox the policy the host enforces from its next start.
@@ -426,11 +426,11 @@ func (c *Client) policy(ctx context.Context, method, ref string, body any) (Sand
 	return out, nil
 }
 
-func (c *Client) grant(ctx context.Context, method, ref, name string) (Sandbox, error) {
+func (c *Client) grant(ctx context.Context, method, ref, name string, body any) (Sandbox, error) {
 	path := "/v0/sandboxes/" + url.PathEscape(ref) + "/secrets/" + url.PathEscape(name)
 
 	var out Sandbox
-	if err := c.call(ctx, method, path, nil, &out, c.Timeout); err != nil {
+	if err := c.call(ctx, method, path, body, &out, c.Timeout); err != nil {
 		return Sandbox{}, missing(ref, err)
 	}
 

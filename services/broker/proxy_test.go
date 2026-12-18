@@ -135,6 +135,7 @@ func (p *pinned) last() (string, bool) {
 // stack is the proxy in front of the broker, over the real secret and policy stores, as the daemon wires them.
 type stack struct {
 	secrets *secret.Store
+	records *countingRecords
 	ca      *proxy.CA
 	fronts  map[string]*front
 }
@@ -156,7 +157,7 @@ func newStack(t *testing.T, sandboxes []models.Sandbox, policies ...models.Polic
 		t.Fatal(err)
 	}
 
-	records := fakeRecords{sandboxes: sandboxes}
+	records := &countingRecords{sandboxes: sandboxes}
 	b, _ := newBrokerLog(t, records, secrets, policies...)
 
 	ca, err := proxy.LoadCA(filepath.Join(root, "proxy"))
@@ -173,7 +174,7 @@ func newStack(t *testing.T, sandboxes []models.Sandbox, policies ...models.Polic
 		t.Fatal(err)
 	}
 
-	s := &stack{secrets: secrets, ca: ca, fronts: map[string]*front{}}
+	s := &stack{secrets: secrets, records: records, ca: ca, fronts: map[string]*front{}}
 	for _, sb := range sandboxes {
 		s.fronts[sb.ID] = newFront(t, ca, &pinned{Broker: b, source: sb.Address.Addr(), upstream: upstream})
 	}
@@ -285,6 +286,87 @@ func TestTheProxyPutsAStarValueInWhereThePolicyAllows(t *testing.T) {
 		status, sent := s.send(t, "fenced", tc.url, "Bearer mock-TOKEN")
 		if status != tc.wantStatus || sent != tc.wantSent {
 			t.Errorf("%s: the guest got %d and the broker let out %q, want %d and %q", tc.url, status, sent, tc.wantStatus, tc.wantSent)
+		}
+	}
+}
+
+// open lets a sandbox reach every public host, so only the grants decide what the proxy puts in.
+var open = models.Policy{Name: "open", Rules: []models.Rule{
+	{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationGroup, Value: "any"}},
+}}
+
+// Many tenants on one host: each sandbox holds its own secret in the same variable under the same placeholder, and the
+// proxy puts in the value of the sandbox that sent the request. No placeholder, shared or not, redeems another's secret,
+// and a * secret, whose placeholder would carry it to any host, holds to that too.
+func TestTheProxyGivesEachSandboxItsOwnSecretUnderOnePlaceholder(t *testing.T) {
+	for _, grant := range []struct{ dest, url string }{
+		{"api.example.com", "https://api.example.com/v1"},
+		{"*", "https://other.example.com/v1"},
+	} {
+		t.Run(grant.dest, func(t *testing.T) {
+			eachSandboxItsOwnSecret(t, grant.dest, grant.url)
+		})
+	}
+}
+
+func eachSandboxItsOwnSecret(t *testing.T, dest, url string) {
+	t.Helper()
+
+	s := newStack(t, []models.Sandbox{
+		{ID: "tenant-a", Secrets: []string{"TENANT_A_GITHUB", "TENANT_A_ONLY"}, SecretEnv: map[string]string{"TENANT_A_GITHUB": "GITHUB_TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")},
+		{ID: "tenant-b", Secrets: []string{"TENANT_B_GITHUB"}, SecretEnv: map[string]string{"TENANT_B_GITHUB": "GITHUB_TOKEN"}, Address: netip.MustParsePrefix("10.87.0.3/16")},
+		{ID: "tenant-c", Policy: "open", Address: netip.MustParsePrefix("10.87.0.4/16")},
+	}, open)
+
+	for _, sec := range []struct{ name, value, placeholder string }{
+		{"TENANT_A_GITHUB", "tenant-a-value-0001", "ghp_placeholder01"},
+		{"TENANT_B_GITHUB", "tenant-b-value-0002", "ghp_placeholder01"},
+		{"TENANT_A_ONLY", "tenant-a-only-0003", ""},
+	} {
+		if _, err := s.secrets.Set(sec.name, sec.value, []string{dest}, sec.placeholder); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct{ from, sends, want string }{
+		{"tenant-a", "Bearer ghp_placeholder01", "Bearer tenant-a-value-0001"},
+		{"tenant-b", "Bearer ghp_placeholder01", "Bearer tenant-b-value-0002"},
+		{"tenant-a", "Bearer mock-TENANT_A_ONLY", "Bearer tenant-a-only-0003"},
+		{"tenant-b", "Bearer mock-TENANT_A_ONLY", "Bearer mock-TENANT_A_ONLY"},
+		{"tenant-c", "Bearer ghp_placeholder01", "Bearer ghp_placeholder01"},
+		{"tenant-c", "Bearer mock-TENANT_A_ONLY", "Bearer mock-TENANT_A_ONLY"},
+	} {
+		status, sent := s.send(t, tc.from, url, tc.sends)
+		if status != http.StatusBadGateway || sent != tc.want {
+			t.Errorf("%s sent %q to %s: the guest got %d and the broker let out %q, want %q", tc.from, tc.sends, url, status, sent, tc.want)
+		}
+	}
+}
+
+// A grant with no variable on a running sandbox is a record change: the proxy honours it from the next request, and
+// stops at the ungrant, with no restart in between.
+func TestTheProxyHonoursALiveGrantFromTheNextRequest(t *testing.T) {
+	live := models.Sandbox{ID: "live", State: models.StateRunning, Policy: "open", Address: netip.MustParsePrefix("10.87.0.2/16")}
+	s := newStack(t, []models.Sandbox{live}, open)
+	if _, err := s.secrets.Set("TOKEN", "token-value-0001", []string{"api.example.com"}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	granted := live
+	granted.Secrets = []string{"TOKEN"}
+	granted.SecretEnv = map[string]string{"TOKEN": ""}
+
+	for _, step := range []struct {
+		record models.Sandbox
+		want   string
+	}{
+		{live, "Bearer mock-TOKEN"},
+		{granted, "Bearer token-value-0001"},
+		{live, "Bearer mock-TOKEN"},
+	} {
+		s.records.bump([]models.Sandbox{step.record})
+		if _, sent := s.send(t, "live", "https://api.example.com/v1", "Bearer mock-TOKEN"); sent != step.want {
+			t.Errorf("with secrets %v the broker let out %q, want %q", step.record.Secrets, sent, step.want)
 		}
 	}
 }

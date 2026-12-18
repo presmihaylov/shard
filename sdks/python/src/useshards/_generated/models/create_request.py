@@ -9,6 +9,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.create_request_secret_env import CreateRequestSecretEnv
     from ..models.port_forward import PortForward
     from ..models.resource_request import ResourceRequest
 
@@ -24,6 +25,7 @@ class CreateRequest:
     policy: str | Unset = UNSET
     ports: list[PortForward] | Unset = UNSET
     resources: ResourceRequest | Unset = UNSET
+    secret_env: CreateRequestSecretEnv | Unset = UNSET
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
     stop_grace_seconds: int | Unset = UNSET
@@ -31,6 +33,9 @@ class CreateRequest:
     workdir: str | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.create_request_secret_env import (
+            CreateRequestSecretEnv,  # noqa: PLC0415
+        )
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.resource_request import ResourceRequest  # noqa: PLC0415
 
@@ -54,6 +59,10 @@ class CreateRequest:
         resources: dict[str, Any] | Unset = UNSET
         if not isinstance(self.resources, Unset):
             resources = self.resources.to_dict()
+
+        secret_env: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.secret_env, Unset):
+            secret_env = self.secret_env.to_dict()
 
         secrets: list[str] | Unset = UNSET
         if not isinstance(self.secrets, Unset):
@@ -82,6 +91,8 @@ class CreateRequest:
             field_dict["ports"] = ports
         if resources is not UNSET:
             field_dict["resources"] = resources
+        if secret_env is not UNSET:
+            field_dict["secret_env"] = secret_env
         if secrets is not UNSET:
             field_dict["secrets"] = secrets
         if snapshot is not UNSET:
@@ -97,6 +108,9 @@ class CreateRequest:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.create_request_secret_env import (
+            CreateRequestSecretEnv,  # noqa: PLC0415
+        )
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.resource_request import ResourceRequest  # noqa: PLC0415
 
@@ -125,6 +139,13 @@ class CreateRequest:
         else:
             resources = ResourceRequest.from_dict(_resources)
 
+        _secret_env = d.pop("secret_env", UNSET)
+        secret_env: CreateRequestSecretEnv | Unset
+        if isinstance(_secret_env, Unset):
+            secret_env = UNSET
+        else:
+            secret_env = CreateRequestSecretEnv.from_dict(_secret_env)
+
         secrets = cast(list[str], d.pop("secrets", UNSET))
 
         snapshot = d.pop("snapshot", UNSET)
@@ -142,6 +163,7 @@ class CreateRequest:
             policy=policy,
             ports=ports,
             resources=resources,
+            secret_env=secret_env,
             secrets=secrets,
             snapshot=snapshot,
             stop_grace_seconds=stop_grace_seconds,

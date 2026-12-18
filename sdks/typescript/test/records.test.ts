@@ -18,6 +18,12 @@ test("a sandbox carries its stop grace, and a daemon from before the setting giv
   assert.equal(sandboxInfo(sandboxRecord()).stopGraceSeconds, 30);
 });
 
+test("a sandbox's secret variables read as a map, empty when absent, and refuse what is not one", () => {
+  assert.deepEqual(sandboxInfo(sandboxRecord({ secret_env: { TENANT_A_TOKEN: "GITHUB_TOKEN", TOKEN: "" } })).secretEnv, { TENANT_A_TOKEN: "GITHUB_TOKEN", TOKEN: "" });
+  assert.deepEqual(sandboxInfo(sandboxRecord()).secretEnv, {});
+  assert.throws(() => sandboxInfo(sandboxRecord({ secret_env: { TOKEN: 1 } })), ProtocolError);
+});
+
 test("a fork names the sandbox it was forked from", () => {
   assert.equal(sandboxInfo(sandboxRecord({ forked_from: "sb_1" })).forkedFrom, "sb_1");
   assert.equal(sandboxInfo(sandboxRecord()).forkedFrom, null);

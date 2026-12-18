@@ -460,13 +460,13 @@ func (l *lifecycle) WaitState(ctx context.Context, ref string) error {
 // wait blocks until every background create has ended, so a stopped daemon leaves none half-built.
 func (l *lifecycle) wait() { l.wg.Wait() }
 
-func (l *lifecycle) GrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error) {
+func (l *lifecycle) GrantSecret(ctx context.Context, ref, name string, req sandbox.GrantRequest) (models.Sandbox, error) {
 	svc, err := l.service()
 	if err != nil {
 		return models.Sandbox{}, err
 	}
 
-	return svc.GrantSecret(ctx, ref, name)
+	return svc.GrantSecret(ctx, ref, name, req)
 }
 
 func (l *lifecycle) UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error) {

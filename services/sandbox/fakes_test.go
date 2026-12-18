@@ -146,6 +146,10 @@ type fakeRepo struct {
 	stateDir      string
 	// onGet runs inside every Get, so a test moves the record on the goroutine that polls it.
 	onGet func()
+	// onUpdate runs inside every Update before the change lands, so a test races a verb against the commit.
+	onUpdate func()
+	// beforeRecord runs inside a create before its record lands, so a test races a verb against the commit.
+	beforeRecord func()
 	// onCreate runs once a fork's copy exists, so a test lands a verb before the fork takes its lock.
 	onCreate func(id string)
 	// unmade is a fork's copy that a delete took, which reads not found from then on.
@@ -209,6 +213,9 @@ func (f *fakeRepo) Create(sb models.Sandbox, admit ...func(dir string) error) (m
 
 		return sb, nil
 	}
+	if f.beforeRecord != nil {
+		f.beforeRecord()
+	}
 	f.sb = sb
 
 	return sb, nil
@@ -217,6 +224,9 @@ func (f *fakeRepo) Create(sb models.Sandbox, admit ...func(dir string) error) (m
 func (f *fakeRepo) Update(id string, mutate func(*models.Sandbox) error) error {
 	if err := f.r.record("repo.Update"); err != nil {
 		return err
+	}
+	if f.onUpdate != nil {
+		f.onUpdate()
 	}
 	if f.made != nil && id == f.made.ID {
 		return mutate(f.made)

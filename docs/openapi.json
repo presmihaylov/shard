@@ -107,6 +107,13 @@
           "resources": {
             "$ref": "#/components/schemas/ResourceRequest"
           },
+          "secret_env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable.",
+            "type": "object"
+          },
           "secrets": {
             "items": {
               "type": "string"
@@ -641,6 +648,20 @@
         ],
         "type": "object"
       },
+      "GrantRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "env": {
+            "description": "The variable the placeholder goes in, when it is not the secret's name.",
+            "type": "string"
+          },
+          "no_env": {
+            "description": "Set no variable, so the sandbox reads the placeholder from secret list. Only this grant takes a running or paused sandbox, and only one that a policy or a secret already puts behind the proxy.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "HostAddress": {
         "additionalProperties": false,
         "properties": {
@@ -711,6 +732,13 @@
           },
           "resources": {
             "$ref": "#/components/schemas/Resources"
+          },
+          "secret_env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable.",
+            "type": "object"
           },
           "secrets": {
             "items": {
@@ -1413,6 +1441,13 @@
           },
           "resources": {
             "$ref": "#/components/schemas/Resources"
+          },
+          "secret_env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable.",
+            "type": "object"
           },
           "secrets": {
             "items": {
@@ -4047,6 +4082,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

@@ -482,6 +482,26 @@ def test_a_grace_a_daemon_left_out_reads_30_and_an_explicit_0_stays_0(daemon: Fa
     assert [each.info.stop_grace_seconds for each in shard.list().sandboxes] == [30, 0]
 
 
+def test_a_grant_names_its_variable_and_the_record_says_where(daemon: FakeDaemon, shard: Shard) -> None:
+    aliased = {**SANDBOX, "secrets": ["TENANT_A_TOKEN"], "secret_env": {"TENANT_A_TOKEN": "GITHUB_TOKEN"}}
+    daemon.routes[("POST", "/v0/sandboxes/sb/secrets/TENANT_A_TOKEN")] = (200, aliased)
+    info = shard.secrets.grant("sb", "TENANT_A_TOKEN", env="GITHUB_TOKEN")
+    assert sent(daemon, "POST", "/v0/sandboxes/sb/secrets/TENANT_A_TOKEN") == {"env": "GITHUB_TOKEN"}
+    assert info.secret_env == {"TENANT_A_TOKEN": "GITHUB_TOKEN"}
+    live = {**SANDBOX, "secrets": ["TOKEN"], "secret_env": {"TOKEN": ""}}
+    daemon.routes[("POST", "/v0/sandboxes/sb/secrets/TOKEN")] = (200, live)
+    assert shard.secrets.grant("sb", "TOKEN", no_env=True).secret_env == {"TOKEN": ""}
+    assert sent(daemon, "POST", "/v0/sandboxes/sb/secrets/TOKEN") == {"no_env": True}
+    assert shard.get("sb").info.secret_env == {}
+
+
+def test_a_create_names_the_variable_of_a_secret(daemon: FakeDaemon, shard: Shard) -> None:
+    daemon.routes[("POST", "/v0/sandboxes")] = (201, SANDBOX)
+    shard.create("alpine:3", secrets=["TENANT_A_TOKEN"], secret_env={"TENANT_A_TOKEN": "GITHUB_TOKEN"})
+    body = sent(daemon, "POST", "/v0/sandboxes")
+    assert (body["secrets"], body["secret_env"]) == (["TENANT_A_TOKEN"], {"TENANT_A_TOKEN": "GITHUB_TOKEN"})
+
+
 def test_logs_and_egress_log(daemon: FakeDaemon, shard: Shard) -> None:
     daemon.routes[("GET", "/v0/sandboxes/sb/processes/web/logs")] = (200, b"hello \xff")
     daemon.routes[("GET", "/v0/sandboxes/sb/egress-log")] = (200, [EGRESS_RECORD])

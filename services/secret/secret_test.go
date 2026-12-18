@@ -134,10 +134,10 @@ func TestSetReplacesAndRemoveIsIdempotent(t *testing.T) {
 		t.Errorf("Value after the rotation %q", value)
 	}
 
-	if err := s.Remove("TOKEN"); err != nil {
+	if err := s.Remove("TOKEN", nil); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	if err := s.Remove("TOKEN"); err != nil {
+	if err := s.Remove("TOKEN", nil); err != nil {
 		t.Errorf("a second Remove failed: %v", err)
 	}
 	if _, err := s.Get("TOKEN"); !errors.Is(err, ErrNotFound) {
@@ -240,7 +240,7 @@ func TestSetRefusesASecretRemovedWhileASandboxHeldIt(t *testing.T) {
 	if _, err := free.Set("TOKEN", "old-value-1", []string{"a.example.com"}, "sk_test_first001"); err != nil {
 		t.Fatal(err)
 	}
-	if err := held.Remove("TOKEN"); err != nil {
+	if err := held.Remove("TOKEN", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -305,53 +305,26 @@ func TestSetRefusesToMoveAPlaceholderItCannotAccountFor(t *testing.T) {
 	}
 }
 
-func TestSetRefusesAPlaceholderAnotherSecretOwns(t *testing.T) {
-	s, _ := newStore(t)
-
-	if _, err := s.Set("TOKEN", "first-value-1", []string{"a.example.com"}, "sk_test_taken001"); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, chosen := range []string{"sk_test_taken001", "mock-TOKEN"} {
-		_, err := s.Set("OTHER", "second-value-2", []string{"b.example.com"}, chosen)
-		if err == nil || !strings.Contains(err.Error(), "TOKEN") {
-			t.Errorf("Set with the placeholder %q = %v, want a refusal naming TOKEN", chosen, err)
-		}
-	}
-
-	// Its own placeholder is not another secret's, so a rotation that names it again lands.
-	if _, err := s.Set("TOKEN", "third-value-3", nil, "sk_test_taken001"); err != nil {
-		t.Errorf("a rotation that names the placeholder it already has: %v", err)
-	}
-}
-
-func TestSetRefusesAPlaceholderItCannotTellApart(t *testing.T) {
+// The proxy finds a placeholder only among one sandbox's grants, so two secrets that no sandbox holds together may share one.
+func TestSetLetsSecretsShareAPlaceholder(t *testing.T) {
 	s, dir := newStore(t)
 
+	if _, err := s.Set("TENANT_A_TOKEN", "first-value-1", []string{"a.example.com"}, "ghp_placeholder01"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Set("TENANT_B_TOKEN", "second-value-2", []string{"a.example.com"}, "ghp_placeholder01"); err != nil {
+		t.Errorf("a second secret under the same placeholder: %v", err)
+	}
+	if _, err := s.Set("FOO", "third-value-3", []string{"a.example.com"}, "mock-BAR"); err != nil {
+		t.Errorf("a placeholder that is another name's default: %v", err)
+	}
+
+	// A set reads no other secret, so a broken file beside it blocks nothing.
 	if err := os.WriteFile(filepath.Join(dir, "BROKEN"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	// The default is not exempt: another secret may already have chosen it, and a broken file cannot say.
-	for _, chosen := range []string{"sk_test_shaped01", ""} {
-		_, err := s.Set("TOKEN", "some-value-123", []string{"a.example.com"}, chosen)
-		if err == nil || !strings.Contains(err.Error(), "BROKEN") {
-			t.Errorf("Set with the placeholder %q over an unreadable store = %v, want a refusal naming BROKEN", chosen, err)
-		}
-	}
-}
-
-// A default is a placeholder like any other: two secrets that share one substitute by list order.
-func TestSetRefusesADefaultPlaceholderAnotherSecretChose(t *testing.T) {
-	s, _ := newStore(t)
-
-	if _, err := s.Set("FOO", "first-value-1", []string{"a.example.com"}, "mock-BAR"); err != nil {
-		t.Fatalf("a placeholder no stored secret owns: %v", err)
-	}
-
-	_, err := s.Set("BAR", "second-value-2", []string{"b.example.com"}, "")
-	if err == nil || !strings.Contains(err.Error(), "FOO") {
-		t.Errorf("Set with the default mock-BAR = %v, want a refusal naming FOO", err)
+	if _, err := s.Set("BAR", "fourth-value-4", []string{"b.example.com"}, ""); err != nil {
+		t.Errorf("a default placeholder beside an unreadable record: %v", err)
 	}
 }
 
@@ -384,7 +357,7 @@ func TestListReturnsTheReadableSecretsWithTheError(t *testing.T) {
 	if len(list) != 1 || list[0].Name != "TOKEN" {
 		t.Errorf("List = %+v, want TOKEN", list)
 	}
-	if err := s.Remove("BROKEN"); err != nil {
+	if err := s.Remove("BROKEN", nil); err != nil {
 		t.Errorf("Remove of the broken file: %v", err)
 	}
 }
@@ -481,7 +454,7 @@ func TestReadRefusesANameThatEscapesTheStore(t *testing.T) {
 		if _, err := s.Get(name); err == nil || errors.Is(err, ErrNotFound) {
 			t.Errorf("Get(%q) = %v, want a name refusal", name, err)
 		}
-		if err := s.Remove(name); err == nil {
+		if err := s.Remove(name, nil); err == nil {
 			t.Errorf("Remove(%q) succeeded", name)
 		}
 	}

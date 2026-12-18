@@ -1033,6 +1033,42 @@ func TestRewritePutsAStarValueInOnEveryTLSHost(t *testing.T) {
 	}
 }
 
+// A remove that gave the address back and kept its record leaves two records on one address; in either order, the
+// sandbox that holds the address now never redeems the grant of the one that held it before.
+func TestAnAddressTwoRecordsHoldRedeemsNeitherGrant(t *testing.T) {
+	gone := models.Sandbox{ID: "gone", State: models.StateStopped, Secrets: []string{"TENANT_A"}, Address: netip.MustParsePrefix("10.87.0.2/16")}
+	secrets := fakeSecrets{
+		"TENANT_A": {Name: "TENANT_A", Placeholder: "ghp_placeholder01", Destinations: []string{"api.example.com"}},
+		"TENANT_B": {Name: "TENANT_B", Placeholder: "ghp_placeholder01", Destinations: []string{"api.example.com"}},
+	}
+	now := models.Sandbox{ID: "now", State: models.StateRunning, Secrets: []string{"TENANT_B"}, Address: gone.Address}
+	for name, records := range map[string][]models.Sandbox{
+		"the gone record first": {gone, now},
+		"the gone record last":  {now, gone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, newBroker(t, fakeRecords{sandboxes: records}, secrets))
+		})
+	}
+}
+
+// assertRefused checks a request from source is neither let out nor rewritten.
+func assertRefused(t *testing.T, b *Broker) {
+	t.Helper()
+
+	if got, err := b.Decide(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true}); err == nil {
+		t.Errorf("an address two records hold was let out: %+v", got)
+	}
+	out := request(t, http.MethodGet, "https://api.example.com/v1")
+	out.Header.Set("Authorization", "Bearer ghp_placeholder01")
+	if _, err := b.Rewrite(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true}, out, nil, unlimited); err == nil {
+		t.Errorf("an address two records hold was rewritten to %q", out.Header.Get("Authorization"))
+	}
+	if got := out.Header.Get("Authorization"); got != "Bearer ghp_placeholder01" {
+		t.Errorf("an address two records hold sent %q", got)
+	}
+}
+
 // A rotation that narrows an every-host secret lands between any two reads; the value that goes out is always the one its own revision lets go there.
 func TestARotationNeverPairsAnEveryHostGrantWithANarrowedValue(t *testing.T) {
 	records := fakeRecords{sandboxes: []models.Sandbox{{ID: "holder", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("10.87.0.2/16")}}}

@@ -37,7 +37,7 @@ shard create --name web --port 8000 python:3.12
 | --- | --- | --- |
 | `--name <name>` | sandbox name to use instead of its ID |  |
 | `--env KEY=VALUE` | set an environment variable; repeatable |  |
-| `--secret <NAME>` | let the sandbox use a stored secret; repeatable |  |
+| `--secret <[VAR=]NAME>` | let the sandbox use a stored secret, as `$NAME` or as `$VAR`; repeatable |  |
 | `--policy <name>` | outbound network policy |  |
 | `--workdir <dir>` | default directory for commands |  |
 | `--user <user>` | default user for commands |  |

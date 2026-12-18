@@ -65,7 +65,7 @@ type Lifecycle interface {
 	Logs(ctx context.Context, ref, name string, w io.Writer) error
 	FollowLogs(ctx context.Context, ref, name string, w io.Writer) (string, error)
 	AttachProcess(ctx context.Context, ref, name string, open func() (io.Writer, error)) (models.Process, error)
-	GrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error)
+	GrantSecret(ctx context.Context, ref, name string, req sandbox.GrantRequest) (models.Sandbox, error)
 	UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error)
 	AttachPolicy(ctx context.Context, ref, name string) (models.Sandbox, error)
 	DetachPolicy(ctx context.Context, ref string) (models.Sandbox, error)
@@ -492,8 +492,20 @@ type grantInput struct {
 	Name string `path:"name"`
 }
 
-func (h *Handler) grantSecret(ctx context.Context, in *grantInput) (*reply[Sandbox], error) {
-	return publicReply(h.lifecycle.GrantSecret(ctx, in.ID, in.Name))
+// grantBody is a grant's input; no body puts the placeholder in a variable of the secret's name.
+type grantBody struct {
+	ID   string `path:"id"`
+	Name string `path:"name"`
+	Body *sandbox.GrantRequest
+}
+
+func (h *Handler) grantSecret(ctx context.Context, in *grantBody) (*reply[Sandbox], error) {
+	var req sandbox.GrantRequest
+	if in.Body != nil {
+		req = *in.Body
+	}
+
+	return publicReply(h.lifecycle.GrantSecret(ctx, in.ID, in.Name, req))
 }
 
 func (h *Handler) ungrantSecret(ctx context.Context, in *grantInput) (*reply[Sandbox], error) {

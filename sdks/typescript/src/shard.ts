@@ -36,6 +36,8 @@ export interface CreateOptions {
   user?: string;
   /** The names of the secrets to grant. */
   secrets?: string[];
+  /** The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. */
+  secretEnv?: Record<string, string>;
   policy?: string;
   /** The memory bound; left out, a snapshot's own bound, or else 512 MiB on firecracker and vz and none on gvisor, runc and sysbox. */
   memoryMiB?: number;
@@ -55,6 +57,12 @@ export interface PortOptions {
   hostPort: number;
   guestPort: number;
   public?: boolean;
+}
+
+/** GrantOptions say where the sandbox finds the placeholder: env, or with noEnv in no variable at all. */
+export interface GrantOptions {
+  env?: string;
+  noEnv?: boolean;
 }
 
 /** SecretOptions are what a set stores: the value, and the hosts the daemon sends it to. */
@@ -196,12 +204,14 @@ export class Secrets {
     await this.transport.api.DELETE("/v0/secrets/{name}", { params: { path: { name }, query: { force: options.force || undefined } } });
   }
 
-  /** grant lets the sandbox send the secret to its destinations; the sandbox must not be running. */
-  grant(sandbox: SandboxRef, name: string): Promise<SandboxInfo> {
-    return changed(sandbox, (id) => this.transport.api.POST("/v0/sandboxes/{id}/secrets/{name}", { params: { path: { id, name } } }));
+  /** env names the placeholder variable. Only noEnv works on a running or paused sandbox already behind the proxy. */
+  grant(sandbox: SandboxRef, name: string, options: GrantOptions = {}): Promise<SandboxInfo> {
+    const body = options.env || options.noEnv ? { env: options.env || undefined, no_env: options.noEnv || undefined } : undefined;
+
+    return changed(sandbox, (id) => this.transport.api.POST("/v0/sandboxes/{id}/secrets/{name}", { params: { path: { id, name } }, body }));
   }
 
-  /** ungrant takes the secret from the sandbox; the sandbox must not be running. */
+  /** ungrant takes the secret from the sandbox; the sandbox must not be running, unless the grant set no variable. */
   ungrant(sandbox: SandboxRef, name: string): Promise<SandboxInfo> {
     return changed(sandbox, (id) => this.transport.api.DELETE("/v0/sandboxes/{id}/secrets/{name}", { params: { path: { id, name } } }));
   }
@@ -237,7 +247,7 @@ export class Snapshots {
 }
 
 function createBody(options: CreateOptions): CreateRequest {
-  const { image, snapshot, name, env, workdir, user, secrets, policy, memoryMiB, vcpus, diskMiB, ports, swapMiB, stopGraceSeconds } = options;
+  const { image, snapshot, name, env, workdir, user, secrets, secretEnv, policy, memoryMiB, vcpus, diskMiB, ports, swapMiB, stopGraceSeconds } = options;
   if ((image === undefined) === (snapshot === undefined)) {
     throw new TypeError("a sandbox is made from an image or a snapshot, exactly one of them");
   }
@@ -250,6 +260,7 @@ function createBody(options: CreateOptions): CreateRequest {
     workdir: workdir || undefined,
     user: user || undefined,
     secrets: secrets?.length ? [...secrets] : undefined,
+    secret_env: secretEnv && Object.keys(secretEnv).length ? { ...secretEnv } : undefined,
     policy: policy || undefined,
     resources: { memory_mib: memoryMiB, vcpus: vcpus ?? 0, disk_mib: diskMiB ?? 0, swap_mib: swapMiB },
     ports: ports?.length ? ports.map((each) => ({ host_port: each.hostPort, guest_port: each.guestPort, public: each.public || undefined })) : undefined,

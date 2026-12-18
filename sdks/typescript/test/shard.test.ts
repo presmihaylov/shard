@@ -58,6 +58,14 @@ test("create waits for the sandbox to settle and runs no command", async () => {
   });
 });
 
+test("a create names the variable each secret goes in, and leaves out an empty map", async () => {
+  await shard.create({ image: "alpine", secrets: ["TENANT_A_TOKEN"], secretEnv: { TENANT_A_TOKEN: "GITHUB_TOKEN" } });
+  const body = JSON.parse(sent("POST", "/v0/sandboxes").body);
+  assert.deepEqual([body.secrets, body.secret_env], [["TENANT_A_TOKEN"], { TENANT_A_TOKEN: "GITHUB_TOKEN" }]);
+  await shard.create({ image: "alpine", secretEnv: {} });
+  assert.equal(JSON.parse(sent("POST", "/v0/sandboxes", 1).body).secret_env, undefined);
+});
+
 test("a create forwards its ports, private unless it says public", async () => {
   await shard.create({ image: "alpine", ports: [{ hostPort: 9000, guestPort: 8000 }, { hostPort: 9443, guestPort: 443, public: true }] });
   assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes").body).ports, [
@@ -284,6 +292,20 @@ test("secrets set, remove with force, grant and ungrant", async () => {
   assert.equal(sent("DELETE", "/v0/secrets/token").url.searchParams.get("force"), "true");
   assert.deepEqual((await shard.secrets.grant("sb_1", "token")).secrets, ["token"]);
   assert.deepEqual((await shard.secrets.ungrant("sb_1", "token")).secrets, []);
+});
+
+test("a grant names its variable, and the record says where the placeholder went", async () => {
+  routes.set("POST /v0/sandboxes/sb_1/secrets/TENANT_A_TOKEN", () => ({
+    status: 200,
+    json: sandboxRecord({ secrets: ["TENANT_A_TOKEN"], secret_env: { TENANT_A_TOKEN: "GITHUB_TOKEN" } }),
+  }));
+  const info = await shard.secrets.grant("sb_1", "TENANT_A_TOKEN", { env: "GITHUB_TOKEN" });
+  assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes/sb_1/secrets/TENANT_A_TOKEN").body), { env: "GITHUB_TOKEN" });
+  assert.deepEqual(info.secretEnv, { TENANT_A_TOKEN: "GITHUB_TOKEN" });
+
+  routes.set("POST /v0/sandboxes/sb_1/secrets/TOKEN", () => ({ status: 200, json: sandboxRecord({ secrets: ["TOKEN"], secret_env: { TOKEN: "" } }) }));
+  assert.deepEqual((await shard.secrets.grant("sb_1", "TOKEN", { noEnv: true })).secretEnv, { TOKEN: "" });
+  assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes/sb_1/secrets/TOKEN").body), { no_env: true });
 });
 
 test("a snapshot create names its sandbox by id", async () => {

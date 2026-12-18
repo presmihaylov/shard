@@ -236,6 +236,10 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `id` | path | string | yes |
 | `name` | path | string | yes |
 
+**Request body**
+
+[GrantRequest](#grantrequest) as `application/json`, optional.
+
 **Responses**
 
 | Status | Body |
@@ -321,6 +325,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `policy` | string | no |  |
 | `ports` | array of [PortForward](#portforward) | no |  |
 | `resources` | [ResourceRequest](#resourcerequest) | no |  |
+| `secret_env` | object | no | The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no | The snapshot id or name to create from. A create names exactly one of image and snapshot. |
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once. From 0 to 900. |
@@ -385,6 +390,13 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `code` | integer (int64) | yes |
 | `signal` | integer (int64) | yes |
 
+### GrantRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `env` | string | no | The variable the placeholder goes in, when it is not the secret's name. |
+| `no_env` | boolean | no | Set no variable, so the sandbox reads the placeholder from secret list. Only this grant takes a running or paused sandbox, and only one that a policy or a secret already puts behind the proxy. |
+
 ### Inspection
 
 | Field | Type | Required | Description |
@@ -404,6 +416,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `processes` | array of [Process](#process) | no |  |
 | `provider` | string | yes |  |
 | `resources` | [Resources](#resources) | yes |  |
+| `secret_env` | object | no | The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no |  |
 | `started_at` | string (date-time) | no |  |
@@ -514,6 +527,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `processes` | array of [Process](#process) | no |  |
 | `provider` | string | yes |  |
 | `resources` | [Resources](#resources) | yes |  |
+| `secret_env` | object | no | The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no |  |
 | `started_at` | string (date-time) | no |  |

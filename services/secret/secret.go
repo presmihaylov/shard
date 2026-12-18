@@ -99,7 +99,7 @@ type record struct {
 type Store struct {
 	dir     string
 	holders Holders
-	// mu makes each write's read, checks and write one step, so a rotation never writes back what a set just replaced.
+	// mu makes each write's read, checks and write one step; Freeze holds it, so a placeholder move sees a grant made under it.
 	mu sync.Mutex
 }
 
@@ -213,11 +213,7 @@ func (s *Store) placeholder(name, value, chosen string, existing record) (string
 		}
 	}
 
-	// Two secrets that share a placeholder substitute by list order, so this rule holds for the default too.
-	if err := s.freePlaceholder(name, chosen); err != nil {
-		return "", err
-	}
-
+	// Secrets may share a placeholder: the proxy looks among the sending sandbox's grants alone, and a grant refuses a second one there.
 	moved := existing.Placeholder != "" && chosen != existing.Placeholder
 	// With no record, a forced remove may have left a holder a placeholder nothing names; a blind store cannot ask.
 	removed := existing.Placeholder == "" && s.holders != nil
@@ -249,26 +245,6 @@ func shapedPlaceholder(name, chosen string) error {
 	return nil
 }
 
-// freePlaceholder refuses a placeholder another secret already owns, as its own or as its default.
-func (s *Store) freePlaceholder(name, chosen string) error {
-	stored, err := s.List()
-	// A secret that does not read back may own the placeholder, so nothing can say it is free.
-	if err != nil {
-		return fmt.Errorf("the placeholder of secret %s cannot be told apart from the stored ones: %w", name, err)
-	}
-
-	for _, other := range stored {
-		if other.Name == name {
-			continue
-		}
-		if chosen == other.Placeholder || chosen == DefaultPlaceholder(other.Name) {
-			return &InvalidError{Err: fmt.Errorf("the placeholder of secret %s is the placeholder of secret %s", name, other.Name)}
-		}
-	}
-
-	return nil
-}
-
 // placeholderMoved refuses to change what a running guest already holds: the placeholder moves only
 // when no sandbox holds a grant on the secret.
 func (s *Store) placeholderMoved(name string, removed bool) error {
@@ -295,6 +271,14 @@ func (s *Store) Get(name string) (Secret, error) {
 	}
 
 	return rec.public(name), nil
+}
+
+// Freeze runs fn while no set and no remove can land, so a placeholder check and the grant it allows see one store.
+func (s *Store) Freeze(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return fn()
 }
 
 // Redeem reads a secret and its value from one record, so a rotation can never pair one revision's destinations with
@@ -370,13 +354,18 @@ func (s *Store) Redact(text string) (string, error) {
 	return text, nil
 }
 
-// Remove deletes the secret. It is idempotent: the store holding no such secret is the outcome asked for.
-func (s *Store) Remove(name string) error {
+// Remove deletes the secret once check, run under the lock a grant commits under, allows it; a missing one is no error.
+func (s *Store) Remove(name string, check func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if err := ValidName(name); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 
 	if err := os.Remove(s.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {

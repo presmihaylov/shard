@@ -107,7 +107,7 @@ var verbGroups = []struct {
 var sandboxFlagHelps = []flagHelp{
 	{"--name <name>", "sandbox name to use instead of its ID", ""},
 	{"--env KEY=VALUE", "set an environment variable; repeatable", ""},
-	{"--secret <NAME>", "let the sandbox use a stored secret; repeatable", ""},
+	{"--secret <[VAR=]NAME>", "let the sandbox use a stored secret, as $NAME or as $VAR; repeatable", ""},
 	{"--policy <name>", "outbound network policy", ""},
 	{"--workdir <dir>", "default directory for commands", ""},
 	{"--user <user>", "default user for commands", ""},
@@ -636,21 +636,39 @@ var helps = map[string]verbHelp{
 		examples: []string{"shard secret remove API_TOKEN"},
 	},
 	"secret grant": {
-		usage:   []string{"secret grant SANDBOX NAME"},
+		usage:   []string{"secret grant [OPTIONS] SANDBOX NAME"},
 		summary: "let a sandbox use a secret",
 		about:   "Let a sandbox use a stored secret.",
 		args:    []row{sandboxArg, secretArg},
-		notes: []note{para(
-			"The sandbox must be created or stopped.",
-			"Its commands receive the secret's placeholder as $NAME.",
-		)},
-		examples: []string{"shard secret grant web API_TOKEN"},
+		flags: []flagHelp{
+			{"--env <VAR>", "put the placeholder in $VAR instead of $NAME", ""},
+			{"--no-env", "set no variable; the sandbox may be running or paused", ""},
+		},
+		notes: []note{
+			para(
+				"The sandbox must be created or stopped.",
+				"Its commands receive the secret's placeholder as $NAME, or as $VAR with --env.",
+			),
+			para(
+				"With --no-env the sandbox may also be running or paused, if a policy or a secret already sends its traffic through the proxy.",
+				"Pass the placeholder, which shard secret list prints, to each command that needs it, such as through exec --env.",
+			),
+			para("One sandbox cannot hold two secrets with the same placeholder. Different sandboxes can."),
+		},
+		examples: []string{
+			"shard secret grant web API_TOKEN",
+			"shard secret grant --env GITHUB_TOKEN web TENANT_A_GITHUB_TOKEN",
+			"shard secret grant --no-env web API_TOKEN",
+		},
 	},
 	"secret ungrant": {
-		usage:    []string{"secret ungrant SANDBOX NAME"},
-		summary:  "remove a sandbox's access to a secret",
-		args:     []row{sandboxArg, secretArg},
-		notes:    []note{para("The sandbox must be created or stopped.")},
+		usage:   []string{"secret ungrant SANDBOX NAME"},
+		summary: "remove a sandbox's access to a secret",
+		args:    []row{sandboxArg, secretArg},
+		notes: []note{para(
+			"The sandbox must be created or stopped.",
+			"A grant made with --no-env can also be removed from a running or paused sandbox.",
+		)},
 		examples: []string{"shard secret ungrant web API_TOKEN"},
 	},
 	"policy": {
