@@ -450,7 +450,7 @@ copy = sandbox.fork(name="web-copy")
 | --- | --- | --- |
 | `name` | `name` | name for the new sandbox |
 
-The source briefly pauses, then continues running. The new sandbox starts from the captured state, runs, and has independent files. A provider without fork raises `UnsupportedError`.
+The source briefly pauses, then continues running. The new sandbox starts from the captured state, runs, and has independent files. A provider without fork raises `UnsupportedError`. On `vz`, a fork while the Mac's login session is locked raises `CheckpointLockedSessionError`: the source runs on, no fork is made, and a fork after you unlock the Mac succeeds.
 
 ## sandbox.remove
 

@@ -281,7 +281,7 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 			return models.Sandbox{}, err
 		}
 
-		return models.Sandbox{}, imageGone(nameOf(id, sb), sb.Image, sb.Digest, "resume", errors.Join(err, Reconcile(ctx, s.cfg.Repo, s.cfg.Provider, id, true)))
+		return models.Sandbox{}, afterReconcile(imageGone(nameOf(id, sb), sb.Image, sb.Digest, "resume", err), Reconcile(ctx, s.cfg.Repo, s.cfg.Provider, id, true), nameOf(id, sb))
 	}
 
 	// The restore brought the guest up over rules it has no memory of, so the host's go on again now.
@@ -359,7 +359,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 	// After the unlock defer, so the unwind runs first and no verb sees the half-built copy.
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, td.Unwind(ctx))
+			err = td.After(ctx, s.cfg.Repo, claim.id, err)
 		}
 	}()
 
@@ -368,12 +368,12 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 	}
 	id := claim.id
 
-	td.Push(func(ctx context.Context) error { return s.cfg.Provider.Remove(ctx, id) })
+	td.Push(heldRuntime, func(ctx context.Context) error { return s.cfg.Provider.Remove(ctx, id) })
 
 	spec := models.SandboxSpec{ID: id, Name: req.Name, StateDir: claim.dir, Network: claim.net, Resources: src.Resources}
 	if err := s.cfg.Provider.Fork(ctx, source, spec); err != nil {
 		if ctx.Err() == nil {
-			return models.Sandbox{}, imageGone(nameOf(source, src), src.Image, src.Digest, "fork", diskRefused(err))
+			return models.Sandbox{}, imageGone(nameOf(source, src), src.Image, src.Digest, "fork", diskRefused(callerNamed(err, nameOf(source, src))))
 		}
 		// An interrupt kills the restore process, not what it may already have restored, and only stop ends a sandbox, so a fork that may run is kept.
 		probe, perr := s.status(context.WithoutCancel(ctx), id, "fork")
@@ -460,7 +460,7 @@ func (s *Service) claimCopy(ctx context.Context, td *Teardown, req CopyRequest, 
 	}
 	claim.id = copied.ID
 
-	td.Push(func(context.Context) error {
+	td.Push(heldRecord, func(context.Context) error {
 		err := s.cfg.Repo.Delete(claim.id)
 		// An rm that took the copy's lock first already deleted the record this step gives back (SHARD-582).
 		if errors.Is(err, sandboxstate.ErrNotFound) {
@@ -487,7 +487,7 @@ func (s *Service) claimCopy(ctx context.Context, td *Teardown, req CopyRequest, 
 		return claim, err
 	}
 
-	td.Push(func(ctx context.Context) error { return s.cfg.Network.Release(ctx, claim.id) })
+	td.Push(heldNetwork, func(ctx context.Context) error { return s.cfg.Network.Release(ctx, claim.id) })
 
 	claim.net, err = AllocateNetwork(ctx, s.cfg.Network, claim.id)
 	if err != nil {

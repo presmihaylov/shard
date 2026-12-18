@@ -44,6 +44,22 @@ func TestCreateAnswersTheRecordAndTearsNothingDown(t *testing.T) {
 	}
 }
 
+// A create's leftovers are named by the id, the one target a later sandbox can never take.
+func TestACreateWhoseTeardownFailsNamesWhatIsLeftByItsID(t *testing.T) {
+	svc, _ := newService(t, &recorder{fail: []string{"provider.Create", "net.Release"}}, models.Sandbox{})
+	req := alpine()
+	req.Name = "web"
+
+	_, err := svc.Create(t.Context(), req)
+	if _, ok := errors.AsType[*sandbox.CleanupError](err); !ok {
+		t.Fatalf("create = %v, want a CleanupError over the failure", err)
+	}
+	want := "then giving back what sandbox sandbox1 claimed failed, and its netns, veth and address lease are left on the host: remove it by its id with shard remove sandbox1"
+	if public, _ := sandbox.PublicText(err); !strings.HasSuffix(public, want) {
+		t.Errorf("the public text is %q, want it to end %q", public, want)
+	}
+}
+
 // ls counts UPTIME from StartedAt, so the first start records it like every later one.
 func TestCreateRecordsWhenTheSandboxStarted(t *testing.T) {
 	r := &recorder{}

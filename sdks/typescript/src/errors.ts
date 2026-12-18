@@ -73,7 +73,7 @@ export class ConflictError extends APIError {}
 /** CheckpointIncompatibleError is a resume refused because the runtime or the host changed since the pause. Stop the sandbox and start it again to boot it from its disk. */
 export class CheckpointIncompatibleError extends ConflictError {}
 
-/** CheckpointLockedSessionError is a `vz` resume macOS refused because the Mac's login session is locked. Unlock the Mac and resume again, or stop the sandbox and start it to boot it from its disk. */
+/** CheckpointLockedSessionError is a `vz` resume or fork macOS refused because the Mac's login session is locked. Unlock the Mac and try again. A paused sandbox can also be stopped and started to boot it from its disk, and a fork's source runs on untouched. */
 export class CheckpointLockedSessionError extends ConflictError {}
 
 /** UnsupportedError is a verb the provider does not have. The message names the provider and the verb. */

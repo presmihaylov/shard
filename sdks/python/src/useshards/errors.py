@@ -105,8 +105,9 @@ class CheckpointIncompatibleError(ConflictError):
 
 
 class CheckpointLockedSessionError(ConflictError):
-    """A ``vz`` resume macOS refused because the Mac's login session is locked. Unlock the Mac and resume again,
-    or stop the sandbox and start it to boot it from its disk."""
+    """A ``vz`` resume or fork macOS refused because the Mac's login session is locked. Unlock the Mac and try
+    again. A paused sandbox can also be stopped and started to boot it from its disk, and a fork's source runs on
+    untouched."""
 
 
 class UnsupportedError(APIError):

@@ -316,13 +316,8 @@ func (p *Provider) Resume(ctx context.Context, id string, dir string) error {
 
 	r.MachineID = snap.MachineID
 	m, err := p.boot(ctx, id, stateDir, r, filepath.Join(dir, checkpointState))
-	if errors.Is(err, vz.ErrRestoreDenied) {
-		locked, known := p.screenLocked()
-
-		return &models.CheckpointLockedSessionError{Sandbox: id, Provider: Name, Seen: known && locked, Err: err}
-	}
 	if err != nil {
-		return err
+		return p.lockedSession(err, id, models.VerbResume)
 	}
 
 	r.Paused = false
@@ -377,6 +372,16 @@ func (p *Provider) host() (checkpointhost.Host, error) {
 	return checkpointhost.Host{Runtime: "Virtualization.framework on " + h.OS, Arch: h.Arch, CPU: h.CPU}, nil
 }
 
+// lockedSession makes a restore macOS denied the verb's refusal of sandbox id, and leaves any other error as it is.
+func (p *Provider) lockedSession(err error, id, verb string) error {
+	if !errors.Is(err, vz.ErrRestoreDenied) {
+		return err
+	}
+	locked, known := p.screenLocked()
+
+	return &models.CheckpointLockedSessionError{Sandbox: id, Provider: Name, Verb: verb, Seen: known && locked, Err: err}
+}
+
 // AdoptStaging keeps the checkpoint staging a cut pause left: a resume finishes it through installStaged, so dropping it would discard a saved VM (SHARD-404).
 func (p *Provider) AdoptStaging(string) error { return nil }
 
@@ -411,8 +416,8 @@ func (p *Provider) Fork(ctx context.Context, source string, spec models.SandboxS
 		return errors.Join(err, os.RemoveAll(capture))
 	}
 
-	// The fork's disk is a clone of the capture's and its memory is restored, so the capture is spent.
-	return errors.Join(p.forkCheckpoint(ctx, capture, spec), os.RemoveAll(capture))
+	// The fork's disk is a clone of the capture's and its memory is restored, so the capture is spent; a denied restore names the source the caller forked.
+	return errors.Join(p.lockedSession(p.forkCheckpoint(ctx, capture, spec), source, models.VerbFork), os.RemoveAll(capture))
 }
 
 // capture stages the running source's save in dir, then runs the source on, whatever the capture came to.

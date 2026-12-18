@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -571,6 +572,30 @@ func TestARestoreDeniedOnALockedMacKeepsThePauseAndNamesTheSandbox(t *testing.T)
 	}
 }
 
+// A reconcile that fails after a locked refusal outranks it, since the refusal's resume again assumed the sandbox stayed paused.
+func TestARestoreDeniedOnALockedMacWhoseReconcileFailsSaysTheRecordMayBeStale(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "checkpoint.img"), []byte("memory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paused := pausedSandbox()
+	paused.Checkpoint = dir
+	svc, l := newService(t, &recorder{fail: []string{"provider.Status"}}, paused)
+	l.repo.checkpointDir = dir
+	l.provider.resumeErr = &models.CheckpointLockedSessionError{Sandbox: "sandbox1", Provider: "fake", Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err := svc.Resume(t.Context(), "web")
+	if _, ok := errors.AsType[*sandbox.CleanupError](err); !ok {
+		t.Fatalf("resume = %v, want a CleanupError over the refusal", err)
+	}
+	want := "run shard resume web again, or stop it with shard stop web, then start it with shard start web, which boots it from its disk without the memory the pause saved; " +
+		"then checking sandbox web against its provider failed, so its record may not match what runs: " +
+		"shard inspect web shows the saved record, which may be stale, so check its live state with the provider before you retry"
+	if public, _ := sandbox.PublicText(err); !strings.HasSuffix(public, want) {
+		t.Errorf("the public text is %q, want it to end %q", public, want)
+	}
+}
+
 // A host that changed between the check and the load is refused by the load, which reconciles nothing and names the sandbox as the caller knows it.
 func TestARefusalFromTheLoadItselfNamesTheSandboxAsTheCallerKnowsIt(t *testing.T) {
 	r := &recorder{}
@@ -618,6 +643,10 @@ func TestResumeRecordsASandboxThatCameUpUnderAFailedResume(t *testing.T) {
 	_, err := svc.Resume(t.Context(), "sandbox1")
 	if err == nil || !strings.Contains(err.Error(), "may be running") {
 		t.Fatalf("resume returned %v, want the failure and the warning that the sandbox stays", err)
+	}
+	want := "then its provider reports sandbox web running anyway, and its record now says so: check it with shard inspect web, and stop it with shard stop web if it should not run"
+	if public, _ := sandbox.PublicText(err); !strings.HasSuffix(public, want) {
+		t.Errorf("the public text is %q, want it to end %q", public, want)
 	}
 
 	if sb := l.repo.sb; sb.State != models.StateRunning || sb.PID != 9 || len(sb.Processes) != 1 {
@@ -790,6 +819,170 @@ func TestForkGivesBackWhatItClaimedWhenTheRestoreFails(t *testing.T) {
 	}
 	if l.repo.sb.State != models.StateRunning {
 		t.Errorf("the source's record changed to %s", l.repo.sb.State)
+	}
+}
+
+// A restore macOS denied on a locked Mac names the source as the caller knows it, gives back the fork's claims, and leaves the source running.
+func TestAForkDeniedOnALockedMacNamesTheSourceAndGivesBackWhatItClaimed(t *testing.T) {
+	r := &recorder{}
+	svc, l := newService(t, r, forkSource())
+	l.provider.forkErr = &models.CheckpointLockedSessionError{Sandbox: "sandbox1", Provider: "fake", Verb: models.VerbFork, Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err := svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"})
+	locked, ok := errors.AsType[*models.CheckpointLockedSessionError](err)
+	if !ok || locked.Sandbox != "web" {
+		t.Fatalf("fork = %v, want a CheckpointLockedSessionError that names web", err)
+	}
+	if public, _ := sandbox.PublicText(err); !strings.Contains(public, "run shard fork web again; sandbox web runs on as it was") {
+		t.Errorf("the public text is %q, want the source named web", public)
+	}
+	want := []string{"provider.Fork", "provider.Remove", "net.Release", "repo.Delete"}
+	if got := keep(r.calls, want...); !slices.Equal(got, want) {
+		t.Errorf("the teardown ran as %v, want %v", got, want)
+	}
+	if l.repo.sb.State != models.StateRunning || l.repo.sb.PID != 42 {
+		t.Errorf("the source's record changed to %+v", l.repo.sb)
+	}
+}
+
+// A give-back that fails after a locked refusal outranks it: the caller reads that the fork's claims are left, and how to free them, before any retry meets its name.
+func TestAForkDeniedOnALockedMacWhoseTeardownFailsSaysWhatIsLeft(t *testing.T) {
+	r := &recorder{fail: []string{"net.Release"}}
+	svc, l := newService(t, r, forkSource())
+	l.provider.forkErr = &models.CheckpointLockedSessionError{Sandbox: "sandbox1", Provider: "fake", Verb: models.VerbFork, Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err := svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"})
+	if _, ok := errors.AsType[*sandbox.CleanupError](err); !ok {
+		t.Fatalf("fork = %v, want a CleanupError over the refusal", err)
+	}
+	if _, ok := errors.AsType[*models.CheckpointLockedSessionError](err); !ok {
+		t.Errorf("fork = %v, want the refusal kept under the cleanup for the log", err)
+	}
+	public, _ := sandbox.PublicText(err)
+	want := "run shard fork web again; sandbox web runs on as it was, and no fork was made; then giving back what sandbox sandbox2 claimed failed, " +
+		"and its netns, veth and address lease, its record and state directory are left on the host: remove it by its id with shard remove sandbox2"
+	if !strings.HasSuffix(public, want) {
+		t.Errorf("the public text is %q, want it to end %q", public, want)
+	}
+	if got := keep(r.calls, "provider.Remove", "net.Release", "repo.Delete"); !slices.Equal(got, []string{"provider.Remove", "net.Release"}) {
+		t.Errorf("the teardown ran as %v, want it to stop at net.Release", got)
+	}
+	if l.repo.sb.State != models.StateRunning || l.repo.sb.PID != 42 {
+		t.Errorf("the source's record changed to %+v", l.repo.sb)
+	}
+}
+
+// A record delete drops the name first, so a copy whose delete then fails is named by its id: another sandbox may already hold web-2.
+func TestAForkWhoseRecordDeleteFailsAfterItsNameWentNamesTheCopyByItsID(t *testing.T) {
+	repo, err := forkOverAStuckDelete(t, (*sandboxstate.Repository).CheckpointDir)
+
+	public, _ := sandbox.PublicText(err)
+	at := strings.LastIndex(public, "shard remove ")
+	if at < 0 {
+		t.Fatalf("the public text is %q, want it to name the copy to remove", public)
+	}
+	target := public[at+len("shard remove "):]
+
+	replacement, err := repo.Create(models.Sandbox{Name: "web-2", Provider: "fake", State: models.StateRunning})
+	if err != nil {
+		t.Fatalf("a new sandbox could not take the name the failed delete dropped: %v", err)
+	}
+
+	id, err := repo.Resolve(target)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", target, err)
+	}
+	if id == replacement.ID {
+		t.Fatalf("shard remove %s reaches the new sandbox %s, want the copy the fork left", target, replacement.ID)
+	}
+	if left, err := repo.Get(id); err != nil || left.ForkedFrom == "" {
+		t.Errorf("shard remove %s reaches %+v (%v), want the copy the fork left", target, left, err)
+	}
+}
+
+// A delete that fails once the record's directory moved leaves nothing a verb can name, so the caller is sent to the log, never to an rm that finds nothing.
+func TestAForkWhoseRecordDeleteFailsOnceTheRecordIsGoneSaysNoCommandReachesIt(t *testing.T) {
+	repo, err := forkOverAStuckDelete(t, (*sandboxstate.Repository).Dir)
+
+	public, _ := sandbox.PublicText(err)
+	want := "failed partway, so what is left of its state directory stays on the host: " +
+		"no shard command reaches it once the record is gone: ask the server administrator to check the daemon log, which names it"
+	if !strings.HasSuffix(public, want) || strings.Contains(public, "shard remove") {
+		t.Errorf("the public text is %q, want it to end %q and name no rm", public, want)
+	}
+	if left, err := repo.List(); err != nil || len(left) != 1 || left[0].Name != "web" {
+		t.Errorf("the repository holds %+v (%v), want only the source", left, err)
+	}
+}
+
+// forkOverAStuckDelete forks web into web-2 on a real repository, and the copy's delete meets a directory it cannot empty in the one stuck names.
+func forkOverAStuckDelete(t *testing.T, stuck func(*sandboxstate.Repository, string) (string, error)) (*sandboxstate.Repository, error) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root unlinks what the mode bits refuse")
+	}
+
+	root := t.TempDir()
+	// The mode bits that stall the delete would stall the removal of the temp dir too.
+	t.Cleanup(func() { unstick(t, root) })
+
+	repo, err := sandboxstate.New(root)
+	if err != nil {
+		t.Fatalf("sandboxstate.New: %v", err)
+	}
+	source, err := repo.Create(models.Sandbox{Name: "web", Provider: "fake", State: models.StateRunning, PID: 42})
+	if err != nil {
+		t.Fatalf("create the source: %v", err)
+	}
+
+	svc, l := newService(t, &recorder{}, forkSource(), func(c *sandbox.Config) {
+		c.Repo = stuckDelete{Repository: repo, stuck: stuck}
+	})
+	l.provider.forkErr = &models.CheckpointLockedSessionError{Sandbox: source.ID, Provider: "fake", Verb: models.VerbFork, Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err = svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"})
+	if _, ok := errors.AsType[*sandbox.CleanupError](err); !ok {
+		t.Fatalf("fork = %v, want a CleanupError over the refusal", err)
+	}
+
+	return repo, err
+}
+
+// stuckDelete is a real repository whose delete meets a directory it cannot empty, as on a disk that refuses an unlink.
+type stuckDelete struct {
+	*sandboxstate.Repository
+	stuck func(*sandboxstate.Repository, string) (string, error)
+}
+
+func (s stuckDelete) Delete(id string) error {
+	dir, err := s.stuck(s.Repository, id)
+	if err != nil {
+		return err
+	}
+	inner := filepath.Join(dir, "stuck")
+	if err := os.MkdirAll(inner, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(inner, "file"), nil, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(inner, 0o500); err != nil {
+		return err
+	}
+
+	return s.Repository.Delete(id)
+}
+
+func unstick(t *testing.T, root string) {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+
+		return os.Chmod(path, 0o700)
+	})
+	if err != nil {
+		t.Errorf("give the mode bits under %s back: %v", root, err)
 	}
 }
 

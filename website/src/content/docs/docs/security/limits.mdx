@@ -138,7 +138,7 @@ A daemon uses one provider for every sandbox on the server. A root stays tied to
 ## Pause and fork
 
 - **A gVisor pause that fails partway loses the sandbox.** When a checkpoint begins but does not finish, the sandbox ends and its record says `failed`.
-- **A `vz` resume needs the Mac unlocked.** macOS restores saved memory only while the login session is unlocked, so a resume while the screen is locked fails with `checkpoint_locked_session` and the sandbox stays paused. Unlock the Mac and resume again, or stop and start the sandbox to boot it from its disk. A Mac that never locks its screen, such as a headless server, is not affected.
+- **A `vz` resume or fork needs the Mac unlocked.** macOS restores saved memory only while the login session is unlocked, so a resume or a fork while the screen is locked fails with `checkpoint_locked_session`. A resumed sandbox stays paused: unlock the Mac and resume again, or stop and start the sandbox to boot it from its disk. A forked source runs on and no fork is made: unlock the Mac and fork again. A Mac that never locks its screen, such as a headless server, is not affected.
 - **An `exec` that runs across a Firecracker fork loses its stream.** It fails with an error, and its command keeps running in the sandbox with nothing reading its output. An `exec` that starts while the fork holds the sandbox frozen is refused. Run it again when the fork returns.
 
 For the other limits of pause and fork, see [Pause, resume and fork](/docs/concepts/pause-resume-fork/#limits-to-know).

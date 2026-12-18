@@ -857,6 +857,8 @@ func TestTheStatusAndTheCodeFollowTheError(t *testing.T) {
 			http.StatusConflict, "checkpoint_incompatible", "sandbox web cannot resume on firecracker: the runtime changed since its pause: stop it with shard stop web, then start it with shard start web"},
 		{"a restore on a locked Mac", &models.CheckpointLockedSessionError{Sandbox: "web", Provider: "vz", Seen: true, Err: errors.New("boot sandbox quiet-heron-3f0a: restore /var/lib/shard/checkpoints/quiet-heron-3f0a/vm.vzvmstate: permission denied")},
 			http.StatusConflict, "checkpoint_locked_session", "sandbox web cannot resume on vz: macOS refuses to restore saved memory while the login session is locked: unlock the Mac and run shard resume web again, or stop it with shard stop web, then start it with shard start web"},
+		{"a fork on a locked Mac", &models.CheckpointLockedSessionError{Sandbox: "web", Provider: "vz", Verb: models.VerbFork, Err: errors.New("boot sandbox quiet-heron-3f0a: restore /var/lib/shard/sandboxes/quiet-heron-3f0a/capture/vm.vzvmstate: permission denied")},
+			http.StatusConflict, "checkpoint_locked_session", "sandbox web cannot be forked on vz: macOS refused to restore the saved memory with permission denied, which it does while the login session is locked: unlock the Mac and run shard fork web again; sandbox web runs on as it was, and no fork was made"},
 		{"gone from the substrate", &sandbox.UnavailableError{Sandbox: "sandbox1", Why: "is gone from gvisor", Fix: "remove it with shard remove sandbox1 and create another sandbox"}, http.StatusConflict, "sandbox_not_running", "gone from gvisor"},
 		{"an image gone from the host", &sandbox.ImageGoneError{Sandbox: "sandbox1", Image: "index.docker.io/library/alpine@sha256:0a1b", Verb: "start",
 			Err: fmt.Errorf("the image at /var/lib/shard/rootfs/sha256-0a1b is gone: %w", models.ErrImageGone)}, http.StatusNotFound, "not_found", "pull that image, then start"},
@@ -865,6 +867,14 @@ func TestTheStatusAndTheCodeFollowTheError(t *testing.T) {
 		{"an unclaimed verb", models.Unsupported("gvisor", "fork"), http.StatusConflict, "unsupported", "provider gvisor does not support fork on this host; use a server that supports fork"},
 		{"a status past its budget", &sandbox.SubstrateTimeoutError{ID: "sandbox1", Op: "stop", Budget: time.Second}, http.StatusGatewayTimeout, "timeout", "did not answer within 1s"},
 		{"anything else", errors.New("runsc: boom"), http.StatusInternalServerError, "internal", "the daemon log has the cause"},
+		{"a refusal whose cleanup failed", &sandbox.CleanupError{
+			Refusal: &models.CheckpointLockedSessionError{Sandbox: "web", Provider: "vz", Verb: models.VerbFork, Seen: true, Err: errors.New("permission denied")},
+			Err:     errors.New("release the lease of quiet-heron-3f0a: /var/lib/shard/leases: input/output error"),
+			Then:    "giving back what sandbox quiet-heron-3f0a claimed failed, and its netns, veth and address lease are left on the host",
+			Fix:     "remove it by its id with shard remove quiet-heron-3f0a",
+		}, http.StatusInternalServerError, "internal", "sandbox web cannot be forked on vz: macOS refuses to restore saved memory while the login session is locked: " +
+			"unlock the Mac and run shard fork web again; sandbox web runs on as it was, and no fork was made; then giving back what sandbox quiet-heron-3f0a claimed failed, " +
+			"and its netns, veth and address lease are left on the host: remove it by its id with shard remove quiet-heron-3f0a"},
 	}
 
 	for _, c := range cases {
