@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -52,7 +53,6 @@ const signalBudget = 5 * time.Second
 const settleGrace = 30 * time.Second
 
 const (
-	notFoundMessage   = "loading container: file does not exist"
 	notRunningMessage = "sandbox is not running"
 	// A wedged sentry's control server refuses the socket, so runsc reports the OS error for the dial.
 	controlRefusedMessage = "connection refused"
@@ -64,6 +64,9 @@ const (
 	// runsc wraps a refusal in the call that hit it, and only the innermost part of that says why.
 	innermostMessage = "failed to "
 )
+
+// runsc release-20261214.0 quotes the id in this message, and older releases name none.
+var notFoundPattern = regexp.MustCompile(`loading container(?: "[^"]*")?: file does not exist`)
 
 // Status is the container status runsc reports. It is the OCI set, and stopped is the terminal one.
 type Status string
@@ -822,7 +825,7 @@ func restoreArgs(bundle, image, id string) []string {
 
 // sentinel turns the two failures a caller must act on into errors it can match.
 func sentinel(message string, err error) error {
-	if strings.Contains(message, notFoundMessage) {
+	if notFoundPattern.MatchString(message) {
 		return ErrNotFound
 	}
 	if strings.Contains(message, notRunningMessage) {

@@ -229,8 +229,20 @@ func TestKillAllReachesEveryProcess(t *testing.T) {
 }
 
 func TestASandboxRunscDoesNotHoldIsNotFound(t *testing.T) {
-	r, _ := fake(t, "", "FetchSpec failed: loading container: file does not exist", 1)
+	cases := map[string]string{
+		"release-20260928.0": "FetchSpec failed: loading container: file does not exist",
+		"release-20261214.0": `FetchSpec failed: loading container "amber-otter-1a2b": file does not exist`,
+	}
 
+	for release, stderr := range cases {
+		t.Run(release, func(t *testing.T) { assertRunscNotFound(t, stderr) })
+	}
+}
+
+func assertRunscNotFound(t *testing.T, stderr string) {
+	t.Helper()
+
+	r, _ := fake(t, "", stderr, 1)
 	if _, err := r.State(t.Context(), "amber-otter-1a2b"); !errors.Is(err, runsc.ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
 	}
