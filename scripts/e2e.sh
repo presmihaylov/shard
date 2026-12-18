@@ -1067,7 +1067,7 @@ ssh_steps() {
 	grep -q "the token lacks ssh" <<<"${out}" || fail "the exec-only refusal did not name the ssh scope: ${out}"
 	say "an exec-only token is refused ssh, by the scope's name"
 	stop_serve
-	grep -qF -e "${ssh_token}" -e "${exec_token}" "${SSH_DIR}/serve.log" "${DAEMON_LOG}" && fail "a log holds a token value"
+	expect_unlogged "${ssh_token}" "${exec_token}" -- "${SSH_DIR}/serve.log" "${DAEMON_LOG}"
 	say "neither log holds the ssh or the exec token"
 
 	step "remove the ssh sandbox"
@@ -1075,6 +1075,19 @@ ssh_steps() {
 	rm -rf "${SSH_DIR}"
 	SSH_DIR=""
 	say "the sandbox and the run's ssh home are gone"
+}
+
+# expect_unlogged takes values, then -- and logs, and fails on a log that holds a value or that grep cannot read: only grep's 1 says none does.
+expect_unlogged() {
+	local patterns=() code=0
+	while [ "$1" != "--" ]; do
+		patterns+=(-e "$1")
+		shift
+	done
+	shift
+	grep -qF "${patterns[@]}" "$@" || code=$?
+	[ "${code}" != "0" ] || fail "a log among $* holds a token value"
+	[ "${code}" = "1" ] || fail "grep could not read every log among $*: it exited ${code}"
 }
 
 # hosts_address prints the address /etc/hosts in a sandbox gives a name, and nothing when it has no line for it.

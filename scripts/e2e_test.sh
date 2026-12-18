@@ -657,6 +657,19 @@ check "loopback only" "$(printf 'lo     127.0.0.1:12379\n' | public_address)" ""
 check "no output" "$(public_address </dev/null)" ""
 
 echo
+echo "== expect_unlogged fails on a log that holds a token, and on one grep cannot read (SHARD-811)"
+STUB_LOGS=$(mktemp -d)
+printf 'served\n' >"${STUB_LOGS}/clean.log"
+printf 'bearer tok-811\n' >"${STUB_LOGS}/leak.log"
+(expect_unlogged tok-811 -- "${STUB_LOGS}/clean.log") >/dev/null 2>&1
+check "a log without the token" "$?" "0"
+(expect_unlogged tok-811 -- "${STUB_LOGS}/clean.log" "${STUB_LOGS}/leak.log") >/dev/null 2>&1
+check "a log that holds the token" "$?" "1"
+(expect_unlogged tok-811 -- "${STUB_LOGS}/clean.log" "${STUB_LOGS}/missing.log") >/dev/null 2>&1
+check "a log grep cannot read" "$?" "1"
+rm -rf "${STUB_LOGS}"
+
+echo
 echo "== both scripts parse"
 bash -n "${HERE}/e2e.sh"
 check "bash -n e2e.sh" "$?" "0"
@@ -670,4 +683,4 @@ if [ "${FAILURES}" -ne 0 ]; then
 	exit 1
 fi
 
-echo "e2e self-test PASSED: the root guard, the provider guard, the host guard, the unmount, the teardown, the daemon wait, the timer, the failure report, the exec status, the echo digests, the process clock, the env check, the host net sweep, the line match, the grep -q scan and the public address"
+echo "e2e self-test PASSED: the root guard, the provider guard, the host guard, the unmount, the teardown, the daemon wait, the timer, the failure report, the exec status, the echo digests, the process clock, the env check, the host net sweep, the line match, the grep -q scan, the public address and the unlogged tokens"
