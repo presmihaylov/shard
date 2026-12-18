@@ -803,7 +803,8 @@ func (r *Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 func (r *Runner) global() []string {
 	// --overlay2=none because runsc otherwise writes into a filestore it throws away on a stop, and
 	// the sandbox's writable layer is the overlayfs mount services/bundle owns.
-	return []string{"--root", r.root, "--network=" + r.network, "--overlay2=none"}
+	// --allow-suid because the sentry ignores every setuid bit without it, so an image's sudo could never work.
+	return []string{"--root", r.root, "--network=" + r.network, "--overlay2=none", "--allow-suid"}
 }
 
 // restoreArgs is the restore verb and its flags, which Restore runs and RestoreArgs reports.
