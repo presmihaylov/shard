@@ -7,7 +7,23 @@ package vz
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-// consoleLocked is 1 when the session on the console has its screen locked, 0 when it does not, and -1 when no session is on it.
+// lockedOnConsole is 1 when the user on the console has its screen locked, 0 when it does not, and -1 when no user is on it.
+static int lockedOnConsole(CFArrayRef users) {
+	for (CFIndex i = 0; i < CFArrayGetCount(users); i++) {
+		CFTypeRef user = CFArrayGetValueAtIndex(users, i);
+		if (CFGetTypeID(user) != CFDictionaryGetTypeID()) {
+			continue;
+		}
+		if (CFDictionaryGetValue((CFDictionaryRef)user, CFSTR("kCGSSessionOnConsoleKey")) != kCFBooleanTrue) {
+			continue;
+		}
+		return CFDictionaryGetValue((CFDictionaryRef)user, CFSTR("CGSSessionScreenIsLocked")) == kCFBooleanTrue ? 1 : 0;
+	}
+
+	return -1;
+}
+
+// consoleLocked is lockedOnConsole over the registry's IOConsoleUsers, or -1 when it has none.
 static int consoleLocked(void) {
 	io_registry_entry_t root = IORegistryGetRootEntry(MACH_PORT_NULL);
 	if (root == MACH_PORT_NULL) {
@@ -20,16 +36,7 @@ static int consoleLocked(void) {
 	}
 	int answer = -1;
 	if (CFGetTypeID(users) == CFArrayGetTypeID()) {
-		for (CFIndex i = 0; i < CFArrayGetCount((CFArrayRef)users); i++) {
-			CFTypeRef user = CFArrayGetValueAtIndex((CFArrayRef)users, i);
-			if (CFGetTypeID(user) != CFDictionaryGetTypeID()) {
-				continue;
-			}
-			if (CFDictionaryGetValue((CFDictionaryRef)user, CFSTR("kCGSSessionOnConsoleKey")) != kCFBooleanTrue) {
-				continue;
-			}
-			answer = CFDictionaryGetValue((CFDictionaryRef)user, CFSTR("CGSSessionScreenIsLocked")) == kCFBooleanTrue ? 1 : 0;
-		}
+		answer = lockedOnConsole((CFArrayRef)users);
 	}
 	CFRelease(users);
 
