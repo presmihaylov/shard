@@ -462,7 +462,11 @@ it. What still caps the gain differs by substrate:
 | Firecracker, vz | `shard-init` never sets `no_new_privs` | the guest kernel: root in the VM is not root on the host |
 
 A `shard-init` from an earlier release never set `no_new_privs` either, so a VM needs no restart.
-The conformance case `ASetuidBinaryRunsAsItsOwner` holds every substrate to this.
+A gVisor, runc or Sysbox sandbox that an earlier release created keeps `noNewPrivileges` in its
+bundle's `config.json` until its next start, and on gVisor its sentry runs without `--allow-suid`
+until then. `Start` drops the flag before it makes the container again. The conformance cases
+`ASetuidBinaryRunsAsItsOwner` and `ARestartDropsTheNoNewPrivilegesOfAnEarlierBundle` hold every
+substrate to this.
 
 The daemon passes `--allow-suid` on every runsc call, which runsc has taken since
 `release-20251006.0`. An older runsc refuses every call, `state` and `stop` among them. `shard setup`

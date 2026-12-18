@@ -3,6 +3,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/services/bundle"
 )
 
 // Subject is what a provider's tests hand to Run.
@@ -38,6 +40,8 @@ type Subject struct {
 	ReseedWindow time.Duration
 	// RootHoldsEveryCapability says the runtime gives root every capability in its user namespace whatever the spec asks, as sysbox-runc does.
 	RootHoldsEveryCapability bool
+	// BundleConfig says the state dir holds the OCI bundle whose config.json each start reads, as on gVisor, runc and Sysbox.
+	BundleConfig bool
 }
 
 // environments is where the daemon rewrites a stopped sandbox's guest environment.
@@ -483,16 +487,27 @@ func Run(t *testing.T, s Subject) {
 		if s.SharedScratch {
 			t.Skip("a fake guest execs on the host as the test's own user, so no setuid bit is the sandbox's to set")
 		}
-		id := s.running(t)
 
-		status, out := s.exec(t, id, models.ExecSpec{Argv: s.Shell("cat > /suidprobe && chmod 4755 /suidprobe"), Stdin: setuidProbe(t)})
-		if status.Code != 0 {
-			t.Fatalf("root could not install the probe, exit %d: %s", status.Code, out)
+		s.setuidRunsAsOwner(t, s.running(t))
+	})
+
+	// A bundle from before setuid worked holds noNewPrivileges, and its next start must drop it, or sudo never works there.
+	t.Run("ARestartDropsTheNoNewPrivilegesOfAnEarlierBundle", func(t *testing.T) {
+		if !s.BundleConfig {
+			t.Skip("no OCI bundle on this substrate holds the flag")
 		}
-		status, out = s.exec(t, id, models.ExecSpec{Argv: []string{"/suidprobe"}, User: "nobody"})
-		if status.Code != 0 || out != "euid 0\n" {
-			t.Errorf("nobody ran the setuid-root probe and got %q, exit %d, want euid 0, without which sudo cannot work", out, status.Code)
+		spec := s.NewSpec(t)
+		id := s.start(t, spec)
+		if err := s.Provider.Stop(t.Context(), id, stopGrace); err != nil {
+			t.Fatalf("Stop: %v", err)
 		}
+		setNoNewPrivileges(t, spec.StateDir)
+
+		if err := s.Provider.Start(t.Context(), id); err != nil {
+			t.Fatalf("Start over the earlier bundle: %v", err)
+		}
+
+		s.setuidRunsAsOwner(t, id)
 	})
 
 	// Refuse, never downgrade: an exec into nothing is an error, not an exit code.
@@ -1070,6 +1085,50 @@ func (s Subject) exec(t *testing.T, id string, spec models.ExecSpec) (models.Exi
 	}
 
 	return status, string(written)
+}
+
+// setuidRunsAsOwner has root install a setuid-root probe and nobody run it, which must print euid 0.
+func (s Subject) setuidRunsAsOwner(t *testing.T, id string) {
+	t.Helper()
+
+	status, out := s.exec(t, id, models.ExecSpec{Argv: s.Shell("cat > /suidprobe && chmod 4755 /suidprobe"), Stdin: setuidProbe(t)})
+	if status.Code != 0 {
+		t.Fatalf("root could not install the probe, exit %d: %s", status.Code, out)
+	}
+	status, out = s.exec(t, id, models.ExecSpec{Argv: []string{"/suidprobe"}, User: "nobody"})
+	if status.Code != 0 || out != "euid 0\n" {
+		t.Errorf("nobody ran the setuid-root probe and got %q, exit %d, want euid 0, without which sudo cannot work", out, status.Code)
+	}
+}
+
+// setNoNewPrivileges writes the flag into a stopped sandbox's config.json, as every bundle before setuid worked held it.
+func setNoNewPrivileges(t *testing.T, stateDir string) {
+	t.Helper()
+
+	b, err := bundle.Open(stateDir)
+	if err != nil {
+		t.Fatalf("open the bundle: %v", err)
+	}
+	path := filepath.Join(b.Dir, "config.json")
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(blob, &config); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
+	process, ok := config["process"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s names no process", path)
+	}
+	process["noNewPrivileges"] = true
+	if blob, err = json.Marshal(config); err != nil {
+		t.Fatalf("encode %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
 }
 
 // setuidProbe opens a freshly built suidprobe, for a root exec's stdin to copy into the guest.

@@ -45,12 +45,13 @@ func TestConformance(t *testing.T) {
 	h := newHarness(t)
 
 	conformance.Run(t, conformance.Subject{
-		Provider:  h.provider,
-		NewSpec:   h.newSpec,
-		EmptyDir:  func(t *testing.T) string { return t.TempDir() },
-		Shell:     func(script string) []string { return []string{"/bin/sh", "-c", script} },
-		Reopen:    h.reopen,
-		HostLayer: true,
+		Provider:     h.provider,
+		NewSpec:      h.newSpec,
+		EmptyDir:     func(t *testing.T) string { return t.TempDir() },
+		Shell:        func(script string) []string { return []string{"/bin/sh", "-c", script} },
+		Reopen:       h.reopen,
+		HostLayer:    true,
+		BundleConfig: true,
 	})
 }
 
