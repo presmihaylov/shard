@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -98,6 +99,8 @@ type record struct {
 type Store struct {
 	dir     string
 	holders Holders
+	// mu makes each write's read, checks and write one step, so a rotation never writes back what a set just replaced.
+	mu sync.Mutex
 }
 
 // New prepares the store directory, which is <root>/secrets on the box. A nil holders cannot say who
@@ -122,6 +125,9 @@ func New(dir string, holders Holders) (*Store, error) {
 // Set writes the secret, or replaces the one of that name. A replace is the rotation: nothing
 // caches a value, so a live sandbox uses the new one on its next request.
 func (s *Store) Set(name, value string, destinations []string, placeholder string) (Secret, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if err := ValidName(name); err != nil {
 		return Secret{}, &InvalidError{Err: err}
 	}
@@ -366,6 +372,9 @@ func (s *Store) Redact(text string) (string, error) {
 
 // Remove deletes the secret. It is idempotent: the store holding no such secret is the outcome asked for.
 func (s *Store) Remove(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if err := ValidName(name); err != nil {
 		return err
 	}
@@ -492,8 +501,8 @@ func validDestination(subject, dest string) (string, error) {
 // label alone over a registrable domain, so *.*, *.com, api.openai.* and *.co.uk never bind a value to
 // hosts the owner does not control.
 func validSecretDestination(subject, dest string) (string, error) {
-	// Set refuses * beside another destination, so a record that names it names nothing else.
-	if CanonicalHost(dest) == everyHost {
+	// Only the exact string is every host: *. normalizes to it, and a destination built over an empty domain must not widen.
+	if dest == everyHost {
 		return everyHost, nil
 	}
 	canonical, err := validDestination(subject, dest)

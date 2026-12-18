@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newStore(t *testing.T) (*Store, string) {
@@ -430,7 +431,10 @@ func TestSetRefusals(t *testing.T) {
 		{"address destination", "KEY", "v-1234567", []string{"10.0.0.1"}, "", "is an address"},
 		{"bare label", "KEY", "v-1234567", []string{"localhost"}, "", "has no dot"},
 		{"every host beside a host", "KEY", "v-1234567", []string{"*", "example.com"}, "", "only destination"},
-		{"a host beside every host", "KEY", "v-1234567", []string{"example.com", "*."}, "", "only destination"},
+		{"a host beside every host", "KEY", "v-1234567", []string{"example.com", "*"}, "", "only destination"},
+		{"every host with a trailing dot", "KEY", "v-1234567", []string{"*."}, "", "has no dot"},
+		{"every host with two trailing dots", "KEY", "v-1234567", []string{"*.."}, "", "not a host name"},
+		{"every host padded with spaces", "KEY", "v-1234567", []string{" * "}, "", "has no dot"},
 		{"wildcard both labels", "KEY", "v-1234567", []string{"*.*"}, "", "past the leftmost label"},
 		{"wildcard apex only", "KEY", "v-1234567", []string{"*.com"}, "", "public suffix"},
 		{"wildcard over a public suffix", "KEY", "v-1234567", []string{"*.co.uk"}, "", "public suffix"},
@@ -802,5 +806,75 @@ func TestABareStarKeepsThePlaceholderRules(t *testing.T) {
 	}
 	if _, err := s.Set("TOKEN", "some-value-123", []string{"*"}, "short"); err == nil {
 		t.Error("an every-host secret took a placeholder shorter than the rule")
+	}
+}
+
+// Only the exact string * is every host: a spelling that normalizes to it is refused, and the secret stays as it was.
+func TestOnlyAnExactStarIsEveryHost(t *testing.T) {
+	s, _ := newStore(t)
+
+	if _, err := s.Set("TOKEN", "first-value-1", []string{"api.example.com"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, dest := range []string{"*.", "*..", " * ", "*\t"} {
+		if _, err := s.Set("TOKEN", "second-value-2", []string{dest}, ""); err == nil {
+			t.Errorf("Set(%q) took a spelling of every host", dest)
+		}
+	}
+
+	sec, value, err := s.Redeem("TOKEN")
+	if err != nil || value != "first-value-1" || !slices.Equal(sec.Destinations, []string{"api.example.com"}) {
+		t.Errorf("the refused sets left %+v, %q, %v, want the first value and host", sec, value, err)
+	}
+}
+
+// A value-only rotation that overlaps a narrowing set never writes * back: each set reads, checks and writes as one
+// step, so the narrowing lands before or after the rotation, and whichever lands last is what a serial order leaves.
+func TestARotationNeverWritesBackAStarANarrowingSetReplaced(t *testing.T) {
+	var s *Store
+	var during func()
+	s, err := New(filepath.Join(t.TempDir(), "secrets"), func(string) ([]string, error) {
+		if during != nil {
+			during()
+		}
+
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Set("TOKEN", "wide-value-1", []string{"*"}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The rotation moves its placeholder too, so the holder lookup runs between its read and its write.
+	narrowed := make(chan error, 1)
+	early := false
+	during = func() {
+		during = nil
+		go func() {
+			_, err := s.Set("TOKEN", "narrow-value-3", []string{"api.example.com"}, "")
+			narrowed <- err
+		}()
+		select {
+		case err := <-narrowed:
+			early = true
+			narrowed <- err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if _, err := s.Set("TOKEN", "rotated-value-2", nil, "sk_test_rotated01"); err != nil {
+		t.Fatalf("the rotation: %v", err)
+	}
+	if err := <-narrowed; err != nil {
+		t.Fatalf("the narrowing set: %v", err)
+	}
+	if early {
+		t.Error("the narrowing set landed between the rotation's read and its write")
+	}
+
+	sec, value, err := s.Redeem("TOKEN")
+	if err != nil || value != "narrow-value-3" || !slices.Equal(sec.Destinations, []string{"api.example.com"}) {
+		t.Errorf("the overlapping sets left %+v, %q, %v, want the narrowing set's value and host", sec, value, err)
 	}
 }
