@@ -84,7 +84,7 @@ The provider is the boundary between a sandbox and the host. A server runs one p
 
 | Provider | Between the sandbox and the host kernel | Tenants on one host | Exit code |
 | --- | --- | --- | --- |
-| `gvisor` | gVisor, a kernel that runs in user space | many | verified by the host, unless a root `shard exec` runs code from the sandbox |
+| `gvisor` | gVisor, a kernel that runs in user space | many | verified by the host, unless a `shard exec` runs code from the sandbox |
 | `firecracker` | a microVM with its own kernel | many | verified by the host |
 | `vz` | a virtual machine with its own kernel | many | verified by the host |
 | `sysbox` | a Linux user namespace, with its own `/proc` and `/sys` | one | reported by the sandbox |
@@ -96,7 +96,7 @@ To see the provider of a server, run `shard info` or `shard daemon status` on th
 
 ## gVisor
 
-gVisor puts a kernel that runs in user space, called the sentry, between the sandbox and the host kernel. The sandbox starts with runc's default capabilities and can never gain more. The sentry enforces those capabilities.
+gVisor puts a kernel that runs in user space, called the sentry, between the sandbox and the host kernel. The sandbox starts with runc's default capabilities and can never gain more, not even through a setuid binary such as `sudo`. The sentry enforces those capabilities.
 
 gVisor is the default on a Linux host without `/dev/kvm`, and many tenants can share one host. The trade-off is speed: file-heavy work such as `npm install` or `git clone` runs slower than on the other providers. Docker does not run inside a gVisor sandbox.
 
@@ -140,7 +140,7 @@ shard never picks Sysbox for you. Only `shard daemon --provider sysbox`, or the 
 The sandbox runs on the host kernel, with only namespaces and cgroups around it. Root in the sandbox is root on the host. Use runc only for code you trust, or on a host you can afford to lose.
 </Aside>
 
-A runc sandbox starts with runc's default capabilities and can never gain more. It runs under Docker's default seccomp profile and, where the host has the AppArmor module enabled, also under Docker's AppArmor profile, loaded as `shard-default`.
+A runc sandbox starts with runc's default capabilities and can never gain more, not even through a setuid binary such as `sudo`. It runs under Docker's default seccomp profile and, where the host has the AppArmor module enabled, also under Docker's AppArmor profile, loaded as `shard-default`.
 
 If the module is enabled but `apparmor_parser` is missing, the daemon refuses the runc provider rather than run sandboxes without a profile.
 
@@ -149,6 +149,7 @@ shard never picks runc for you. Only `shard daemon --provider runc`, or the reco
 ## What every provider shares
 
 - **shard-init is PID 1.** shard's own supervisor is PID 1 in every sandbox, and every named process and every exec runs as its child.
+- **Setuid binaries work, as on Docker.** A user the image lets run `sudo` becomes root in the sandbox, and a setuid helper gains what its file grants. Nothing turns this off. Root in the sandbox stays inside the isolation of its provider above: runc's default capabilities on gVisor and runc, the user namespace on Sysbox, and the virtual machine on Firecracker and vz. On runc, that root is root on the host.
 - **The host decides the network.** Each sandbox has its own address and can send traffic only from it. The host drops traffic to private networks and to other sandboxes, and the rules live on the host, never in the sandbox. See [egress](/docs/security/egress/).
 - **A process limit on gVisor, Sysbox and runc.** Each host cgroup has a limit of 4096 processes and threads. This is not a limit of 4096 guest processes on gVisor: see [gVisor's resource model](https://gvisor.dev/docs/architecture_guide/resources/). Guest processes on Firecracker and vz stay inside the virtual machine.
 - **Out of memory ends the whole sandbox.** When the memory ceiling triggers an OOM kill, shard ends the sandbox as a whole, then starts it again after a wait that grows while the kills repeat. gVisor allows extra memory for the sentry and throttles the sandbox before that ceiling. Set bounds that leave room for the host and other sandboxes.

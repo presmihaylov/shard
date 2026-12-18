@@ -16,7 +16,7 @@ any other `--provider`, because the other substrate has never heard of those san
 | Docker inside | no | yes | no | yes | yes |
 | systemd as PID 1 | no | no | no | no | no |
 | Tenancy | many tenants on one host | **one tenant per host** (see the Sysbox section) | **one tenant per host**, and only code you trust | many tenants on one Mac | many tenants on one host |
-| Exit code | host-verified, behind the sentry, but a root `exec` can forge a named process's (see "Who may start or stop a named process") | **guest-attested**, and lost if PID 1 dies while the daemon is down or the daemon dies mid-stop (see the Sysbox section) | **guest-attested**, because guest root is host root | host-verified, behind the VM | host-verified, behind the VM |
+| Exit code | host-verified, behind the sentry, but an `exec` of code the sandbox controls can forge a named process's (see "Who may start or stop a named process") | **guest-attested**, and lost if PID 1 dies while the daemon is down or the daemon dies mid-stop (see the Sysbox section) | **guest-attested**, because guest root is host root | host-verified, behind the VM | host-verified, behind the VM |
 | Status | every verb | every required verb, no optional verb | every required verb, no optional verb | every verb on Apple silicon with macOS 14+; no pause or resume on 13 or on Intel | every verb |
 
 The capability table uses the CLI names. The first row holds the required verbs. The other rows
@@ -448,6 +448,26 @@ refused verb, so `bundle`'s overlay stub and `netns.ErrNotLinux` are plain error
 `Capabilities` is computed once, in the constructor, so the method is a cheap getter. A probe that
 needed a context and an error would be a fourth thing to get wrong.
 
+## Setuid binaries
+
+A setuid binary such as `sudo`, or a file capability, gains privileges in a sandbox as the image sets
+it up, as Docker allows by default. Nothing turns this off, and no flag, field or setting exists for
+it. What still caps the gain differs by substrate:
+
+| Substrate | Why the gain works | What still caps it |
+| --- | --- | --- |
+| gVisor | the bundle leaves `noNewPrivileges` off, and every runsc call passes `--allow-suid`, without which the sentry ignores every setuid bit | the bundle's bounding set, runc's defaults, which the sentry enforces |
+| runc | the bundle leaves `noNewPrivileges` off | the same bounding set, Docker's seccomp profile and, where the host enables it, Docker's AppArmor profile |
+| Sysbox | the bundle leaves `noNewPrivileges` off | guest root already holds every capability in its user namespace, which maps to no host root |
+| Firecracker, vz | `shard-init` never sets `no_new_privs` | the guest kernel: root in the VM is not root on the host |
+
+A `shard-init` from an earlier release never set `no_new_privs` either, so a VM needs no restart.
+The conformance case `ASetuidBinaryRunsAsItsOwner` holds every substrate to this.
+
+The daemon passes `--allow-suid` on every runsc call, which runsc has taken since
+`release-20251006.0`. An older runsc refuses every call, `state` and `stop` among them, so `shard
+setup` refuses one it finds before it installs or upgrades anything.
+
 ## What a memory bound means
 
 `--memory` bounds a sandbox on every substrate. Past the bound the whole sandbox dies, and not just
@@ -661,13 +681,14 @@ Two callers still pass:
   named process and run another under the same name, with an exit code it chooses. Its children
   cannot. An `exec` needs the `exec` scope, the same as `run` and `kill`, so this grants no right
   the caller lacked. But a root `exec` of a command that the sandbox can rewrite gives the sandbox's
-  own code that reach. Run such a command with `--user` set to a non-root user when the exit codes
-  of named processes must hold.
+  own code that reach. So does a non-root `exec` of such a command, since it can run a setuid-root
+  binary under the same pid. When the exit codes of named processes must hold, exec no command that
+  the sandbox can rewrite, or use Firecracker or vz.
 - PID 1 reads the parent after the caller connects. A caller that exits, and whose pid a root
   `exec` takes before PID 1 reads it, passes. The window is the time PID 1 takes to accept and read.
 
-So on gVisor the exit code of a named process is host-verified unless a root `exec` runs code that
-the sandbox controls. On Sysbox and runc it is guest-attested anyway, as the table says. On vz and
+So on gVisor the exit code of a named process is host-verified unless an `exec` runs code that the
+sandbox controls. On Sysbox and runc it is guest-attested anyway, as the table says. On vz and
 Firecracker no socket in the guest takes a request: the host sends each one on the control
 connection, and no exec or named process can reach it.
 
