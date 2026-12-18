@@ -571,6 +571,29 @@ func TestARestoreDeniedOnALockedMacKeepsThePauseAndNamesTheSandbox(t *testing.T)
 	}
 }
 
+// A reconcile that fails after a locked refusal outranks it, since the refusal's resume again assumed the sandbox stayed paused.
+func TestARestoreDeniedOnALockedMacWhoseReconcileFailsSaysTheStateIsNotKnown(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "checkpoint.img"), []byte("memory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paused := pausedSandbox()
+	paused.Checkpoint = dir
+	svc, l := newService(t, &recorder{fail: []string{"provider.Status"}}, paused)
+	l.repo.checkpointDir = dir
+	l.provider.resumeErr = &models.CheckpointLockedSessionError{Sandbox: "sandbox1", Provider: "fake", Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err := svc.Resume(t.Context(), "web")
+	if _, ok := errors.AsType[*sandbox.CleanupError](err); !ok {
+		t.Fatalf("resume = %v, want a CleanupError over the refusal", err)
+	}
+	want := "run shard resume web again, or stop it with shard stop web, then start it with shard start web, which boots it from its disk without the memory the pause saved; " +
+		"then checking sandbox web against its provider failed, so its state is not known: run shard get web to see it before you run anything on it"
+	if public, _ := sandbox.PublicText(err); !strings.HasSuffix(public, want) {
+		t.Errorf("the public text is %q, want it to end %q", public, want)
+	}
+}
+
 // A host that changed between the check and the load is refused by the load, which reconciles nothing and names the sandbox as the caller knows it.
 func TestARefusalFromTheLoadItselfNamesTheSandboxAsTheCallerKnowsIt(t *testing.T) {
 	r := &recorder{}
@@ -810,6 +833,33 @@ func TestAForkDeniedOnALockedMacNamesTheSourceAndGivesBackWhatItClaimed(t *testi
 	want := []string{"provider.Fork", "provider.Remove", "net.Release", "repo.Delete"}
 	if got := keep(r.calls, want...); !slices.Equal(got, want) {
 		t.Errorf("the teardown ran as %v, want %v", got, want)
+	}
+	if l.repo.sb.State != models.StateRunning || l.repo.sb.PID != 42 {
+		t.Errorf("the source's record changed to %+v", l.repo.sb)
+	}
+}
+
+// A give-back that fails after a locked refusal outranks it: the caller reads that the fork's claims are left, and how to free them, before any retry meets its name.
+func TestAForkDeniedOnALockedMacWhoseTeardownFailsSaysWhatIsLeft(t *testing.T) {
+	r := &recorder{fail: []string{"net.Release"}}
+	svc, l := newService(t, r, forkSource())
+	l.provider.forkErr = &models.CheckpointLockedSessionError{Sandbox: "sandbox1", Provider: "fake", Verb: models.VerbFork, Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err := svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"})
+	if _, ok := errors.AsType[*sandbox.CleanupError](err); !ok {
+		t.Fatalf("fork = %v, want a CleanupError over the refusal", err)
+	}
+	if _, ok := errors.AsType[*models.CheckpointLockedSessionError](err); !ok {
+		t.Errorf("fork = %v, want the refusal kept under the cleanup for the log", err)
+	}
+	public, _ := sandbox.PublicText(err)
+	want := "run shard fork web again; sandbox web runs on as it was, and no fork was made; then giving back what sandbox web-2 claimed failed, " +
+		"and its netns, veth and address lease, its record and state directory are left on the host: remove it with shard remove web-2"
+	if !strings.HasSuffix(public, want) {
+		t.Errorf("the public text is %q, want it to end %q", public, want)
+	}
+	if got := keep(r.calls, "provider.Remove", "net.Release", "repo.Delete"); !slices.Equal(got, []string{"provider.Remove", "net.Release"}) {
+		t.Errorf("the teardown ran as %v, want it to stop at net.Release", got)
 	}
 	if l.repo.sb.State != models.StateRunning || l.repo.sb.PID != 42 {
 		t.Errorf("the source's record changed to %+v", l.repo.sb)

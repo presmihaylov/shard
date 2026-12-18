@@ -844,7 +844,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, td.Unwind(ctx))
+			err = td.After(ctx, nameOf(id, sb), err)
 		}
 	}()
 
@@ -863,7 +863,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 
 	// Allocate rolls back its own attach only: a failure between the lease claim and the attach leaks
 	// the lease file, so the push goes above the call. Release tolerates a lease that was never taken.
-	td.Push(func(ctx context.Context) error { return s.cfg.Network.Release(ctx, id) })
+	td.Push(heldNetwork, func(ctx context.Context) error { return s.cfg.Network.Release(ctx, id) })
 
 	// The id names the netns, the lease holder and the runsc container, so it must exist first.
 	netSpec, err := AllocateNetwork(ctx, s.cfg.Network, id)
@@ -889,7 +889,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 
 	// Create rolls back its own mount only, and an interrupt can leave the sandbox process runsc
 	// already forked, so the push goes above the call. Remove tolerates an id runsc never held.
-	td.Push(func(ctx context.Context) error { return s.cfg.Provider.Remove(ctx, id) })
+	td.Push(heldRuntime, func(ctx context.Context) error { return s.cfg.Provider.Remove(ctx, id) })
 
 	if err := s.cfg.Provider.Create(ctx, spec); err != nil {
 		return imageGone(nameOf(id, sb), sb.Image, img.Digest, "create", noCABundle(sb.Image, diskRefused(userRefused(err))))
@@ -1561,6 +1561,13 @@ func (s *Service) reclaim(ctx context.Context, id string, wedge error) error {
 	return nil
 }
 
+// The words for what a sandbox holds on the host, which a remove or a teardown that stopped part way names as left there.
+const (
+	heldRuntime = "runtime state and rootfs mount"
+	heldNetwork = "netns, veth and address lease"
+	heldRecord  = "record and state directory"
+)
+
 // holding is one of the things a stopped sandbox still holds on the host.
 type holding struct {
 	what string
@@ -1573,9 +1580,9 @@ type holding struct {
 func (s *Service) free(ctx context.Context, id string) error {
 	held := []holding{
 		{"forwarded host ports", func() error { return s.closePorts(id) }},
-		{"runtime state and rootfs mount", func() error { return s.cfg.Provider.Remove(ctx, id) }},
-		{"netns, veth and address lease", func() error { return s.cfg.Network.Release(ctx, id) }},
-		{"record and state directory", func() error { return s.cfg.Repo.Delete(id) }},
+		{heldRuntime, func() error { return s.cfg.Provider.Remove(ctx, id) }},
+		{heldNetwork, func() error { return s.cfg.Network.Release(ctx, id) }},
+		{heldRecord, func() error { return s.cfg.Repo.Delete(id) }},
 		// The ruleset is rendered from the records and the leases, so it is right only once this sandbox is in neither.
 		{"host rules", func() error { return s.cfg.Network.ReapplyAll(ctx) }},
 	}

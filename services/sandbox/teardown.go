@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/presmihaylov/shard/models"
@@ -17,27 +18,88 @@ const teardownBudget = 30 * time.Second
 
 // Teardown is what a failed create or fork gives back, in the reverse of the order it was claimed.
 type Teardown struct {
-	steps []func(context.Context) error
+	steps []giveBack
 }
 
-func (t *Teardown) Push(step func(context.Context) error) { t.steps = append(t.steps, step) }
+// giveBack is one thing a verb took on the host, in the words a caller reads when it is left there.
+type giveBack struct {
+	what string
+	give func(context.Context) error
+}
+
+func (t *Teardown) Push(what string, give func(context.Context) error) {
+	t.steps = append(t.steps, giveBack{what: what, give: give})
+}
 
 // Discard is the commit point: what is on the stack now belongs to a sandbox that is live.
 func (t *Teardown) Discard() { t.steps = nil }
 
-// Unwind runs the stack on a fresh bounded context, since the verb's own may be cancelled, and stops at the first failure.
-func (t *Teardown) Unwind(ctx context.Context) error {
+// After gives the stack back under refusal on a context no cancel ends, and a give-back that fails outranks the refusal, whose fix would meet what is left.
+func (t *Teardown) After(ctx context.Context, sandbox string, refusal error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownBudget)
 	defer cancel()
 
 	for i, step := range slices.Backward(t.steps) {
-		if err := step(ctx); err != nil {
-			return fmt.Errorf("gave back %d of %d claims and stopped, the rest are left on the host: %w",
-				len(t.steps)-1-i, len(t.steps), err)
+		err := step.give(ctx)
+		if err == nil {
+			continue
+		}
+		left := make([]string, 0, i+1)
+		for _, rest := range slices.Backward(t.steps[:i+1]) {
+			left = append(left, rest.what)
+		}
+
+		return &CleanupError{
+			Refusal: refusal,
+			Err:     err,
+			Then:    fmt.Sprintf("giving back what sandbox %s claimed failed, and its %s are left on the host", sandbox, strings.Join(left, ", its ")),
+			Fix:     "remove it with shard remove " + sandbox,
 		}
 	}
 
-	return nil
+	return refusal
+}
+
+// cleanupGeneric stands for a refusal that made nothing public, as the API's own text for a failure does.
+const cleanupGeneric = "the daemon could not complete the request"
+
+// CleanupError is a refusal whose cleanup failed; it outranks the refusal, whose fix assumed the cleanup ran.
+type CleanupError struct {
+	Refusal error
+	Err     error
+	// Then says in public words what failed after the refusal and what it left, and Fix what to run about it.
+	Then, Fix string
+}
+
+func (e *CleanupError) Error() string {
+	return fmt.Sprintf("%v; then %s: %v", e.Refusal, e.Then, e.Err)
+}
+
+// Unwrap lists the cleanup first, so a check for what broke finds it before the refusal.
+func (e *CleanupError) Unwrap() []error { return []error{e.Err, e.Refusal} }
+
+// Public keeps the refusal's own words and adds what the cleanup left, never the host's cause.
+func (e *CleanupError) Public() string {
+	refusal, ok := PublicText(e.Refusal)
+	if !ok {
+		refusal = cleanupGeneric
+	}
+
+	return refusal + "; then " + e.Then + ": " + e.Fix
+}
+
+// afterReconcile is refusal with the reconcile after it, which outranks the refusal when it fails, since the refusal's fix assumed the sandbox stayed put.
+func afterReconcile(refusal, err error, name string) error {
+	if err == nil {
+		return refusal
+	}
+
+	return &CleanupError{
+		Refusal: refusal,
+		Err:     err,
+		Then:    fmt.Sprintf("checking sandbox %s against its provider failed, so its state is not known", name),
+		Fix:     fmt.Sprintf("run shard get %s to see it before you run anything on it", name),
+	}
 }
 
 // resolvedThrough turns a policy sandbox's lookups to shard's resolver, the one place its policy lets a name be asked.

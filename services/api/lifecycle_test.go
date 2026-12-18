@@ -867,6 +867,14 @@ func TestTheStatusAndTheCodeFollowTheError(t *testing.T) {
 		{"an unclaimed verb", models.Unsupported("gvisor", "fork"), http.StatusConflict, "unsupported", "provider gvisor does not support fork on this host; use a server that supports fork"},
 		{"a status past its budget", &sandbox.SubstrateTimeoutError{ID: "sandbox1", Op: "stop", Budget: time.Second}, http.StatusGatewayTimeout, "timeout", "did not answer within 1s"},
 		{"anything else", errors.New("runsc: boom"), http.StatusInternalServerError, "internal", "the daemon log has the cause"},
+		{"a refusal whose cleanup failed", &sandbox.CleanupError{
+			Refusal: &models.CheckpointLockedSessionError{Sandbox: "web", Provider: "vz", Verb: models.VerbFork, Seen: true, Err: errors.New("permission denied")},
+			Err:     errors.New("release the lease of quiet-heron-3f0a: /var/lib/shard/leases: input/output error"),
+			Then:    "giving back what sandbox web-2 claimed failed, and its netns, veth and address lease are left on the host",
+			Fix:     "remove it with shard remove web-2",
+		}, http.StatusInternalServerError, "internal", "sandbox web cannot be forked on vz: macOS refuses to restore saved memory while the login session is locked: " +
+			"unlock the Mac and run shard fork web again; sandbox web runs on as it was, and no fork was made; then giving back what sandbox web-2 claimed failed, " +
+			"and its netns, veth and address lease are left on the host: remove it with shard remove web-2"},
 	}
 
 	for _, c := range cases {

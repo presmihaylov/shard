@@ -733,8 +733,12 @@ func classify(err error) (int, models.Code) {
 	var portInUse *sandbox.PortInUseError
 	var incompatible *models.CheckpointIncompatibleError
 	var lockedSession *models.CheckpointLockedSessionError
+	var cleanup *sandbox.CleanupError
 
 	switch {
+	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
+	case errors.As(err, &cleanup):
+		return http.StatusInternalServerError, models.CodeInternal
 	case errors.As(err, &scope):
 		return http.StatusForbidden, models.CodeForbidden
 	case errors.As(err, &tooLarge):
