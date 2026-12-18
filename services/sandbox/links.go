@@ -35,6 +35,9 @@ func (s *Service) AddLink(ctx context.Context, ref, target string) (models.Link,
 		return models.Link{}, err
 	}
 	defer unlock()
+	if err := s.settleLinks(ctx, id); err != nil {
+		return models.Link{}, err
+	}
 
 	link, added, err := s.writeLink(id, target)
 	if err != nil || !added {
@@ -87,6 +90,9 @@ func (s *Service) RemoveLink(ctx context.Context, ref, target string) error {
 		return err
 	}
 	defer unlock()
+	if err := s.settleLinks(ctx, id); err != nil {
+		return err
+	}
 
 	link, found, err := s.linkTo(id, target)
 	if err != nil {
@@ -141,6 +147,64 @@ func (s *Service) dropLink(id, targetID string) error {
 
 		return nil
 	})
+}
+
+// settleLinks drops the links a cut remove left before a verb matches one by name, since a new sandbox may hold the name now.
+func (s *Service) settleLinks(ctx context.Context, id string) error {
+	gone, err := s.dropGoneLinks(id)
+	if err != nil || len(gone) == 0 {
+		return err
+	}
+
+	return s.linksChanged(ctx, id)
+}
+
+// dropGoneLinks takes off the record of id every link to a sandbox whose record is gone, which a remove or a fork rollback cut short leaves behind.
+func (s *Service) dropGoneLinks(id string) ([]models.Link, error) {
+	s.linksMu.Lock()
+	defer s.linksMu.Unlock()
+
+	sb, err := s.cfg.Repo.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	var gone []models.Link
+	for _, l := range sb.Links {
+		_, err := s.cfg.Repo.Get(l.TargetID)
+		if errors.Is(err, sandboxstate.ErrNotFound) {
+			gone = append(gone, l)
+
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read sandbox %s, which sandbox %s links: %w", l.Target, nameOf(id, sb), err)
+		}
+	}
+	for _, l := range gone {
+		if err := s.dropLink(id, l.TargetID); err != nil {
+			return nil, fmt.Errorf("drop the link of sandbox %s to %s, which is gone: %w", nameOf(id, sb), l.Target, err)
+		}
+	}
+
+	return gone, nil
+}
+
+// dropAllGoneLinks drops at start what a remove cut short left on every record, so the rules the daemon re-applies name no sandbox that is gone.
+func (s *Service) dropAllGoneLinks(sandboxes []models.Sandbox, report func(string)) {
+	for _, sb := range sandboxes {
+		if len(sb.Links) == 0 {
+			continue
+		}
+		gone, err := s.dropGoneLinks(sb.ID)
+		if err != nil {
+			report(fmt.Sprintf("sandbox %s: %v, its links are left as they are", sb.ID, err))
+
+			continue
+		}
+		for _, l := range gone {
+			report(fmt.Sprintf("sandbox %s: dropped its link to %s, whose record is gone", sb.ID, l.Target))
+		}
+	}
 }
 
 // ListLinks answers the links of one sandbox, in the order they were added.

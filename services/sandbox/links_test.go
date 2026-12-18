@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -534,5 +535,57 @@ func TestALinkWaitsForEveryRecordSoNoTwoTargetsShareAnAddress(t *testing.T) {
 	links := h.links(t, "agent1")
 	if len(links) != 2 || links[0].Address == links[1].Address {
 		t.Errorf("agent1 holds %+v, want web1 and db1 at two addresses", links)
+	}
+}
+
+// cutRemove takes the record of name the way a remove that stopped before dropping its links does.
+func (h linkHost) cutRemove(t *testing.T, name string) {
+	t.Helper()
+	if err := h.repo.Delete(h.ids[name]); err != nil {
+		t.Fatalf("delete %s: %v", name, err)
+	}
+}
+
+func TestALinkACutRemoveLeftNeverHidesTheLinkToANewSandboxOfTheName(t *testing.T) {
+	h := newLinkHost(t, "agent1", "web1")
+	h.link(t, "agent1", "web1")
+	h.cutRemove(t, "web1")
+	web, err := h.repo.Create(models.Sandbox{Name: "web1", State: models.StateStopped})
+	if err != nil {
+		t.Fatalf("create web1 again: %v", err)
+	}
+
+	if live := h.link(t, "agent1", "web1"); live.TargetID != web.ID {
+		t.Fatalf("link agent1 to web1 = %+v, want the new web1 %s", live, web.ID)
+	}
+	if err := h.svc.RemoveLink(t.Context(), "agent1", "web1"); err != nil {
+		t.Fatalf("remove link: %v", err)
+	}
+
+	if got := h.links(t, "agent1"); len(got) != 0 {
+		t.Errorf("agent1 holds %+v after the remove, want no link", got)
+	}
+}
+
+func TestReconcileDropsTheLinksACutRemoveLeft(t *testing.T) {
+	h := newLinkHost(t, "agent1", "web1", "db1")
+	h.link(t, "agent1", "web1")
+	db := h.link(t, "agent1", "db1")
+	h.cutRemove(t, "web1")
+	records, err := h.repo.List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	var reports []string
+	if err := h.svc.ReconcileAll(t.Context(), records, func(line string) { reports = append(reports, line) }, runOnce); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	if got := h.links(t, "agent1"); !slices.Equal(got, []models.Link{db}) {
+		t.Errorf("agent1 holds %+v after the restart, want only its link to db1", got)
+	}
+	if !slices.ContainsFunc(reports, func(line string) bool { return strings.Contains(line, "web1") }) {
+		t.Errorf("reconcile reported %q, want the dropped link to web1 named", reports)
 	}
 }
