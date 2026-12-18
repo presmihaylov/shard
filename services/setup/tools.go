@@ -1,11 +1,27 @@
 package setup
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/presmihaylov/shard/pkg/runsc"
 )
+
+// oldRunsc says why the runsc the daemon would run is too old for it: one without --allow-suid refuses every call, stop included.
+func oldRunsc(ctx context.Context, h Host) (string, bool) {
+	binary, ok := lookPath(h, "runsc")
+	if !ok {
+		return "", false
+	}
+	if out, err := h.Run(ctx, rooted(h, binary), "--allow-suid", "--version"); err != nil {
+		return binary + " does not take --allow-suid" + outputTail(out) + ", so it predates runsc " + runsc.AllowSUIDRelease + ".", true
+	}
+
+	return "", false
+}
 
 // tool is one program a provider's daemon runs, which setup finds where the root daemon looks or installs.
 type tool struct {

@@ -160,6 +160,14 @@ func (r *Runner) Root() string { return r.root }
 // Executable is the runsc file this runner runs, by the path the kernel gives it in /proc/<pid>/exe.
 func (r *Runner) Executable() string { return r.executable }
 
+// AllowSUIDRelease is the first runsc release that takes --allow-suid, which every call here passes.
+const AllowSUIDRelease = "release-20251006.0"
+
+// CheckFlags asks runsc for its version under the flags every call passes, which a runsc too old for one of them refuses as it would refuse every call.
+func (r *Runner) CheckFlags(ctx context.Context) error {
+	return r.run(ctx, io.Discard, "--version")
+}
+
 // RestoreArgs is the command line Restore gives runsc for the container id, as /proc/<pid>/cmdline publishes it.
 func (r *Runner) RestoreArgs(id string, opts RestoreOptions) []string {
 	return append(append([]string{r.binary}, r.global()...), restoreArgs(opts.Bundle, opts.Image, id)...)
@@ -803,7 +811,8 @@ func (r *Runner) command(ctx context.Context, args ...string) *exec.Cmd {
 func (r *Runner) global() []string {
 	// --overlay2=none because runsc otherwise writes into a filestore it throws away on a stop, and
 	// the sandbox's writable layer is the overlayfs mount services/bundle owns.
-	return []string{"--root", r.root, "--network=" + r.network, "--overlay2=none"}
+	// --allow-suid because the sentry ignores every setuid bit without it, so an image's sudo could never work.
+	return []string{"--root", r.root, "--network=" + r.network, "--overlay2=none", "--allow-suid"}
 }
 
 // restoreArgs is the restore verb and its flags, which Restore runs and RestoreArgs reports.

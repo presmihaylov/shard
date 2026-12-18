@@ -423,6 +423,9 @@ func (d *deps) newProvider(dirs, checkpoints func(string) (string, error)) (mode
 		if err != nil {
 			return nil, err
 		}
+		if err := checkRunsc(runner); err != nil {
+			return nil, err
+		}
 
 		return d.onBundles(func(bundles *bundle.Service) (models.Provider, error) { return gvisor.New(runner, bundles, dirs) })
 	case sysbox.Name:
@@ -510,6 +513,20 @@ func (d *deps) onBundles(build func(*bundle.Service) (models.Provider, error), o
 	}
 
 	return build(bundles)
+}
+
+// runscCheckTimeout bounds the one --version call, which runs under deps.mu as the kernel fetch does.
+const runscCheckTimeout = 30 * time.Second
+
+// checkRunsc refuses a runsc too old for the flags every call passes, whatever upgraded the daemon, since that runsc would refuse each call, stop included.
+func checkRunsc(runner *runsc.Runner) error {
+	ctx, cancel := context.WithTimeout(context.Background(), runscCheckTimeout)
+	defer cancel()
+	if err := runner.CheckFlags(ctx); err != nil {
+		return fmt.Errorf("%s refuses the flags every runsc call passes: %w. Each passes --allow-suid, which needs runsc %s or newer: replace an older runsc", runner.Executable(), err, runsc.AllowSUIDRelease)
+	}
+
+	return nil
 }
 
 // kernelFetchTimeout bounds the first-use download, which runs under deps.mu and would otherwise hold every verb on a dead release endpoint.

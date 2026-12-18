@@ -808,6 +808,27 @@ func TestUpgradeKeepsTheOldBinaries(t *testing.T) {
 	}
 }
 
+// A runsc from before --allow-suid would refuse every call of the new daemon, stop included, so the upgrade stops before it replaces anything.
+func TestUpgradeRefusesARunscWithoutAllowSUID(t *testing.T) {
+	rs := newReleaseServer(t)
+	rs.add("v0.2.0", false, false, true, map[string]string{"shard-linux-amd64": "#!/bin/sh\necho client v0.2.0\n", "shard-init-linux-amd64": "new init"})
+	f := newFakeHost(t)
+	m := linuxInstall("v0.1.0")
+	f.installed(t, m)
+	f.write(t, "/usr/bin/runsc", oldRunscScript)
+
+	err := (&Setup{Host: f.host(rs), UI: confirming(true)}).upgrade(t.Context(), m, ServiceActive, "")
+	if err == nil || !strings.Contains(err.Error(), "/usr/bin/runsc does not take --allow-suid") || !strings.Contains(err.Error(), "Replace it with runsc release-20251006.0 or newer") {
+		t.Fatalf("upgrade = %v, want the refusal naming the runsc and the release to replace it with", err)
+	}
+	if got, _ := f.read(t, "/usr/local/bin/shard"); got != "old shard" {
+		t.Fatalf("the old binary became %q", got)
+	}
+	if rs.downloads.Load() != 0 || f.called("systemctl restart") {
+		t.Fatalf("the upgrade downloaded %d files and ran %v", rs.downloads.Load(), f.calls)
+	}
+}
+
 func TestUpgradeStopsAtTheLatestRelease(t *testing.T) {
 	rs := newReleaseServer(t)
 	rs.add("v0.2.0", false, false, true, nil)

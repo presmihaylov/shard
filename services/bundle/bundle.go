@@ -375,8 +375,8 @@ func (s *Service) runtimeSpec(spec models.SandboxSpec, b Bundle, guest string) (
 				Effective: defaultCapabilities,
 				Permitted: defaultCapabilities,
 			},
-			// The supervisor must not gain privileges the sandbox did not grant it.
-			NoNewPrivileges: true,
+			// Off, as on Docker, so an image's sudo works; the bounding set above still caps what a setuid binary gains.
+			NoNewPrivileges: false,
 			Rlimits: []specs.POSIXRlimit{
 				{Type: "RLIMIT_NOFILE", Hard: defaultNoFile, Soft: defaultNoFile},
 			},

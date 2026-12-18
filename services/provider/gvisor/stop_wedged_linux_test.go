@@ -42,9 +42,9 @@ func TestStopReturnsNilWhenResumeEmptiesTheCgroupAndKillIsUnreachable(t *testing
 
 	// The fake runsc resumes with rc 0 and removes the cgroup, the way a real empty cgroup rmdirs after the sandbox exits, then the TERM refuses.
 	p := newProviderOver(t, `case "$*" in
-*'overlay2=none state'*) echo '{"id":"`+id+`","status":"paused","pid":`+strconv.Itoa(pid)+`}' ;;
-*'overlay2=none resume'*) rm -rf '`+cgroupDir+`' ;;
-*'overlay2=none kill'*) echo 'connecting to control server: connection refused' >&2; exit 1 ;;
+*'allow-suid state'*) echo '{"id":"`+id+`","status":"paused","pid":`+strconv.Itoa(pid)+`}' ;;
+*'allow-suid resume'*) rm -rf '`+cgroupDir+`' ;;
+*'allow-suid kill'*) echo 'connecting to control server: connection refused' >&2; exit 1 ;;
 *) exit 0 ;;
 esac`)
 	p.SetCgroupRoot(cgroupRoot)
@@ -85,8 +85,8 @@ func midExitSentry(t *testing.T, id string, pid int) (*gvisor.Provider, string) 
 
 	// The fake runsc resumes with rc 0 but leaves the sentry pid in the cgroup, then the TERM refuses: endWedged sweeps a pid that names nothing.
 	p := newProviderOver(t, `case "$*" in
-*'overlay2=none state'*) echo '{"id":"`+id+`","status":"paused","pid":`+strconv.Itoa(pid)+`}' ;;
-*'overlay2=none kill'*) echo 'connecting to control server: connection refused' >&2; exit 1 ;;
+*'allow-suid state'*) echo '{"id":"`+id+`","status":"paused","pid":`+strconv.Itoa(pid)+`}' ;;
+*'allow-suid kill'*) echo 'connecting to control server: connection refused' >&2; exit 1 ;;
 *) exit 0 ;;
 esac`)
 	p.SetCgroupRoot(cgroupRoot)

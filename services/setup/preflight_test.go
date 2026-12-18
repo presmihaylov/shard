@@ -11,6 +11,9 @@ import (
 	"github.com/presmihaylov/shard/services/sandboxstate"
 )
 
+// oldRunscScript is runsc 20250331.0 as the daemon would meet it: it refuses --allow-suid, which it does not define.
+const oldRunscScript = "#!/bin/sh\nfor a; do [ \"$a\" = --allow-suid ] && { echo 'flag provided but not defined: -allow-suid' >&2; exit 2; }; done\necho 'runsc version release-20250331.0'\n"
+
 // preflightOn runs the checks for l on h and returns the finding and the checklist it drew.
 func preflightOn(t *testing.T, h Host, l Local) (*finding, *fakeChecklist) {
 	t.Helper()
@@ -95,6 +98,14 @@ func TestPreflightProviderRequirements(t *testing.T) {
 			lines: []string{
 				"/usr/local/bin/firecracker is firecracker 1.10.1, and shard needs 1.13.0 or newer, whose snapshot load keeps the dirty-page log on.",
 				"Replace it with Firecracker 1.13.0 or newer, or remove it so setup installs one.",
+			},
+		},
+		{
+			name: "a runsc from before --allow-suid", provider: GVisor,
+			setup: func(l *localHost) { l.write("/usr/local/bin/runsc", oldRunscScript) },
+			lines: []string{
+				"/usr/local/bin/runsc does not take --allow-suid: flag provided but not defined: -allow-suid, so it predates runsc release-20251006.0.",
+				"Replace it with runsc release-20251006.0 or newer, or remove it so setup installs one.",
 			},
 		},
 		{

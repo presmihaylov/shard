@@ -200,6 +200,11 @@ func (p *Provider) Start(ctx context.Context, id string) error {
 		return err
 	}
 
+	// A bundle from before setuid worked holds noNewPrivileges, and the rewrite marks it changed, so even a created container is made again.
+	if err := b.ClearNoNewPrivileges(); err != nil {
+		return err
+	}
+
 	changed, err := b.Changed()
 	if err != nil {
 		return err
