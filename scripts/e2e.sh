@@ -1090,8 +1090,10 @@ expect_unlogged() {
 	[ "${code}" = "1" ] || fail "grep could not read every log among $*: it exited ${code}"
 }
 
-# hosts_address prints the address /etc/hosts in a sandbox gives a name, and nothing when it has no line for it.
-hosts_address() { shard exec "$1" /bin/sh -c "awk -v n='$2' '{ for (i = 2; i <= NF; i++) if (\$i == n) { print \$1; exit } }' /etc/hosts"; }
+# expect_hosts_address wants the address /etc/hosts in a sandbox gives a name, or none, read by an exec that must succeed.
+expect_hosts_address() {
+	expect_exec_in "$1" "$3" "$4" /bin/sh -c "awk -v n='$2' '{ for (i = 2; i <= NF; i++) if (\$i == n) { print \$1; exit } }' /etc/hosts"
+}
 
 # link_reply sends one line from a sandbox to a name and port and prints the answer, retrying while a guest listener comes up.
 link_reply() {
@@ -1103,8 +1105,10 @@ link_reply() {
 	printf '%s\n' "${reply}"
 }
 
-# no_reply is what one line to a link name or address on GUEST_PORT brought back, once; a refusal is a reset after the connect, so the answer tells and the status does not.
-no_reply() { shard exec "$1" /bin/sh -c "echo '$3' | nc -w 3 '$2' '${GUEST_PORT}'" 2>/dev/null || true; }
+# expect_no_reply wants no answer to one line from a sandbox to a link name or address on GUEST_PORT; the guest takes nc's refusal, a reset after the connect, so only a failed exec fails.
+expect_no_reply() {
+	expect_exec_in "$1" "" "$4" /bin/sh -c "echo '$3' | nc -w 3 '$2' '${GUEST_PORT}' 2>/dev/null || true"
+}
 
 # web_listener starts the answer on the target's own 127.0.0.1, which only a link or a forward can reach.
 web_listener() {
@@ -1126,7 +1130,7 @@ link_steps() {
 	[[ "${addr}" == 10.86.* ]] || fail "the link to e2e-web got address '${addr}', want one in 10.86.0.0/16"
 	has_line "^e2e-web +${addr}$" <<<"$(shard link list e2e-agent)" || fail "link list does not show the link: $(shard link list e2e-agent)"
 	say "the link to e2e-web is on ${addr}, and link list shows it"
-	expect "$(hosts_address "${agent}" e2e-web)" "${addr}" "/etc/hosts in the source names e2e-web at the link address"
+	expect_hosts_address "${agent}" e2e-web "${addr}" "/etc/hosts in the source names e2e-web at the link address"
 	expect "$(link_reply "${agent}" e2e-web "${GUEST_PORT}" hello)" "e2e-web:hello" "a listener on the target's 127.0.0.1 answers through the link"
 
 	step "ssh through the link reaches the target with no sshd in it"
@@ -1137,7 +1141,7 @@ link_steps() {
 		ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new nobody@e2e-web id -un
 
 	step "a link is one way"
-	expect "$(hosts_address "${web}" e2e-agent)" "" "the target's /etc/hosts has no line for the source"
+	expect_hosts_address "${web}" e2e-agent "" "the target's /etc/hosts has no line for the source"
 	expect "$(shard link list --format json e2e-web)" "[]" "the target links nothing"
 
 	step "link add on a running source updates /etc/hosts, and a _ name gets a - alias"
@@ -1146,18 +1150,18 @@ link_steps() {
 	web_listener e2e_db
 	db_addr=$(shard link add e2e-agent e2e_db | awk '$1 == "e2e_db" { print $2 }')
 	[[ "${db_addr}" == 10.86.* ]] && [ "${db_addr}" != "${addr}" ] || fail "the link to e2e_db got '${db_addr}', want its own 10.86.0.0/16 address beside ${addr}"
-	expect "$(hosts_address "${agent}" e2e_db)" "${db_addr}" "/etc/hosts names e2e_db with no restart"
-	expect "$(hosts_address "${agent}" e2e-db)" "${db_addr}" "/etc/hosts gives e2e_db the DNS-safe alias e2e-db"
+	expect_hosts_address "${agent}" e2e_db "${db_addr}" "/etc/hosts names e2e_db with no restart"
+	expect_hosts_address "${agent}" e2e-db "${db_addr}" "/etc/hosts gives e2e_db the DNS-safe alias e2e-db"
 	expect "$(link_reply "${agent}" e2e-db "${GUEST_PORT}" alias)" "e2e_db:alias" "the alias reaches the second target"
 
 	step "a link address answers its own source only"
 	expect "$(link_reply "${agent}" "${addr}" "${GUEST_PORT}" by-ip)" "e2e-web:by-ip" "the source reaches e2e-web by the link address itself"
-	expect "$(no_reply "${db}" "${addr}" stray)" "" "e2e_db, which links nothing, gets no answer from the same live address"
+	expect_no_reply "${db}" "${addr}" stray "e2e_db, which links nothing, gets no answer from the same live address"
 
 	step "link remove takes the line and the address away"
 	shard link remove e2e-agent e2e_db >/dev/null
-	expect "$(hosts_address "${agent}" e2e_db)" "" "link remove took the line out of /etc/hosts"
-	expect "$(no_reply "${agent}" "${db_addr}" gone)" "" "the removed link's address answers no more"
+	expect_hosts_address "${agent}" e2e_db "" "link remove took the line out of /etc/hosts"
+	expect_no_reply "${agent}" "${db_addr}" gone "the removed link's address answers no more"
 	drop_sandbox "${db}"
 
 	if [ "$(status_field fork)" = "true" ]; then
@@ -1172,14 +1176,14 @@ link_steps() {
 	step "a stopped target keeps the link, and refuses the connection"
 	shard stop e2e-web >/dev/null
 	has_line "^e2e-web +${addr}$" <<<"$(shard link list e2e-agent)" || fail "the stop dropped the link: $(shard link list e2e-agent)"
-	expect "$(no_reply "${agent}" e2e-web stopped)" "" "the link stays, and the stopped target answers nothing"
+	expect_no_reply "${agent}" e2e-web stopped "the link stays, and the stopped target answers nothing"
 	shard start e2e-web >/dev/null
 	expect "$(link_reply "${agent}" e2e-web "${GUEST_PORT}" back)" "e2e-web:back" "the started target answers on the same link"
 
 	step "removing the target drops the link"
 	drop_sandbox "${web}"
 	expect "$(shard link list --format json e2e-agent)" "[]" "the source holds no link to a removed target"
-	expect "$(hosts_address "${agent}" e2e-web)" "" "/etc/hosts in the source lost the line"
+	expect_hosts_address "${agent}" e2e-web "" "/etc/hosts in the source lost the line"
 	drop_sandbox "${agent}"
 }
 
