@@ -1,5 +1,17 @@
 # useshards
 
+## 0.1.7
+
+### Patch Changes
+
+- af999bd: `resume()` raises `CheckpointIncompatibleError`, a subclass of `ConflictError`, when the daemon refuses with `checkpoint_incompatible`: the runtime or the host changed since the pause, so the saved memory cannot be loaded. Stop the sandbox and start it again to boot it from its disk.
+- 18d1259: `fork()` on `vz` raises `CheckpointLockedSessionError` when the Mac's login session is locked, as `resume()` does, instead of a `ServerError`. The source runs on untouched and no fork is made. Unlock the Mac and fork again.
+- f647bf4: `resume()` raises `CheckpointLockedSessionError`, a subclass of `ConflictError`, when the daemon refuses with `checkpoint_locked_session`: on `vz`, macOS will not restore the saved memory while the Mac's login session is locked. Unlock the Mac and resume again, or stop the sandbox and start it to boot it from its disk.
+- a69a659: A sandbox gains `resize()`, which changes the memory, vCPU, disk or swap bounds of a stopped sandbox, as memoryMiB, vcpus, diskMiB and swapMiB in TypeScript and memory_mib, vcpus, disk_mib and swap_mib in Python. A bound left out keeps the sandbox's own. The disk only grows. `capabilities()` gains `resize`, true on every provider, and `diskGrow` (`disk_grow` in Python), true where a resize can grow the disk.
+- ca0a033: `secrets.set()` takes `destinations: ["*"]` to send the value to every HTTPS host the sandbox's policy lets it reach. `*` must be the only destination; the daemon refuses it beside another host.
+- 819447d: `secrets.grant()` takes `env` to put the placeholder in another variable, and `noEnv` (`no_env` in Python) to set no variable, which also reaches a running or paused sandbox already behind the proxy. `create()` takes `secretEnv` (`secret_env`), and a `SandboxInfo` gains `secretEnv` (`secret_env`).
+- ba7eff4: A sandbox's stop takes the grace each process gets after SIGTERM before the kill, from 0 to 900 seconds, as `stop({ graceSeconds })` in TypeScript and `stop(grace_seconds=...)` in Python; left out, the sandbox's own grace applies. A create sets that grace for every stop, forced remove and kill of the sandbox, as `stopGraceSeconds` in TypeScript and `stop_grace_seconds` in Python; left out, 30 seconds. The sandbox info gains `stopGraceSeconds` (`stop_grace_seconds` in Python).
+
 ## 0.1.6
 
 ### Patch Changes
