@@ -50,6 +50,14 @@ func (s *Service) reconcileLive(ctx context.Context, sb models.Sandbox, now time
 		return err
 	}
 
+	// Deferred ahead of the unlock so it runs after it: a guest that answers again missed every link change while it was down,
+	// and a stop must not wait on its exec.
+	answered := false
+	defer func() {
+		if answered {
+			s.hostsRefreshed(ctx, sb.ID)
+		}
+	}()
 	unlock, ok := s.tryLock(sb.ID)
 	if !ok {
 		return nil
@@ -72,6 +80,7 @@ func (s *Service) reconcileLive(ctx context.Context, sb models.Sandbox, now time
 		if err := s.recordAnswered(sb.ID, status, report); err != nil {
 			return err
 		}
+		answered = true
 		current, err = s.cfg.Repo.Get(sb.ID)
 		if err != nil {
 			return err
