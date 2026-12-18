@@ -143,7 +143,7 @@ Both flags take a comma-separated list and can repeat. Opening a range changes w
 - **A policy still decides.** A sandbox reaches an opened address only when a rule of its policy allows it by a private address or prefix, such as `10.20.0.0/16` or `10.20.0.10`, or by a host name, such as `api.internal.example` or `suffix:internal.example`. `any`, `0.0.0.0/0` and `*` never reach an opened range. Deny rules match as usual, so a deny above the allow still wins.
 - **A sandbox without a policy keeps the whole floor.** Only a policy can reach an opened range.
 - **A sandbox cannot open a range.** Only the operator who starts the daemon can open one. A policy can only narrow what the host opened.
-- **Some ranges never open.** The daemon refuses to start when a range overlaps loopback (`127.0.0.0/8`), link-local and cloud metadata (`169.254.0.0/16`) or the sandbox subnet (`10.87.0.0/16`, so `10.0.0.0/8` is refused too). It also refuses an IPv6 range, and a range outside the floor, which a policy already reaches. The host's own addresses stay blocked inside an opened range.
+- **Some ranges never open.** The daemon refuses to start when a range overlaps loopback (`127.0.0.0/8`), link-local and cloud metadata (`169.254.0.0/16`), the sandbox subnet (`10.87.0.0/16`, so `10.0.0.0/8` is refused too) or the link range (`10.86.0.0/16`), where a linked sandbox reaches its targets. It also refuses an IPv6 range, and a range outside the floor, which a policy already reaches. The host's own addresses stay blocked inside an opened range.
 
 A name rule reaches an opened range whenever its name resolves there, so name only hosts whose DNS you trust, or allow the range by address. A drop of an opened address that no rule allows is logged with the rule `private`.
 

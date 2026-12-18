@@ -32,6 +32,7 @@ type Sandbox struct {
 	SecretEnv        map[string]string    `json:"secret_env,omitempty" doc:"The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable."`
 	Policy           string               `json:"policy,omitempty"`
 	Ports            []models.PortForward `json:"ports,omitempty"`
+	Links            []models.Link        `json:"links,omitempty"`
 	StopGraceSeconds int                  `json:"stop_grace_seconds" required:"false" doc:"How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30."`
 	StartedAt        time.Time            `json:"started_at,omitzero"`
 	CreatedAt        time.Time            `json:"created_at"`
@@ -110,6 +111,7 @@ func PublicSandbox(sb models.Sandbox) Sandbox {
 		SecretEnv:        sb.SecretEnv,
 		Policy:           sb.Policy,
 		Ports:            sb.Ports,
+		Links:            sb.Links,
 		StopGraceSeconds: int(sb.StopGrace() / time.Second),
 		StartedAt:        sb.StartedAt,
 		CreatedAt:        sb.CreatedAt,

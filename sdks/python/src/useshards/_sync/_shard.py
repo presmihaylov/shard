@@ -93,6 +93,7 @@ class Shard:
         vcpus: int | None = None,
         disk_mib: int | None = None,
         ports: Sequence[PortForward] | None = None,
+        links: Sequence[str] | None = None,
         swap_mib: int | None = None,
         stop_grace_seconds: int | None = None,
     ) -> Sandbox:
@@ -112,6 +113,7 @@ class Shard:
             vcpus=vcpus,
             disk_mib=disk_mib,
             ports=ports,
+            links=links,
             swap_mib=swap_mib,
             stop_grace_seconds=stop_grace_seconds,
         )

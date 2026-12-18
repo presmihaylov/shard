@@ -46,6 +46,8 @@ export interface CreateOptions {
   diskMiB?: number;
   /** The host ports to forward from the sandbox's first start; public is false when left out. */
   ports?: PortOptions[];
+  /** The sandboxes, by id or name, the new sandbox links. */
+  links?: string[];
   /** The swap file on the disk, which diskMiB counts; left out, 2048 MiB on firecracker and vz and none on gvisor, runc and sysbox, which refuse any but 0. */
   swapMiB?: number;
   /** The seconds every stop, forced remove and kill gives a process after SIGTERM before the kill, from 0 to 900; left out, 30. */
@@ -247,7 +249,7 @@ export class Snapshots {
 }
 
 function createBody(options: CreateOptions): CreateRequest {
-  const { image, snapshot, name, env, workdir, user, secrets, secretEnv, policy, memoryMiB, vcpus, diskMiB, ports, swapMiB, stopGraceSeconds } = options;
+  const { image, snapshot, name, env, workdir, user, secrets, secretEnv, policy, memoryMiB, vcpus, diskMiB, ports, links, swapMiB, stopGraceSeconds } = options;
   if ((image === undefined) === (snapshot === undefined)) {
     throw new TypeError("a sandbox is made from an image or a snapshot, exactly one of them");
   }
@@ -264,6 +266,7 @@ function createBody(options: CreateOptions): CreateRequest {
     policy: policy || undefined,
     resources: { memory_mib: memoryMiB, vcpus: vcpus ?? 0, disk_mib: diskMiB ?? 0, swap_mib: swapMiB },
     ports: ports?.length ? ports.map((each) => ({ host_port: each.hostPort, guest_port: each.guestPort, public: each.public || undefined })) : undefined,
+    links: links?.length ? [...links] : undefined,
     stop_grace_seconds: stopGraceSeconds,
   };
 }

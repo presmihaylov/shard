@@ -65,6 +65,7 @@ func (s *Service) ReconcileAll(ctx context.Context, sandboxes []models.Sandbox, 
 	if len(unguarded) > 0 {
 		return errors.Join(unguarded...)
 	}
+	s.dropAllGoneLinks(sandboxes, report)
 
 	// Host netfilter is the policy of record, and nothing re-applied it while the last daemon was down.
 	if running > 0 {
