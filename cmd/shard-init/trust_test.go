@@ -31,3 +31,25 @@ func TestTheTrustStoreReplacesTheImageRoots(t *testing.T) {
 		t.Fatalf("the trust store is still a symlink: %v, %v", info, err)
 	}
 }
+
+// A VM rewrites every file of the store at boot, so shard's copy and the anchor land even where the image has no such directory.
+func TestTheTrustStoreWritesItsOtherFiles(t *testing.T) {
+	root := t.TempDir()
+	trust := supervisor.Trust{
+		Path:   "/etc/ssl/certs/ca-certificates.crt",
+		Roots:  []byte("roots\nproxy-ca\n"),
+		Copy:   "/etc/shard/ca-certificates.crt",
+		Anchor: &supervisor.TrustFile{Path: "/usr/local/share/ca-certificates/shard-proxy-ca.crt", Data: []byte("proxy-ca\n")},
+	}
+	if err := writeTrustIn(root, trust); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]string{trust.Path: "roots\nproxy-ca\n", trust.Copy: "roots\nproxy-ca\n", trust.Anchor.Path: "proxy-ca\n"}
+	for guestPath, data := range want {
+		got, err := os.ReadFile(filepath.Join(root, guestPath))
+		if err != nil || string(got) != data {
+			t.Errorf("%s reads %q, %v; want %q", guestPath, got, err, data)
+		}
+	}
+}

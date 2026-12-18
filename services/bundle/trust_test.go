@@ -30,8 +30,7 @@ func envOf(t *testing.T, env []string, name string) string {
 	return ""
 }
 
-// A UBI image names its bundle in SSL_CERT_FILE and keeps it under /etc/pki, and the guest must go on reading
-// its own roots from that same path, with the proxy CA appended.
+// A UBI image's bundle under /etc/pki takes the proxy CA in place, as a client may still read it there directly.
 func TestBuildPlantsTheProxyCABesideTheImageRoots(t *testing.T) {
 	spec := newSpec(t)
 	if err := os.MkdirAll(filepath.Join(spec.RootFS, "etc/pki/tls/certs"), 0o755); err != nil {
@@ -42,22 +41,24 @@ func TestBuildPlantsTheProxyCABesideTheImageRoots(t *testing.T) {
 
 	b, got := build(t, spec, models.ImageConfig{Env: []string{"SSL_CERT_FILE=/etc/pki/tls/certs/ca-bundle.crt"}})
 
-	named := envOf(t, got.Process.Env, "SSL_CERT_FILE")
-	if named != "/etc/pki/tls/certs/ca-bundle.crt" {
-		t.Errorf("SSL_CERT_FILE moved to %q, want the path the image already reads", named)
-	}
 	for _, key := range bundle.TrustEnv {
-		if envOf(t, got.Process.Env, key) != named {
-			t.Errorf("%s does not point at %s: %v", key, named, got.Process.Env)
+		if envOf(t, got.Process.Env, key) != bundle.TrustPath {
+			t.Errorf("%s does not point at %s: %v", key, bundle.TrustPath, got.Process.Env)
 		}
 	}
 
-	merged := readFile(t, filepath.Join(b.Upper, named))
+	merged := readFile(t, filepath.Join(b.Upper, "etc/pki/tls/certs/ca-bundle.crt"))
 	if !strings.HasPrefix(merged, imageRoots) {
 		t.Errorf("the merged bundle lost the image roots:\n%s", merged)
 	}
 	if !strings.HasSuffix(merged, proxyCA) {
 		t.Errorf("the merged bundle does not end with the proxy CA:\n%s", merged)
+	}
+	if got := readFile(t, filepath.Join(b.Upper, bundle.TrustPath)); got != merged {
+		t.Errorf("shard's copy is not the merged bundle:\n%s", got)
+	}
+	if got := readFile(t, filepath.Join(b.Upper, "etc/pki/ca-trust/source/anchors/shard-proxy-ca.pem")); got != proxyCA {
+		t.Errorf("the update-ca-trust anchor is:\n%s", got)
 	}
 }
 
@@ -71,7 +72,7 @@ func TestBuildFindsTheDebianRootsWithoutAnEnv(t *testing.T) {
 
 	b, got := build(t, spec, models.ImageConfig{})
 
-	if envOf(t, got.Process.Env, "SSL_CERT_FILE") != "/etc/ssl/certs/ca-certificates.crt" {
+	if envOf(t, got.Process.Env, "SSL_CERT_FILE") != bundle.TrustPath {
 		t.Errorf("SSL_CERT_FILE = %v", got.Process.Env)
 	}
 	if got := readFile(t, filepath.Join(b.Upper, "etc/ssl/certs/ca-certificates.crt")); got != imageRoots+proxyCA {
@@ -92,10 +93,10 @@ func TestBuildPointsCurlAtTheMergedBundle(t *testing.T) {
 	b, got := build(t, spec, models.ImageConfig{Env: []string{"CURL_CA_BUNDLE=/cacert.pem"}})
 
 	named := slices.DeleteFunc(slices.Clone(got.Process.Env), func(entry string) bool { return !strings.HasPrefix(entry, "CURL_CA_BUNDLE=") })
-	if !slices.Equal(named, []string{"CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt"}) {
+	if !slices.Equal(named, []string{"CURL_CA_BUNDLE=" + bundle.TrustPath}) {
 		t.Errorf("CURL_CA_BUNDLE = %v, want the merged bundle once", named)
 	}
-	if got := readFile(t, filepath.Join(b.Upper, "etc/ssl/certs/ca-certificates.crt")); got != imageRoots+proxyCA {
+	if got := readFile(t, filepath.Join(b.Upper, bundle.TrustPath)); got != imageRoots+proxyCA {
 		t.Errorf("the merged bundle is:\n%s", got)
 	}
 }

@@ -60,7 +60,7 @@ func TestBuildTrustsTheRootsOnlyTheSeedHolds(t *testing.T) {
 
 	b, got := build(t, spec, models.ImageConfig{})
 
-	if envOf(t, got.Process.Env, "SSL_CERT_FILE") != "/etc/ssl/certs/ca-certificates.crt" {
+	if envOf(t, got.Process.Env, "SSL_CERT_FILE") != bundle.TrustPath {
 		t.Errorf("SSL_CERT_FILE = %v", got.Process.Env)
 	}
 	if got := readFile(t, filepath.Join(b.Upper, "etc/ssl/certs/ca-certificates.crt")); got != imageRoots+proxyCA {
@@ -246,7 +246,7 @@ func TestRootsTrustEndsTheBundleOnALineOfItsOwn(t *testing.T) {
 	if string(store.Roots) != imageRoots+proxyCA {
 		t.Errorf("the merged bundle is:\n%s", store.Roots)
 	}
-	if !slices.Contains(store.Env, "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt") {
+	if !slices.Contains(store.Env, "SSL_CERT_FILE="+bundle.TrustPath) {
 		t.Errorf("the store's env is %v", store.Env)
 	}
 }

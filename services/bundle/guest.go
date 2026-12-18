@@ -19,10 +19,10 @@ type ReadGuest func(rel string) ([]byte, fs.FileMode, error)
 // GuestPaths are the files a create checks in the guest: the user databases when it names a user, then the CA bundle candidates.
 func GuestPaths(env []string, user string) []string {
 	if user == "" {
-		return rootCandidates(env)
+		return rootCandidates(env, "")
 	}
 
-	return append(slices.Clone(userDatabases), rootCandidates(env)...)
+	return append(slices.Clone(userDatabases), rootCandidates(env, "")...)
 }
 
 // GuestTree copies the guest's files at paths into a temp tree, so the checks that read an image read the sandbox's own files; the caller removes it.

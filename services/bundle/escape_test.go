@@ -89,6 +89,36 @@ func TestTrustProxyRefusesAGuestSymlinkOutOfTheLayer(t *testing.T) {
 	}
 }
 
+// shard's copy and the anchor go into the layer too, so a guest link over either directory is refused the same way.
+func TestTrustProxyRefusesAGuestSymlinkOverItsOtherFiles(t *testing.T) {
+	for _, dir := range []string{"etc/shard", "usr/local/share/ca-certificates"} {
+		for name, link := range escapes {
+			t.Run(dir+"/"+name, func(t *testing.T) { refusesALinkOver(t, dir, link) })
+		}
+	}
+}
+
+// refusesALinkOver links dir in the layer out to a host directory, and checks a plant refuses and writes nothing there.
+func refusesALinkOver(t *testing.T, dir string, link func(host string) string) {
+	t.Helper()
+
+	b := built(t)
+	host := t.TempDir()
+	plantLink(t, filepath.Join(b.Upper, dir), link(host))
+
+	if err := b.TrustProxy([]byte(proxyCA)); err == nil {
+		t.Error("TrustProxy followed a guest symlink out of the writable layer")
+	}
+
+	written, err := os.ReadDir(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != 0 {
+		t.Errorf("TrustProxy wrote %v into a host directory through the guest's symlink", written)
+	}
+}
+
 // A link that stays inside the layer is the guest's own business, and the write lands where the guest reads it.
 func TestTrustProxyFollowsAGuestSymlinkInsideTheLayer(t *testing.T) {
 	b := built(t)

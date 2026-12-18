@@ -3,6 +3,8 @@ package firecracker
 import (
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -65,8 +67,8 @@ func TestASeededRecordResolvesAgainstTheSeedsFiles(t *testing.T) {
 	if r.Run.Trust == nil || r.Run.Trust.Path != "/etc/ssl/certs/ca-certificates.crt" || string(r.Run.Trust.Roots) != seedRoots+proxyCA {
 		t.Errorf("recorded trust %+v, want the seed's roots and the proxy CA", r.Run.Trust)
 	}
-	if !slices.Contains(r.Run.Env, "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt") {
-		t.Errorf("recorded env %v, want SSL_CERT_FILE on the seed's bundle", r.Run.Env)
+	if !slices.Contains(r.Run.Env, "SSL_CERT_FILE="+bundle.TrustPath) {
+		t.Errorf("recorded env %v, want SSL_CERT_FILE on shard's copy of the seed's bundle", r.Run.Env)
 	}
 
 	// A later policy attach reads the roots the create kept, as the image holds none.
@@ -89,4 +91,46 @@ func TestASeedWithoutRootsRefusesAProxyCA(t *testing.T) {
 	if _, err := seeded(r, spec, seedFiles(map[string]string{"etc/passwd": seedPasswd})); !errors.Is(err, bundle.ErrNoCABundle) {
 		t.Errorf("seeded = %v, want %v", err, bundle.ErrNoCABundle)
 	}
+}
+
+// A later grant reads the image's own bundle again, though SSL_CERT_FILE now names shard's copy, which the image never holds.
+func TestALaterTrustKeepsTheBundleTheImageNamed(t *testing.T) {
+	const own = "-----BEGIN CERTIFICATE-----\nown\n-----END CERTIFICATE-----\n"
+	for name, files := range map[string]map[string]string{
+		"alone":                   {"opt/certs/roots.pem": own},
+		"beside a default bundle": {"opt/certs/roots.pem": own, "etc/ssl/certs/ca-certificates.crt": seedRoots},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := models.SandboxSpec{ID: "sb-1", RootFS: imageWith(t, files), Env: []string{"SSL_CERT_FILE=/opt/certs/roots.pem"}, ProxyCA: []byte(proxyCA)}
+			r, err := recordOf(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := r.trust([]byte(proxyCA)); err != nil {
+				t.Fatalf("a later trust: %v", err)
+			}
+			if r.Run.Trust.Path != "/opt/certs/roots.pem" || string(r.Run.Trust.Roots) != own+proxyCA {
+				t.Errorf("a later trust holds %q at %s, want the image's own bundle and the proxy CA", r.Run.Trust.Roots, r.Run.Trust.Path)
+			}
+		})
+	}
+}
+
+// imageWith is an image rootfs that holds files, by path under its top.
+func imageWith(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	rootfs := t.TempDir()
+	for rel, content := range files {
+		full := filepath.Join(rootfs, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return rootfs
 }
