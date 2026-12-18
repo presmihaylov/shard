@@ -95,8 +95,8 @@ func TestGrantSecretPlantsThePlaceholderTheCAAndTheRecord(t *testing.T) {
 	}
 
 	trusted, _ := guestEnv(t, b, "SSL_CERT_FILE")
-	if trusted != "/etc/ssl/certs/ca-certificates.crt" {
-		t.Errorf("SSL_CERT_FILE = %q, want the path the image reads", trusted)
+	if trusted != bundle.TrustPath {
+		t.Errorf("SSL_CERT_FILE = %q, want shard's copy of the bundle", trusted)
 	}
 	merged, err := os.ReadFile(filepath.Join(b.Upper, trusted))
 	if err != nil {

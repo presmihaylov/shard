@@ -138,6 +138,14 @@ type RunSpec struct {
 type Trust struct {
 	Path  string `json:"path"`
 	Roots []byte `json:"roots"`
+	// Also are the store's other files: shard's copy of the roots, and the proxy CA where the image's own tool rebuilds Path from.
+	Also []TrustFile `json:"also,omitempty"`
+}
+
+// TrustFile is one file of the trust store, at its guest path.
+type TrustFile struct {
+	Path string `json:"path"`
+	Data []byte `json:"data"`
 }
 
 // Address is one IPv4 address the guest takes on its interface, with the default route behind it and the resolver files that name it.

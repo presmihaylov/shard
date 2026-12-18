@@ -211,7 +211,7 @@ func (r *record) trust(proxyCA []byte) error {
 		return err
 	}
 	r.Run.Env = runspec.MergeEnv(r.Run.Env, trust.Env)
-	r.Run.Trust = &supervisor.Trust{Path: trust.Path, Roots: trust.Roots}
+	r.Run.Trust = trust.Guest()
 
 	return nil
 }

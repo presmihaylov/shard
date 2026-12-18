@@ -674,7 +674,8 @@ func Run(t *testing.T, s Subject) {
 		if err := s.Provider.Start(t.Context(), spec.ID); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		if status, out := s.exec(t, spec.ID, models.ExecSpec{Argv: s.Shell("rm -rf /etc/ssl && ln -s " + host + " /etc/ssl")}); status.Code != 0 {
+		// shard's copy is where a plant reads the roots last, so the guest links it out with the image's bundle.
+		if status, out := s.exec(t, spec.ID, models.ExecSpec{Argv: s.Shell("rm -rf /etc/ssl /etc/shard && ln -s " + host + " /etc/ssl && ln -s " + host + " /etc/shard")}); status.Code != 0 {
 			t.Fatalf("the guest's link exited %d: %s", status.Code, out)
 		}
 		if err := s.Provider.Stop(t.Context(), spec.ID, stopGrace); err != nil {
@@ -690,6 +691,9 @@ func Run(t *testing.T, s Subject) {
 		}
 		if string(got) != "the host's own\n" {
 			t.Errorf("TrustProxy rewrote a host file through the guest's symlink: %q", got)
+		}
+		if _, err := os.Stat(path.Join(host, "ca-certificates.crt")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("TrustProxy wrote shard's copy through the guest's symlink: %v", err)
 		}
 	})
 

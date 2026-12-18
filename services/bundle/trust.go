@@ -12,11 +12,22 @@ import (
 	"strings"
 
 	"github.com/presmihaylov/shard/services/runspec"
+	"github.com/presmihaylov/shard/services/supervisor"
 )
 
 // TrustEnv names the variables a fronted sandbox has pointed at its merged CA bundle, so the guest's
 // libraries trust the proxy; curl reads CURL_CA_BUNDLE first, and the official curl image sets its own.
 var TrustEnv = []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE"}
+
+// TrustPath is shard's own copy of the merged bundle, which TrustEnv names: no package tool rebuilds it, as one rebuilds the image's.
+const TrustPath = "/etc/shard/ca-certificates.crt"
+
+// anchors is where each family's rebuild of its bundle reads a local CA from, so apt, apk or update-ca-trust keeps the proxy CA in.
+var anchors = map[string]string{
+	"/etc/ssl/certs/ca-certificates.crt": "/usr/local/share/ca-certificates/shard-proxy-ca.crt",
+	"/etc/pki/tls/certs/ca-bundle.crt":   "/etc/pki/ca-trust/source/anchors/shard-proxy-ca.pem",
+	"/etc/ssl/ca-bundle.pem":             "/etc/pki/trust/anchors/shard-proxy-ca.pem",
+}
 
 // ErrNoCABundle is an image tree with none of the roots the proxy CA joins, so no fronted sandbox can run on it.
 var ErrNoCABundle = errors.New("no CA bundle")
@@ -37,11 +48,34 @@ func TrustsUser(env []string) error {
 	return nil
 }
 
-// Store is the trust store of a fronted sandbox: the merged roots, the guest path the image reads them from, and the variables that point there.
+// Store is the trust store of a fronted sandbox: the merged roots, the guest path the image reads them from, and the variables that point at shard's copy.
 type Store struct {
 	Path  string
 	Roots []byte
 	Env   []string
+	// Anchor is where the image's own tool reads CA back in when it rebuilds Path, and empty for a bundle no known tool rebuilds.
+	Anchor string
+	CA     []byte
+}
+
+// Files are what a plant writes: the merged roots at the image's path and at TrustPath, and the proxy CA alone at the anchor.
+func (s Store) Files() []supervisor.TrustFile {
+	files := []supervisor.TrustFile{{Path: s.Path, Data: s.Roots}}
+	if s.Path != TrustPath {
+		files = append(files, supervisor.TrustFile{Path: TrustPath, Data: s.Roots})
+	}
+	if s.Anchor != "" {
+		files = append(files, supervisor.TrustFile{Path: s.Anchor, Data: s.CA})
+	}
+
+	return files
+}
+
+// Guest is the store as a VM's shard-init writes it at every boot.
+func (s Store) Guest() *supervisor.Trust {
+	files := s.Files()
+
+	return &supervisor.Trust{Path: files[0].Path, Roots: files[0].Data, Also: files[1:]}
 }
 
 // Roots is the CA bundle a tree holds before the proxy CA joins it, and its path there; no path is a tree with none.
@@ -94,16 +128,18 @@ func (r Roots) Trust(proxyCA []byte) (Store, error) {
 
 	trust := make([]string, 0, len(TrustEnv))
 	for _, key := range TrustEnv {
-		trust = append(trust, key+"="+r.Path)
+		trust = append(trust, key+"="+TrustPath)
 	}
 
-	return Store{Path: r.Path, Roots: merged, Env: trust}, nil
+	return Store{Path: r.Path, Roots: merged, Env: trust, Anchor: anchors[r.Path], CA: proxyCA}, nil
 }
 
 // plantTrust writes the merged store into layer, and says which variables point every client at it.
 func plantTrust(layer string, trust Store, shift idShift) ([]string, error) {
-	if err := writeLayer(layer, filepath.FromSlash(strings.TrimPrefix(trust.Path, "/")), trust.Roots, shift); err != nil {
-		return nil, err
+	for _, file := range trust.Files() {
+		if err := writeLayer(layer, filepath.FromSlash(strings.TrimPrefix(file.Path, "/")), file.Data, shift); err != nil {
+			return nil, err
+		}
 	}
 
 	return trust.Env, nil
@@ -133,14 +169,19 @@ func imageRoots(rootfs string, env []string) (string, []byte, error) {
 	return "", nil, fmt.Errorf("%w to add the proxy CA to; tried /%s", ErrNoCABundle, strings.Join(candidates, ", /"))
 }
 
-// rootCandidates is where a tree may keep its CA bundle, the one SSL_CERT_FILE names first.
+// rootCandidates is where a tree may keep its CA bundle, the one SSL_CERT_FILE names first; shard's own copy goes last, so a plant rewrites the image's too.
 func rootCandidates(env []string) []string {
 	candidates := slices.Clone(rootPaths)
-	if named := envValue(env, "SSL_CERT_FILE"); named != "" {
-		candidates = append([]string{strings.TrimPrefix(path.Clean("/"+named), "/")}, candidates...)
+	named := envValue(env, "SSL_CERT_FILE")
+	if named == "" {
+		return candidates
+	}
+	rel := strings.TrimPrefix(path.Clean("/"+named), "/")
+	if "/"+rel == TrustPath {
+		return append(candidates, rel)
 	}
 
-	return candidates
+	return append([]string{rel}, candidates...)
 }
 
 func envValue(env []string, name string) string {

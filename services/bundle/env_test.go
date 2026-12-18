@@ -144,17 +144,16 @@ func TestTrustProxyPlantsTheCALateAndNeverTwice(t *testing.T) {
 		t.Fatalf("TrustProxy: %v", err)
 	}
 
-	named := envOf(t, runtimeEnv(t, b), "SSL_CERT_FILE")
-	if named != "/etc/ssl/certs/ca-certificates.crt" {
-		t.Errorf("SSL_CERT_FILE = %q, want the path the image already reads", named)
-	}
 	for _, key := range bundle.TrustEnv {
-		if envOf(t, runtimeEnv(t, b), key) != named {
-			t.Errorf("%s does not point at %s", key, named)
+		if envOf(t, runtimeEnv(t, b), key) != bundle.TrustPath {
+			t.Errorf("%s does not point at %s", key, bundle.TrustPath)
 		}
 	}
-	if got := readFile(t, filepath.Join(b.Upper, named)); got != imageRoots+proxyCA {
-		t.Errorf("the merged bundle is:\n%s", got)
+	stores := []string{"etc/ssl/certs/ca-certificates.crt", bundle.TrustPath}
+	for _, store := range stores {
+		if got := readFile(t, filepath.Join(b.Upper, store)); got != imageRoots+proxyCA {
+			t.Errorf("the merged bundle at %s is:\n%s", store, got)
+		}
 	}
 
 	// Every later grant plants again, and it must re-merge from the image roots rather than append to its own output.
@@ -162,8 +161,10 @@ func TestTrustProxyPlantsTheCALateAndNeverTwice(t *testing.T) {
 		if err := b.TrustProxy([]byte(proxyCA)); err != nil {
 			t.Fatalf("TrustProxy %d: %v", plant, err)
 		}
-		if got := readFile(t, filepath.Join(b.Upper, named)); got != imageRoots+proxyCA {
-			t.Errorf("plant %d changed the merged bundle:\n%s", plant, got)
+		for _, store := range stores {
+			if got := readFile(t, filepath.Join(b.Upper, store)); got != imageRoots+proxyCA {
+				t.Errorf("plant %d changed the merged bundle at %s:\n%s", plant, store, got)
+			}
 		}
 	}
 }

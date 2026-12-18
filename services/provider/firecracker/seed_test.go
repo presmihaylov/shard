@@ -65,8 +65,8 @@ func TestASeededRecordResolvesAgainstTheSeedsFiles(t *testing.T) {
 	if r.Run.Trust == nil || r.Run.Trust.Path != "/etc/ssl/certs/ca-certificates.crt" || string(r.Run.Trust.Roots) != seedRoots+proxyCA {
 		t.Errorf("recorded trust %+v, want the seed's roots and the proxy CA", r.Run.Trust)
 	}
-	if !slices.Contains(r.Run.Env, "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt") {
-		t.Errorf("recorded env %v, want SSL_CERT_FILE on the seed's bundle", r.Run.Env)
+	if !slices.Contains(r.Run.Env, "SSL_CERT_FILE="+bundle.TrustPath) {
+		t.Errorf("recorded env %v, want SSL_CERT_FILE on shard's copy of the seed's bundle", r.Run.Env)
 	}
 
 	// A later policy attach reads the roots the create kept, as the image holds none.
