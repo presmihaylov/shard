@@ -62,6 +62,8 @@ type guestFiles struct {
 	hosts  map[string]string
 	users  []string
 	writes int
+	// irregular answers each read as shard-init answers a FIFO or a device, which it will not read.
+	irregular bool
 }
 
 func (g *guestFiles) serve(t *testing.T, p *fakeProvider) func(models.ExecSpec) (models.ExitStatus, error) {
@@ -79,6 +81,9 @@ func (g *guestFiles) serve(t *testing.T, p *fakeProvider) func(models.ExecSpec) 
 			g.writes++
 
 			return supervisor.WriteMessage(spec.Stdout, supervisor.FileReply{Stat: &models.FileStat{Type: models.FileRegular, Size: header.Size}})
+		}
+		if g.irregular {
+			return supervisor.WriteMessage(spec.Stdout, supervisor.FileReply{Error: "/etc/hosts is not a regular file", Code: supervisor.FileInvalid})
 		}
 		hosts, ok := g.hosts[p.execID]
 		if !ok {
@@ -206,6 +211,20 @@ func TestAHostsWriteThatFailsKeepsTheLinkAndARetryWritesIt(t *testing.T) {
 	}
 	if got := g.hosts[h.ids["agent1"]]; got != linkedHosts {
 		t.Errorf("after the retry agent1's hosts = %q, want %q", got, linkedHosts)
+	}
+}
+
+func TestAHostsFileTheGuestWillNotReadIsNeverReplaced(t *testing.T) {
+	h, g := runningLinkHost(t, []string{"agent1", "my_db"}, "agent1")
+	g.irregular = true
+
+	_, err := h.svc.AddLink(t.Context(), "agent1", "my_db")
+
+	if err == nil || !strings.Contains(err.Error(), "/etc/hosts") {
+		t.Errorf("link = %v, want the refused read of /etc/hosts", err)
+	}
+	if g.writes != 0 {
+		t.Errorf("the guest took %d writes, want none over a file it would not read", g.writes)
 	}
 }
 

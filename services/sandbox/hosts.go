@@ -97,9 +97,13 @@ func (s *Service) writeHosts(ctx context.Context, id string) error {
 
 		return s.cfg.Provider.Exec(ctx, id, spec)
 	}
-	current, _, err := supervisor.GuestFiles(ctx, asRoot, bundle.MaxGuestFile)("etc/hosts")
+	current, mode, err := supervisor.GuestFiles(ctx, asRoot, bundle.MaxGuestFile)("etc/hosts")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	// A file shard-init will not read reads as empty, and a put would rename a links-only file over it.
+	if err == nil && !mode.IsRegular() {
+		return errors.New("the guest's /etc/hosts is not a regular file, so shard leaves it as it is")
 	}
 	hosts := supervisor.WithHosts(current, linkHosts(nameOf(id, sb), sb.Links))
 	if bytes.Equal(hosts, current) {
