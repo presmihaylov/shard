@@ -247,6 +247,13 @@ func (s *session) exec(argv []string, tty bool) ending {
 	}
 
 	end := endingOf(attached.Exit)
+	// A gap in the output fails a command that passed, so a redirected dump is never taken as whole.
+	if attached.LostBytes > 0 {
+		s.tell(fmt.Sprintf("%d bytes of the output of the command in sandbox %s were lost before ssh read them", attached.LostBytes, ref), tty)
+		if end.signal == "" {
+			end.code = max(end.code, 1)
+		}
+	}
 	// Every shard-init from before sftp refuses the mode and exits 1 before a byte of the protocol, each in words of its own release.
 	if s.sftp && end.code != 0 && !out.any.Load() && s.ctx.Err() == nil {
 		s.tell(fmt.Sprintf("sftp did not start; if sandbox %s has run since before this shard release, its shard-init has no sftp: stop and start it, then connect again", ref), tty)

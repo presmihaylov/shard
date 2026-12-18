@@ -43,6 +43,8 @@ type fakeSandboxes struct {
 	// launching hears that a create waits on its launch, which ends when launched closes, as the provider reports the pid.
 	launching chan struct{}
 	launched  chan struct{}
+	// lost is the output the buffer dropped before the attach read it.
+	lost int64
 
 	mu       sync.Mutex
 	execs    []*fakeExec
@@ -125,7 +127,7 @@ func (f *fakeSandboxes) Attach(ctx context.Context, _, execID string, streams sa
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	return sandbox.Attached{Exit: e.exit}, nil
+	return sandbox.Attached{Exit: e.exit, LostBytes: f.lost}, nil
 }
 
 func (f *fakeSandboxes) ResizeExec(_ context.Context, _, execID string, size sandbox.TerminalSize) error {

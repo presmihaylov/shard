@@ -147,6 +147,34 @@ func TestAnExecRunsUnderShWithTheClientsEnvAndEndsWithItsExitStatus(t *testing.T
 	}
 }
 
+func TestOutputLostBeforeTheAttachReadItFailsACommandThatPassed(t *testing.T) {
+	fake := &fakeSandboxes{
+		command: func(_ *fakeExec, streams sandbox.Streams) models.ExitStatus {
+			write(t, streams.Stdout, "tail of the dump")
+
+			return models.ExitStatus{}
+		},
+		lost: 4096,
+	}
+	s := serve(t, fake, "root")
+
+	session, err := s.client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	session.Stderr = &stderr
+	err = session.Run("pg_dump app")
+
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) || exit.ExitStatus() != 1 {
+		t.Fatalf("Run = %v, want exit status 1 for a cut output", err)
+	}
+	if !strings.Contains(stderr.String(), "4096 bytes of the output") {
+		t.Errorf("stderr = %q, want it to say 4096 bytes were lost", stderr.String())
+	}
+}
+
 func TestASignalReachesTheCommandAndItsDeathClosesTheChannelWithExitSignal(t *testing.T) {
 	fake := &fakeSandboxes{command: func(e *fakeExec, streams sandbox.Streams) models.ExitStatus {
 		write(t, streams.Stdout, "ready\n")
