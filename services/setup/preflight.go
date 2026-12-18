@@ -145,6 +145,11 @@ func providerRequirements(ctx context.Context, h Host, l Local) *finding {
 			"Install them and run shard setup again.",
 		)
 	}
+	if l.Provider == GVisor {
+		if why, old := oldRunsc(ctx, h); old {
+			return providerFailed(why, "Replace it with runsc "+allowSUIDRelease+" or newer, or remove it so setup installs one.")
+		}
+	}
 	if l.Provider != Firecracker {
 		return nil
 	}

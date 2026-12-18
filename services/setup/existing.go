@@ -354,6 +354,12 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	if installed, ok := stableVersion(m.Version); ok && !newer(latest, installed) {
 		return s.UI.Print("", "Up to date: shard "+m.Version+".")
 	}
+	// Refused before any file is replaced, so the daemon that runs keeps the runsc it works with.
+	if m.Provider == GVisor {
+		if why, old := oldRunsc(ctx, h); old {
+			return fmt.Errorf("upgrade shard: %s Replace it with runsc %s or newer, then run shard setup again", why, allowSUIDRelease)
+		}
+	}
 
 	targets, err := upgradeTargets(h, m)
 	if err != nil {
