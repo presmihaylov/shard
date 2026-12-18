@@ -79,25 +79,29 @@ func TestSSHConfigCarriesTheRemoteAndNoSecret(t *testing.T) {
 		},
 	}
 	for name, args := range cases {
-		t.Run(name, func(t *testing.T) {
-			sshEnv(t)
-			var out bytes.Buffer
+		t.Run(name, func(t *testing.T) { checkRemoteConfig(t, args) })
+	}
+}
 
-			if err := (App{Version: "test", Out: &out}).Run(t.Context(), args(t)); err != nil {
-				t.Fatalf("ssh-config: %v", err)
-			}
+// checkRemoteConfig runs ssh-config with what args sets up and checks the ProxyCommand names the remote, with no password, and its own pin.
+func checkRemoteConfig(t *testing.T, args func(t *testing.T) []string) {
+	t.Helper()
+	sshEnv(t)
+	var out bytes.Buffer
 
-			printed := out.String()
-			if want := " --remote https://shard.example.com ssh-proxy -- %n\n"; !strings.Contains(printed, want) {
-				t.Errorf("ssh-config printed\n%s\nwant a ProxyCommand ending in %q", printed, want)
-			}
-			if strings.Contains(printed, "hunter2") || strings.Contains(printed, "--root") {
-				t.Errorf("ssh-config printed\n%s\nwith the password or a --root", printed)
-			}
-			if !strings.Contains(printed, "HostKeyAlias shard-remote-") || !strings.Contains(printed, "known_hosts-remote-") {
-				t.Errorf("ssh-config printed\n%s\nwant the pin of the remote", printed)
-			}
-		})
+	if err := (App{Version: "test", Out: &out}).Run(t.Context(), args(t)); err != nil {
+		t.Fatalf("ssh-config: %v", err)
+	}
+
+	printed := out.String()
+	if want := " --remote https://shard.example.com ssh-proxy -- %n\n"; !strings.Contains(printed, want) {
+		t.Errorf("ssh-config printed\n%s\nwant a ProxyCommand ending in %q", printed, want)
+	}
+	if strings.Contains(printed, "hunter2") || strings.Contains(printed, "--root") {
+		t.Errorf("ssh-config printed\n%s\nwith the password or a --root", printed)
+	}
+	if !strings.Contains(printed, "HostKeyAlias shard-remote-") || !strings.Contains(printed, "known_hosts-remote-") {
+		t.Errorf("ssh-config printed\n%s\nwant the pin of the remote", printed)
 	}
 }
 

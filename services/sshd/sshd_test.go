@@ -338,51 +338,52 @@ func TestTheSFTPSubsystemRunsShardInitAsTheSSHUserOverTheChannel(t *testing.T) {
 }
 
 func TestAnSFTPThatEndsBeforeItSpeaksSaysToStopAndStartTheSandbox(t *testing.T) {
+	t.Run("subsystem", func(t *testing.T) { checkOldInit(t, "subsystem", ssh.Marshal(struct{ Name string }{"sftp"}), true) })
+	t.Run("exec", func(t *testing.T) { checkOldInit(t, "exec", ssh.Marshal(struct{ Command string }{"false"}), false) })
+}
+
+// checkOldInit sends one request to a guest that exits 1 before a byte, and checks the hint comes only for sftp.
+func checkOldInit(t *testing.T, request string, payload []byte, wantHint bool) {
+	t.Helper()
 	const oldInit = "shard-init: -ready-file is required\n"
+	const hint = "if sandbox web1 has run since before this shard release, its shard-init has no sftp: stop and start it"
 	silent := func(_ *fakeExec, streams sandbox.Streams) models.ExitStatus {
 		write(t, streams.Stderr, oldInit)
 
 		return models.ExitStatus{Code: 1}
 	}
-	const hint = "if sandbox web1 has run since before this shard release, its shard-init has no sftp: stop and start it"
-
-	for _, tc := range []struct {
-		request  string
-		payload  []byte
-		wantHint bool
-	}{
-		{request: "subsystem", payload: ssh.Marshal(struct{ Name string }{"sftp"}), wantHint: true},
-		{request: "exec", payload: ssh.Marshal(struct{ Command string }{"false"})},
-	} {
-		t.Run(tc.request, func(t *testing.T) {
-			s := serve(t, &fakeSandboxes{command: silent}, "app")
-			// A raw channel, since ssh.Session waits only on a shell or an exec, never on a subsystem.
-			ch, reqs, err := s.client.OpenChannel("session", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if ok, err := ch.SendRequest(tc.request, true, tc.payload); !ok || err != nil {
-				t.Fatalf("%s = %v, %v", tc.request, ok, err)
-			}
-
-			stderr, err := io.ReadAll(ch.Stderr())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var status []byte
-			for req := range reqs {
-				if req.Type == "exit-status" {
-					status = req.Payload
-				}
-			}
-			if !bytes.Equal(status, ssh.Marshal(struct{ Status uint32 }{1})) {
-				t.Errorf("exit-status = %v, want the command's 1", status)
-			}
-			if got := string(stderr); !strings.HasPrefix(got, oldInit) || strings.Contains(got, hint) != tc.wantHint {
-				t.Errorf("stderr = %q, want the guest's own words, and the hint %v", got, tc.wantHint)
-			}
-		})
+	s := serve(t, &fakeSandboxes{command: silent}, "app")
+	// A raw channel, since ssh.Session waits only on a shell or an exec, never on a subsystem.
+	ch, reqs, err := s.client.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if ok, err := ch.SendRequest(request, true, payload); !ok || err != nil {
+		t.Fatalf("%s = %v, %v", request, ok, err)
+	}
+
+	stderr, err := io.ReadAll(ch.Stderr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := exitStatusOf(reqs); !bytes.Equal(status, ssh.Marshal(struct{ Status uint32 }{1})) {
+		t.Errorf("exit-status = %v, want the command's 1", status)
+	}
+	if got := string(stderr); !strings.HasPrefix(got, oldInit) || strings.Contains(got, hint) != wantHint {
+		t.Errorf("stderr = %q, want the guest's own words, and the hint %v", got, wantHint)
+	}
+}
+
+// exitStatusOf reads a raw channel's requests to their end and returns the payload of its exit-status.
+func exitStatusOf(reqs <-chan *ssh.Request) []byte {
+	var status []byte
+	for req := range reqs {
+		if req.Type == "exit-status" {
+			status = req.Payload
+		}
+	}
+
+	return status
 }
 
 // pipe is the attach's stdin and stdout as the one stream an sftp server speaks over.
@@ -395,37 +396,48 @@ func (pipe) Close() error { return nil }
 
 func TestAForwardToTheSandboxsLoopbackReachesTheSandboxsPort(t *testing.T) {
 	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
-		t.Run(host, func(t *testing.T) {
-			fake := &fakeSandboxes{dial: func(uint16) (net.Conn, error) {
-				guest, conn := net.Pipe()
-				go func() {
-					if _, err := io.Copy(guest, guest); err != nil && !gone(err) {
-						t.Errorf("echo: %v", err)
-					}
-				}()
+		t.Run(host, func(t *testing.T) { forwardEchoes(t, host) })
+	}
+}
 
-				return conn, nil
-			}}
-			s := serve(t, fake, "root")
+// echoDialer is a guest port that sends back every byte it reads.
+func echoDialer(t *testing.T) func(uint16) (net.Conn, error) {
+	t.Helper()
 
-			conn, err := s.client.Dial("tcp", net.JoinHostPort(host, "9222"))
-			if err != nil {
-				t.Fatal(err)
+	return func(uint16) (net.Conn, error) {
+		guest, conn := net.Pipe()
+		go func() {
+			if _, err := io.Copy(guest, guest); err != nil && !gone(err) {
+				t.Errorf("echo: %v", err)
 			}
-			if _, err := conn.Write([]byte("ping")); err != nil {
-				t.Fatal(err)
-			}
-			got := make([]byte, 4)
-			if _, err := io.ReadFull(conn, got); err != nil || string(got) != "ping" {
-				t.Fatalf("read %q, %v; want the echo", got, err)
-			}
-			if err := conn.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if got := fake.dials(); !slices.Equal(got, []uint16{9222}) {
-				t.Errorf("dialed %v, want 9222", got)
-			}
-		})
+		}()
+
+		return conn, nil
+	}
+}
+
+// forwardEchoes dials host:9222 through the session and checks the guest's port 9222 echoes the bytes.
+func forwardEchoes(t *testing.T, host string) {
+	t.Helper()
+	fake := &fakeSandboxes{dial: echoDialer(t)}
+	s := serve(t, fake, "root")
+
+	conn, err := s.client.Dial("tcp", net.JoinHostPort(host, "9222"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(conn, got); err != nil || string(got) != "ping" {
+		t.Fatalf("read %q, %v; want the echo", got, err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.dials(); !slices.Equal(got, []uint16{9222}) {
+		t.Errorf("dialed %v, want 9222", got)
 	}
 }
 
@@ -513,19 +525,23 @@ func TestAClosedForwardStopsWaitingOnAGuestThatStoppedReading(t *testing.T) {
 
 func TestAForwardToAnyOtherHostIsRefusedWithoutADial(t *testing.T) {
 	for _, host := range []string{"db.internal", "10.0.0.5", "example.com", "0.0.0.0"} {
-		t.Run(host, func(t *testing.T) {
-			fake := &fakeSandboxes{}
-			s := serve(t, fake, "root")
+		t.Run(host, func(t *testing.T) { forwardRefused(t, host) })
+	}
+}
 
-			_, err := s.client.Dial("tcp", net.JoinHostPort(host, "5432"))
-			var refused *ssh.OpenChannelError
-			if !errors.As(err, &refused) || refused.Reason != ssh.Prohibited || !strings.Contains(refused.Message, "use localhost") {
-				t.Fatalf("Dial = %v, want a prohibited open that names localhost", err)
-			}
-			if got := fake.dials(); len(got) != 0 {
-				t.Errorf("dialed %v for a refused host", got)
-			}
-		})
+// forwardRefused dials host:5432 through the session and checks the open is prohibited before any dial.
+func forwardRefused(t *testing.T, host string) {
+	t.Helper()
+	fake := &fakeSandboxes{}
+	s := serve(t, fake, "root")
+
+	_, err := s.client.Dial("tcp", net.JoinHostPort(host, "5432"))
+	var refused *ssh.OpenChannelError
+	if !errors.As(err, &refused) || refused.Reason != ssh.Prohibited || !strings.Contains(refused.Message, "use localhost") {
+		t.Fatalf("Dial = %v, want a prohibited open that names localhost", err)
+	}
+	if got := fake.dials(); len(got) != 0 {
+		t.Errorf("dialed %v for a refused host", got)
 	}
 }
 
