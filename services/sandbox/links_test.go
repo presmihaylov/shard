@@ -152,13 +152,15 @@ func TestAddLinkOfALinkItHoldsAnswersItAndChangesNothing(t *testing.T) {
 	}
 }
 
+type refusedLinkCase struct {
+	name           string
+	source, target string
+	failed         string
+	check          func(error) bool
+}
+
 func TestAddLinkRefusesWhatCannotBeLinked(t *testing.T) {
-	cases := []struct {
-		name           string
-		source, target string
-		failed         string
-		check          func(error) bool
-	}{
+	cases := []refusedLinkCase{
 		{"itself", "agent1", "agent1", "", isRequestError},
 		{"a target that does not exist", "agent1", "ghost", "", isRequestError},
 		{"a target that failed", "agent1", "web1", "web1", isFailed},
@@ -166,24 +168,28 @@ func TestAddLinkRefusesWhatCannotBeLinked(t *testing.T) {
 		{"a source that does not exist", "ghost", "web1", "", func(err error) bool { return errors.Is(err, sandboxstate.ErrNotFound) }},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newLinkHost(t, "agent1", "web1")
-			if tc.failed != "" {
-				h.fail(t, tc.failed)
-			}
+		t.Run(tc.name, func(t *testing.T) { refuseLink(t, tc) })
+	}
+}
 
-			_, err := h.svc.AddLink(t.Context(), tc.source, tc.target)
+// refuseLink makes the link the case names and checks it is refused, with nothing left on the record or the seam.
+func refuseLink(t *testing.T, tc refusedLinkCase) {
+	t.Helper()
+	h := newLinkHost(t, "agent1", "web1")
+	if tc.failed != "" {
+		h.fail(t, tc.failed)
+	}
 
-			if !tc.check(err) {
-				t.Fatalf("link %s to %s = %v, want it refused", tc.source, tc.target, err)
-			}
-			if got := h.links(t, "agent1"); len(got) != 0 {
-				t.Errorf("a refused link left %+v on the record", got)
-			}
-			if got := h.heard.told(); len(got) != 0 {
-				t.Errorf("the seam heard %v of a refused link", got)
-			}
-		})
+	_, err := h.svc.AddLink(t.Context(), tc.source, tc.target)
+
+	if !tc.check(err) {
+		t.Fatalf("link %s to %s = %v, want it refused", tc.source, tc.target, err)
+	}
+	if got := h.links(t, "agent1"); len(got) != 0 {
+		t.Errorf("a refused link left %+v on the record", got)
+	}
+	if got := h.heard.told(); len(got) != 0 {
+		t.Errorf("the seam heard %v of a refused link", got)
 	}
 }
 
@@ -448,31 +454,32 @@ func TestCreateWithLinksRecordsThemAndTellsTheSeam(t *testing.T) {
 }
 
 func TestCreateRefusesLinksBeforeBuildingAnything(t *testing.T) {
-	cases := []struct {
-		name  string
-		links func(web string) []string
-	}{
-		{"a target that does not exist", func(string) []string { return []string{"ghost"} }},
-		{"a target named twice", func(string) []string { return []string{"web1", "web1"} }},
-		{"a target named by name and by id", func(web string) []string { return []string{"web1", web} }},
-		{"an empty target", func(string) []string { return []string{""} }},
+	cases := map[string]func(web string) []string{
+		"a target that does not exist":     func(string) []string { return []string{"ghost"} },
+		"a target named twice":             func(string) []string { return []string{"web1", "web1"} },
+		"a target named by name and by id": func(web string) []string { return []string{"web1", web} },
+		"an empty target":                  func(string) []string { return []string{""} },
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newLinkHost(t, "web1")
-			req := alpine()
-			req.Links = tc.links(h.ids["web1"])
+	for name, links := range cases {
+		t.Run(name, func(t *testing.T) { refuseCreateLinks(t, links) })
+	}
+}
 
-			_, err := h.svc.Create(t.Context(), req)
+// refuseCreateLinks creates a sandbox with the links the case names beside web1 and checks the create is refused before any record.
+func refuseCreateLinks(t *testing.T, links func(web string) []string) {
+	t.Helper()
+	h := newLinkHost(t, "web1")
+	req := alpine()
+	req.Links = links(h.ids["web1"])
 
-			if !isRequestError(err) {
-				t.Fatalf("create = %v, want a request error", err)
-			}
-			left, err := h.repo.List()
-			if err != nil || len(left) != 1 {
-				t.Errorf("a refused create left %d records (%v), want web1 alone", len(left), err)
-			}
-		})
+	_, err := h.svc.Create(t.Context(), req)
+
+	if !isRequestError(err) {
+		t.Fatalf("create = %v, want a request error", err)
+	}
+	left, err := h.repo.List()
+	if err != nil || len(left) != 1 {
+		t.Errorf("a refused create left %d records (%v), want web1 alone", len(left), err)
 	}
 }
 

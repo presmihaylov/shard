@@ -54,30 +54,36 @@ func TestLinkListAnswersNoLinksAsAnArray(t *testing.T) {
 	}
 }
 
+type linkRefusalCase struct {
+	name, method, path string
+	err                error
+	status             int
+	code, message      string
+}
+
 func TestLinkRefusalsAnswerTheirCodes(t *testing.T) {
-	for _, tc := range []struct {
-		name, method, path string
-		err                error
-		status             int
-		code, message      string
-	}{
+	for _, tc := range []linkRefusalCase{
 		{"a target the sandbox holds no link to", http.MethodDelete, "/v0/sandboxes/agent1/links/web1", &sandbox.LinkNotFoundError{Sandbox: "agent1", Target: "web1"}, http.StatusNotFound, "not_found", "sandbox agent1 holds no link to web1: shard link list agent1 lists its links"},
 		{"a target that does not exist", http.MethodPut, "/v0/sandboxes/agent1/links/ghost", &sandbox.RequestError{Err: errors.New("sandbox ghost does not exist")}, http.StatusBadRequest, "invalid_request", "sandbox ghost does not exist"},
 		{"a target that failed", http.MethodPut, "/v0/sandboxes/agent1/links/web1", &sandbox.StateError{Sandbox: "web1", State: models.StateFailed, Code: models.CodeSandboxFailed}, http.StatusConflict, "sandbox_failed", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := seed(t)
-			s.verbs.err = tc.err
+		t.Run(tc.name, func(t *testing.T) { answerRefusal(t, tc) })
+	}
+}
 
-			status, got := send(t, s.server, tc.method, tc.path, "")
-			refusal := errorOf(t, got)
-			if status != tc.status || refusal.code != tc.code {
-				t.Errorf("%s %s answered %d %v, want %d %s", tc.method, tc.path, status, got, tc.status, tc.code)
-			}
-			if tc.message != "" && refusal.message != tc.message {
-				t.Errorf("%s %s answered %q, want %q", tc.method, tc.path, refusal.message, tc.message)
-			}
-		})
+// answerRefusal sends the case's request to a server whose verbs refuse with its error, and checks the status, code and message.
+func answerRefusal(t *testing.T, tc linkRefusalCase) {
+	t.Helper()
+	s := seed(t)
+	s.verbs.err = tc.err
+
+	status, got := send(t, s.server, tc.method, tc.path, "")
+	refusal := errorOf(t, got)
+	if status != tc.status || refusal.code != tc.code {
+		t.Errorf("%s %s answered %d %v, want %d %s", tc.method, tc.path, status, got, tc.status, tc.code)
+	}
+	if tc.message != "" && refusal.message != tc.message {
+		t.Errorf("%s %s answered %q, want %q", tc.method, tc.path, refusal.message, tc.message)
 	}
 }
 
