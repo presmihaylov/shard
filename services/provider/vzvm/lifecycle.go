@@ -238,7 +238,13 @@ func (r *record) roots(proxyCA []byte) (bundle.Store, error) {
 		return r.Roots.Trust(proxyCA)
 	}
 
-	return bundle.Trust(r.RootFS, r.Run.Env, proxyCA)
+	// The variables name shard's copy after a plant, so the image path that plant read comes from its trust.
+	planted := ""
+	if r.Run.Trust != nil {
+		planted = r.Run.Trust.Path
+	}
+
+	return bundle.Trust(r.RootFS, planted, r.Run.Env, proxyCA)
 }
 
 // Start sets the guest up for its processes, over a VM booted again on the disk the stop kept when the last one is gone.

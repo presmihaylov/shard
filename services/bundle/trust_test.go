@@ -30,8 +30,7 @@ func envOf(t *testing.T, env []string, name string) string {
 	return ""
 }
 
-// A UBI image names its bundle in SSL_CERT_FILE and keeps it under /etc/pki, and the guest must go on reading
-// its own roots from that same path, with the proxy CA appended; the variables name shard's copy of it.
+// A UBI image's bundle under /etc/pki takes the proxy CA in place, as a client may still read it there directly.
 func TestBuildPlantsTheProxyCABesideTheImageRoots(t *testing.T) {
 	spec := newSpec(t)
 	if err := os.MkdirAll(filepath.Join(spec.RootFS, "etc/pki/tls/certs"), 0o755); err != nil {

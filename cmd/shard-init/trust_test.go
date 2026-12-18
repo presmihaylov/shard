@@ -36,21 +36,20 @@ func TestTheTrustStoreReplacesTheImageRoots(t *testing.T) {
 func TestTheTrustStoreWritesItsOtherFiles(t *testing.T) {
 	root := t.TempDir()
 	trust := supervisor.Trust{
-		Path:  "/etc/ssl/certs/ca-certificates.crt",
-		Roots: []byte("roots\nproxy-ca\n"),
-		Also: []supervisor.TrustFile{
-			{Path: "/etc/shard/ca-certificates.crt", Data: []byte("roots\nproxy-ca\n")},
-			{Path: "/usr/local/share/ca-certificates/shard-proxy-ca.crt", Data: []byte("proxy-ca\n")},
-		},
+		Path:   "/etc/ssl/certs/ca-certificates.crt",
+		Roots:  []byte("roots\nproxy-ca\n"),
+		Copy:   "/etc/shard/ca-certificates.crt",
+		Anchor: &supervisor.TrustFile{Path: "/usr/local/share/ca-certificates/shard-proxy-ca.crt", Data: []byte("proxy-ca\n")},
 	}
 	if err := writeTrustIn(root, trust); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, file := range append([]supervisor.TrustFile{{Path: trust.Path, Data: trust.Roots}}, trust.Also...) {
-		got, err := os.ReadFile(filepath.Join(root, file.Path))
-		if err != nil || string(got) != string(file.Data) {
-			t.Errorf("%s reads %q, %v; want %q", file.Path, got, err, file.Data)
+	want := map[string]string{trust.Path: "roots\nproxy-ca\n", trust.Copy: "roots\nproxy-ca\n", trust.Anchor.Path: "proxy-ca\n"}
+	for guestPath, data := range want {
+		got, err := os.ReadFile(filepath.Join(root, guestPath))
+		if err != nil || string(got) != data {
+			t.Errorf("%s reads %q, %v; want %q", guestPath, got, err, data)
 		}
 	}
 }

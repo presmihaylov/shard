@@ -1228,12 +1228,8 @@ func TestCreateHandsAFrontedGuestTheMergedTrustStore(t *testing.T) {
 	}
 	var r struct {
 		Run struct {
-			Env   []string `json:"env"`
-			Trust struct {
-				Path  string                 `json:"path"`
-				Roots []byte                 `json:"roots"`
-				Also  []supervisor.TrustFile `json:"also"`
-			} `json:"trust"`
+			Env   []string         `json:"env"`
+			Trust supervisor.Trust `json:"trust"`
 		} `json:"run"`
 	}
 	if err := json.Unmarshal(blob, &r); err != nil {
@@ -1243,12 +1239,9 @@ func TestCreateHandsAFrontedGuestTheMergedTrustStore(t *testing.T) {
 		t.Errorf("the record's trust = %q at %q, want the image roots then the proxy CA at the image path", r.Run.Trust.Roots, r.Run.Trust.Path)
 	}
 	// shard's copy is what the variables name, and the anchor is what update-ca-certificates reads back in.
-	also := []supervisor.TrustFile{
-		{Path: bundle.TrustPath, Data: []byte("image-roots\nproxy-ca\n")},
-		{Path: "/usr/local/share/ca-certificates/shard-proxy-ca.crt", Data: []byte("proxy-ca\n")},
-	}
-	if !reflect.DeepEqual(r.Run.Trust.Also, also) {
-		t.Errorf("the record's other trust files = %+v, want %+v", r.Run.Trust.Also, also)
+	anchor := &supervisor.TrustFile{Path: "/usr/local/share/ca-certificates/shard-proxy-ca.crt", Data: []byte("proxy-ca\n")}
+	if r.Run.Trust.Copy != bundle.TrustPath || !reflect.DeepEqual(r.Run.Trust.Anchor, anchor) {
+		t.Errorf("the record's copy is at %q and its anchor is %+v, want %s and %+v", r.Run.Trust.Copy, r.Run.Trust.Anchor, bundle.TrustPath, anchor)
 	}
 	for _, key := range bundle.TrustEnv {
 		if !slices.Contains(r.Run.Env, key+"="+bundle.TrustPath) {

@@ -1,6 +1,7 @@
 package bundle_test
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/bundle"
+	"github.com/presmihaylov/shard/services/supervisor"
 )
 
 // family is one distro's trust store: the bundle its tool rebuilds, and the directory of local CAs that tool reads back in.
@@ -21,8 +23,9 @@ var families = map[string]family{
 	"suse":              {"etc/ssl/ca-bundle.pem", "etc/pki/trust/anchors"},
 }
 
-// rebuild does what update-ca-certificates and update-ca-trust do to the upper layer: the bundle becomes the
-// distro's roots and every local CA, and nothing else that was in it before.
+const ownRoots = "-----BEGIN CERTIFICATE-----\nthe-image's-own\n-----END CERTIFICATE-----\n"
+
+// rebuild leaves only the distro's roots and its local anchors in the bundle, as update-ca-certificates does.
 func rebuild(t *testing.T, upper string, f family) string {
 	t.Helper()
 
@@ -40,29 +43,56 @@ func rebuild(t *testing.T, upper string, f family) string {
 	return rebuilt.String()
 }
 
+// frontedImage builds a fronted bundle over an image that holds files, by path under its top, and sets env.
+func frontedImage(t *testing.T, files map[string]string, env ...string) (bundle.Bundle, []string) {
+	t.Helper()
+
+	spec := newSpec(t)
+	for rel, content := range files {
+		if err := os.MkdirAll(filepath.Join(spec.RootFS, filepath.Dir(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(spec.RootFS, rel), content)
+	}
+	spec.ProxyCA = []byte(proxyCA)
+	b, got := build(t, spec, models.ImageConfig{Env: env})
+
+	return b, got.Process.Env
+}
+
+// trustsTheProxy checks that every trust variable names a file in the layer that holds the proxy CA.
+func trustsTheProxy(t *testing.T, upper string, env []string) {
+	t.Helper()
+
+	for _, key := range bundle.TrustEnv {
+		named := envOf(t, env, key)
+		if store := readFile(t, filepath.Join(upper, named)); !strings.Contains(store, proxyCA) {
+			t.Errorf("$%s names %s, which does not hold the proxy CA:\n%s", key, named, store)
+		}
+	}
+}
+
+// holds checks that each guest path in the layer reads want.
+func holds(t *testing.T, upper, want string, guestPaths ...string) {
+	t.Helper()
+
+	for _, guestPath := range guestPaths {
+		if got := readFile(t, filepath.Join(upper, guestPath)); got != want {
+			t.Errorf("%s is:\n%s\nwant:\n%s", guestPath, got, want)
+		}
+	}
+}
+
 // An agent's apt-get install ca-certificates or apk add curl rebuilds the image's bundle, and every client must still trust the proxy after it.
 func TestARebuiltBundleStillTrustsTheProxy(t *testing.T) {
 	for name, f := range families {
 		t.Run(name, func(t *testing.T) {
-			spec := newSpec(t)
-			if err := os.MkdirAll(filepath.Join(spec.RootFS, filepath.Dir(f.bundle)), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			write(t, filepath.Join(spec.RootFS, f.bundle), imageRoots)
-			spec.ProxyCA = []byte(proxyCA)
-			b, got := build(t, spec, models.ImageConfig{})
+			b, env := frontedImage(t, map[string]string{f.bundle: imageRoots})
 
-			rebuilt := rebuild(t, b.Upper, f)
-
-			if !strings.Contains(rebuilt, proxyCA) {
+			if rebuilt := rebuild(t, b.Upper, f); !strings.Contains(rebuilt, proxyCA) {
 				t.Errorf("the rebuilt %s lost the proxy CA, so a client that reads only the system store fails:\n%s", f.bundle, rebuilt)
 			}
-			for _, key := range bundle.TrustEnv {
-				named := envOf(t, got.Process.Env, key)
-				if store := readFile(t, filepath.Join(b.Upper, named)); !strings.Contains(store, proxyCA) {
-					t.Errorf("$%s names %s, which the rebuild left without the proxy CA:\n%s", key, named, store)
-				}
-			}
+			trustsTheProxy(t, b.Upper, env)
 		})
 	}
 }
@@ -82,38 +112,28 @@ func TestAGrantAfterARebuildReadsTheRebuiltBundle(t *testing.T) {
 		t.Fatalf("TrustProxy after the rebuild: %v", err)
 	}
 
-	for _, store := range []string{f.bundle, bundle.TrustPath} {
-		got := readFile(t, filepath.Join(b.Upper, store))
-		if got != rebuilt {
-			t.Errorf("%s after the grant is:\n%s\nwant the rebuilt bundle:\n%s", store, got, rebuilt)
-		}
-		if strings.Count(got, proxyCA) != 1 {
-			t.Errorf("%s holds the proxy CA %d times", store, strings.Count(got, proxyCA))
-		}
+	holds(t, b.Upper, rebuilt, f.bundle, bundle.TrustPath)
+	if strings.Count(rebuilt, proxyCA) != 1 {
+		t.Errorf("the rebuilt bundle holds the proxy CA %d times", strings.Count(rebuilt, proxyCA))
 	}
 }
 
-// An image whose only bundle is the one its SSL_CERT_FILE names loses that name to shard's copy, so a later grant reads the copy.
-func TestAGrantOnAnImageWithABundleOfItsOwnReadsShardsCopy(t *testing.T) {
-	spec := newSpec(t)
-	if err := os.MkdirAll(filepath.Join(spec.RootFS, "opt/certs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(spec.RootFS, "opt/certs/roots.pem"), imageRoots)
-	spec.ProxyCA = []byte(proxyCA)
-	b, _ := build(t, spec, models.ImageConfig{Env: []string{"SSL_CERT_FILE=/opt/certs/roots.pem"}})
+// A later grant reads the bundle the image's SSL_CERT_FILE named, though the variable now names shard's copy and a default bundle may sit beside it.
+func TestALaterGrantKeepsTheBundleTheImageNamed(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"alone":                   {"opt/certs/roots.pem": ownRoots},
+		"beside a default bundle": {"opt/certs/roots.pem": ownRoots, "etc/ssl/certs/ca-certificates.crt": imageRoots},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := frontedImage(t, files, "SSL_CERT_FILE=/opt/certs/roots.pem")
 
-	if err := b.TrustProxy([]byte(proxyCA)); err != nil {
-		t.Fatalf("TrustProxy: %v", err)
-	}
+			if err := b.TrustProxy([]byte(proxyCA)); err != nil {
+				t.Fatalf("a later TrustProxy: %v", err)
+			}
 
-	if got := envOf(t, runtimeEnv(t, b), "SSL_CERT_FILE"); got != bundle.TrustPath {
-		t.Errorf("SSL_CERT_FILE = %q, want %s", got, bundle.TrustPath)
-	}
-	for _, store := range []string{"opt/certs/roots.pem", bundle.TrustPath} {
-		if got := readFile(t, filepath.Join(b.Upper, store)); got != imageRoots+proxyCA {
-			t.Errorf("%s is:\n%s", store, got)
-		}
+			holds(t, b.Upper, ownRoots+proxyCA, "opt/certs/roots.pem", bundle.TrustPath)
+			trustsTheProxy(t, b.Upper, runtimeEnv(t, b))
+		})
 	}
 }
 
@@ -125,10 +145,27 @@ func TestABundleOfItsOwnGetsNoAnchor(t *testing.T) {
 	}
 
 	var paths []string
-	for _, file := range store.Files() {
+	for _, file := range store.Guest().Files() {
 		paths = append(paths, file.Path)
 	}
 	if want := []string{"/opt/certs/roots.pem", bundle.TrustPath}; strings.Join(paths, " ") != strings.Join(want, " ") {
 		t.Errorf("the store writes %v, want %v", paths, want)
+	}
+}
+
+// A VM's setup is one message under supervisor.MaxPayload, so the merged roots cross it once however many paths they go to.
+func TestAVMSetupCarriesALargeBundleOnce(t *testing.T) {
+	large := strings.Repeat(imageRoots, (400<<10)/len(imageRoots))
+	store, err := bundle.Roots{Path: "/etc/ssl/certs/ca-certificates.crt", PEM: []byte(large)}.Trust([]byte(proxyCA))
+	if err != nil {
+		t.Fatalf("Trust: %v", err)
+	}
+
+	setup := supervisor.Setup{Trust: store.Guest()}
+	if err := supervisor.WriteMessage(io.Discard, supervisor.Message{Kind: supervisor.KindSetup, Setup: &setup}); err != nil {
+		t.Errorf("the setup of a %d KiB bundle: %v", len(large)>>10, err)
+	}
+	if len(setup.Trust.Files()) != 3 {
+		t.Errorf("the setup writes %d files, want the bundle, shard's copy and the anchor", len(setup.Trust.Files()))
 	}
 }

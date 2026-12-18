@@ -120,13 +120,17 @@ func (s *Service) Build(spec models.SandboxSpec) (Bundle, error) {
 		return Bundle{}, err
 	}
 
-	var runtimeSpec *specs.Spec
+	var (
+		runtimeSpec *specs.Spec
+		planted     string
+	)
 	err = withGuest(b, spec, func(guest, name string) error {
 		if spec.ProxyCA != nil {
-			store, err := trustIn(guest, name, spec.Env, spec.ProxyCA)
+			store, err := trustIn(guest, name, rootCandidates(spec.Env, ""), spec.ProxyCA)
 			if err != nil {
 				return err
 			}
+			planted = store.Path
 			trust, err := plantTrust(b.Upper, store, idShift{})
 			if err != nil {
 				return err
@@ -140,6 +144,9 @@ func (s *Service) Build(spec models.SandboxSpec) (Bundle, error) {
 	})
 	if err != nil {
 		return Bundle{}, err
+	}
+	if planted != "" {
+		runtimeSpec.Annotations[trustAnnotation] = planted
 	}
 
 	if err := b.writeSpec(runtimeSpec); err != nil {

@@ -138,14 +138,29 @@ type RunSpec struct {
 type Trust struct {
 	Path  string `json:"path"`
 	Roots []byte `json:"roots"`
-	// Also are the store's other files: shard's copy of the roots, and the proxy CA where the image's own tool rebuilds Path from.
-	Also []TrustFile `json:"also,omitempty"`
+	// Copy is shard's own path for Roots, which the trust variables name; the roots cross the wire once, under a 1 MiB bound.
+	Copy string `json:"copy,omitempty"`
+	// Anchor is the proxy CA alone, where the image's own tool reads it back in when it rebuilds Path.
+	Anchor *TrustFile `json:"anchor,omitempty"`
 }
 
 // TrustFile is one file of the trust store, at its guest path.
 type TrustFile struct {
 	Path string `json:"path"`
 	Data []byte `json:"data"`
+}
+
+// Files are what the store writes: Roots at Path and at Copy, then the anchor; a record from before Copy writes Path alone.
+func (t Trust) Files() []TrustFile {
+	files := []TrustFile{{Path: t.Path, Data: t.Roots}}
+	if t.Copy != "" {
+		files = append(files, TrustFile{Path: t.Copy, Data: t.Roots})
+	}
+	if t.Anchor != nil {
+		files = append(files, *t.Anchor)
+	}
+
+	return files
 }
 
 // Address is one IPv4 address the guest takes on its interface, with the default route behind it and the resolver files that name it.
