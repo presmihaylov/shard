@@ -373,7 +373,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 	spec := models.SandboxSpec{ID: id, Name: req.Name, StateDir: claim.dir, Network: claim.net, Resources: src.Resources}
 	if err := s.cfg.Provider.Fork(ctx, source, spec); err != nil {
 		if ctx.Err() == nil {
-			return models.Sandbox{}, imageGone(nameOf(source, src), src.Image, src.Digest, "fork", diskRefused(err))
+			return models.Sandbox{}, imageGone(nameOf(source, src), src.Image, src.Digest, "fork", diskRefused(callerNamed(err, nameOf(source, src))))
 		}
 		// An interrupt kills the restore process, not what it may already have restored, and only stop ends a sandbox, so a fork that may run is kept.
 		probe, perr := s.status(context.WithoutCancel(ctx), id, "fork")

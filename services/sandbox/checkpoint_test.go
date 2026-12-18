@@ -793,6 +793,29 @@ func TestForkGivesBackWhatItClaimedWhenTheRestoreFails(t *testing.T) {
 	}
 }
 
+// A restore macOS denied on a locked Mac names the source as the caller knows it, gives back the fork's claims, and leaves the source running.
+func TestAForkDeniedOnALockedMacNamesTheSourceAndGivesBackWhatItClaimed(t *testing.T) {
+	r := &recorder{}
+	svc, l := newService(t, r, forkSource())
+	l.provider.forkErr = &models.CheckpointLockedSessionError{Sandbox: "sandbox1", Provider: "fake", Verb: models.VerbFork, Seen: true, Err: errors.New("the shim exited before its socket answered")}
+
+	_, err := svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"})
+	locked, ok := errors.AsType[*models.CheckpointLockedSessionError](err)
+	if !ok || locked.Sandbox != "web" {
+		t.Fatalf("fork = %v, want a CheckpointLockedSessionError that names web", err)
+	}
+	if public, _ := sandbox.PublicText(err); !strings.Contains(public, "run shard fork web again; sandbox web runs on as it was") {
+		t.Errorf("the public text is %q, want the source named web", public)
+	}
+	want := []string{"provider.Fork", "provider.Remove", "net.Release", "repo.Delete"}
+	if got := keep(r.calls, want...); !slices.Equal(got, want) {
+		t.Errorf("the teardown ran as %v, want %v", got, want)
+	}
+	if l.repo.sb.State != models.StateRunning || l.repo.sb.PID != 42 {
+		t.Errorf("the source's record changed to %+v", l.repo.sb)
+	}
+}
+
 // A cancel during the source's capture lands before any restore, so nothing runs under the fork's claims and they all go back (SHARD-457).
 func TestAForkCutBeforeItsRestoreGivesBackWhatItClaimed(t *testing.T) {
 	r := &recorder{fail: []string{"provider.Fork"}}

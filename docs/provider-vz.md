@@ -372,9 +372,9 @@ results:
    the Secure Enclave, and a locked screen withholds that key. Every restore then fails with `Code=12,
    permission denied`, while a save still succeeds (SHARD-213, macOS 14.6). A headless box that
    never locks is fine. The driver test skips when `ioreg` reports the session locked. The shim
-   exits with its own status on that error, and `resume` answers 409 `checkpoint_locked_session`.
-   The daemon reads the console session from the IORegistry, as `ioreg` does, to say whether it saw
-   the lock or names it as the likely cause.
+   exits with its own status on that error, and `resume` and `fork` answer 409
+   `checkpoint_locked_session`. The daemon reads the console session from the IORegistry, as
+   `ioreg` does, to say whether it saw the lock or names it as the likely cause.
 10. **On macOS 26 a guest write to `/dev/console` never reaches the host.** The console file that
     the shim reads stays empty, while the same guest's writes to `/dev/hvc0` arrive. On macOS 14
     both arrive. Every guest-side probe and `shard-init` therefore write the virtio console by its
