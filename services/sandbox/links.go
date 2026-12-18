@@ -359,7 +359,7 @@ func (s *Service) createCopy(from models.Sandbox) (models.Sandbox, error) {
 	return s.cfg.Repo.Create(from)
 }
 
-// linksChanged is the one place a change to the links of the sandboxes ids reaches what serves them.
+// During a target's remove the caller holds the target's lock, and the callbacks for the sources that lost a link can run concurrently.
 func (s *Service) linksChanged(ctx context.Context, ids ...string) error {
 	var errs []error
 	for _, id := range ids {
