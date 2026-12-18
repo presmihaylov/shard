@@ -529,7 +529,7 @@ func TestAResumeRefusedForAChangedHostKeepsThePauseAndAStopAndStartBringItBack(t
 		}
 	}
 
-	if _, err := svc.Stop(t.Context(), "web"); err != nil {
+	if _, err := svc.Stop(t.Context(), "web", sandbox.StopRequest{}); err != nil {
 		t.Fatalf("stop of the paused sandbox: %v", err)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
