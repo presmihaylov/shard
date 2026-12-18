@@ -208,7 +208,8 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
 	for _, address := range leases {
 		// The anti-spoof pair pins v4 and ARP only, so v6 dies at the port it came in on, named by that port.
 		fmt.Fprintf(&b, "\t\tiifname %[1]q ether type ip6 %[2]s\n", s.hostInterface(address), logStatement(RuleIPv6))
-		fmt.Fprintf(&b, "\t\tiifname %[1]q ether type ip6 drop\n", s.hostInterface(address))
+		// nft reads a VLAN-tagged frame's type as 8021q, so the pins below miss it, and the host strips a VID 0 tag and takes the frame.
+		fmt.Fprintf(&b, "\t\tiifname %[1]q ether type != { ip, arp } drop\n", s.hostInterface(address))
 		fmt.Fprintf(&b, "\t\tiifname %[1]q ether type ip ip saddr != %[2]s drop\n", s.hostInterface(address), address)
 		fmt.Fprintf(&b, "\t\tiifname %[1]q arp saddr ip != %[2]s drop\n", s.hostInterface(address), address)
 	}

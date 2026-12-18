@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/netns"
@@ -150,6 +151,85 @@ func TestTheFirstAllocatePinsItsOwnPort(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A VLAN-tagged ARP must not poison the host's neighbour entry for another sandbox's address.
+func TestATaggedFrameCannotClaimAnotherSandboxsAddress(t *testing.T) {
+	s, _ := newService(t)
+	victim := allocate(t, s, "amber-otter")
+	allocate(t, s, "brisk-heron")
+
+	address := victim.Address.Addr().String()
+	attackerMAC := guestMAC(t, "brisk-heron")
+	run(t, "ip", "neigh", "replace", address, "lladdr", guestMAC(t, "amber-otter"), "dev", testBridge, "nud", "reachable")
+
+	// The control proves the host accepts an update to the seeded entry.
+	const sentinel = "02:00:00:00:00:99"
+	announce(t, "amber-otter", "none", sentinel, address)
+	waitNeigh(t, address, sentinel)
+
+	announce(t, "brisk-heron", "0", attackerMAC, address)
+	time.Sleep(500 * time.Millisecond)
+
+	got := neighMAC(t, address)
+	if got == attackerMAC {
+		t.Fatalf("a VID 0 tagged ARP from brisk-heron moved the host entry for %s to its MAC %s", address, attackerMAC)
+	}
+	if got != sentinel {
+		t.Fatalf("the host entry for %s is %q, want the control's %s (it vanished or moved another way)", address, got, sentinel)
+	}
+}
+
+func announce(t *testing.T, ns, tag, mac, address string) {
+	t.Helper()
+
+	const dev = "spoof0"
+	if tag == "none" {
+		run(t, "ip", "-netns", ns, "link", "add", dev, "link", "eth0", "type", "macvlan")
+	} else {
+		run(t, "ip", "-netns", ns, "link", "add", dev, "link", "eth0", "type", "vlan", "id", tag)
+	}
+	run(t, "ip", "-netns", ns, "link", "set", dev, "address", mac)
+	run(t, "ip", "-netns", ns, "addr", "add", address+"/32", "dev", dev)
+	run(t, "ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv4.conf."+dev+".arp_notify=1")
+	run(t, "ip", "-netns", ns, "link", "set", dev, "up")
+}
+
+func waitNeigh(t *testing.T, address, mac string) {
+	t.Helper()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if neighMAC(t, address) == mac {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("the host entry for %s never became %s; the control cannot prove the host takes these updates", address, mac)
+}
+
+func neighMAC(t *testing.T, address string) string {
+	t.Helper()
+
+	fields := strings.Fields(run(t, "ip", "neigh", "show", address, "dev", testBridge))
+	at := slices.Index(fields, "lladdr")
+	if at < 0 || at+1 >= len(fields) {
+		return ""
+	}
+
+	return fields[at+1]
+}
+
+func guestMAC(t *testing.T, id string) string {
+	t.Helper()
+
+	fields := strings.Fields(run(t, "ip", "-netns", id, "-o", "link", "show", "eth0"))
+	at := slices.Index(fields, "link/ether")
+	if at < 0 || at+1 >= len(fields) {
+		t.Fatalf("eth0 in %s has no MAC: %v", id, fields)
+	}
+
+	return fields[at+1]
 }
 
 func TestTwoSandboxesGetTheirOwnAddressAndInterface(t *testing.T) {
