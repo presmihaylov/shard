@@ -362,8 +362,12 @@ func TestParseCreateReadsTheSandboxSecretsFromAFileOrStdin(t *testing.T) {
 		"broken":   {"-", strings.NewReader(`[{"name":"AGENT_KEY","value":"sk_synthetic_0001",`)},
 		"a typo":   {"-", strings.NewReader(`[{"name":"AGENT_KEY","valeu":"sk_synthetic_0001"}]`)},
 		"no array": {"-", strings.NewReader(`{"name":"AGENT_KEY","value":"sk_synthetic_0001"}`)},
-		"no stdin": {"-", nil},
-		"no file":  {filepath.Join(t.TempDir(), "missing.json"), nil},
+		"null":     {"-", strings.NewReader(`null`)},
+		"two arrays": {"-", strings.NewReader(`[{"name":"AGENT_KEY","value":"sk_synthetic_0001","destinations":["api.example.com"]}]
+[{"name":"VAULT_KEY","value":"sk_synthetic_0002","destinations":["api.example.com"]}]`)},
+		"trailing text": {"-", strings.NewReader(`[] sk_synthetic_0003`)},
+		"no stdin":      {"-", nil},
+		"no file":       {filepath.Join(t.TempDir(), "missing.json"), nil},
 	} {
 		_, err := parseCreate([]string{"--sandbox-secrets", from.arg, "alpine"}, from.in)
 		if err == nil || !strings.Contains(err.Error(), "--sandbox-secrets") || strings.Contains(err.Error(), "sk_synthetic") {

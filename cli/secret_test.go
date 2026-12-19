@@ -733,6 +733,23 @@ func TestSecretFlagsRefuseTheWrongKindOfSecret(t *testing.T) {
 	}
 }
 
+func TestAnEmptySandboxFlagNeverFallsThroughToTheHostStore(t *testing.T) {
+	refused := func(verb string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "empty sandbox") {
+			t.Errorf("%s = %v, want the empty sandbox refused", verb, err)
+		}
+	}
+
+	for _, flag := range [][]string{{"--sandbox="}, {"--sandbox", ""}} {
+		_, err := parseSecretSet(append(slices.Clone(flag), "AGENT_KEY"))
+		refused("secret set "+strings.Join(flag, " "), err)
+		_, err = parseSecretRemove(append(slices.Clone(flag), "AGENT_KEY"))
+		refused("secret remove "+strings.Join(flag, " "), err)
+		refused("secret list "+strings.Join(flag, " "), newApp(t, &bytes.Buffer{}).secretList(t.Context(), slices.Clone(flag)))
+	}
+}
+
 // stdinOf is a file that reads as text, which is what a pipe into the verb looks like.
 func stdinOf(t *testing.T, text string) *os.File {
 	t.Helper()

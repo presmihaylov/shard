@@ -14,6 +14,7 @@ import (
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/sandbox"
+	"github.com/presmihaylov/shard/services/secret"
 )
 
 // hostCause carries what no public text may: a host path under the root and a pid.
@@ -138,6 +139,48 @@ func TestAFailedCreateKeepsTheCauseLocalAndNoSecretValue(t *testing.T) {
 	}
 	if strings.Contains(sb.FailedReason, syntheticValue) || strings.Contains(sb.FailedPublic, syntheticValue) {
 		t.Errorf("the record holds the secret value: %q, %q", sb.FailedReason, sb.FailedPublic)
+	}
+}
+
+func TestAFailedCreateHidesTheValuesItBroughtAfterItsFileIsGone(t *testing.T) {
+	var timeout *sandbox.SubstrateTimeoutError
+	cause := fmt.Errorf("%s: env EKSEC_API_KEY=%s: %w", hostCause, syntheticValue, &sandbox.SubstrateTimeoutError{ID: "sb1", Op: "start", Budget: time.Second})
+	var owned *secret.Owned
+	svc, l := newService(t, &recorder{}, models.Sandbox{}, failStart(cause), func(c *sandbox.Config) {
+		c.Redact = func(text string) string {
+			redacted, err := owned.Redact(text)
+			if err != nil {
+				return "withheld"
+			}
+
+			return redacted
+		}
+	})
+
+	owned = l.owned
+
+	req := alpine()
+	req.SandboxSecrets = []sandbox.SandboxSecretSpec{{Name: "AGENT_KEY", SandboxSecretRequest: agentKey(syntheticValue)}}
+	_, err := svc.Create(t.Context(), req)
+	if err == nil {
+		t.Fatal("a failed start returned no error")
+	}
+
+	if strings.Contains(err.Error(), syntheticValue) || !strings.Contains(err.Error(), "<secret AGENT_KEY>") {
+		t.Errorf("the error the daemon logs is %q, want the secret's name in place of its value", err)
+	}
+	if !errors.As(err, &timeout) {
+		t.Errorf("the error %q lost its cause", err)
+	}
+	if sb := l.repo.sb; strings.Contains(sb.FailedReason, syntheticValue) || !strings.Contains(sb.FailedReason, "<secret AGENT_KEY>") {
+		t.Errorf("failed_reason = %q, want the secret's name in place of its value", sb.FailedReason)
+	}
+	values, err := owned.Values()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(values) != 0 {
+		t.Errorf("the failed create left %d values in the store", len(values))
 	}
 }
 

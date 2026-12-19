@@ -228,8 +228,12 @@ func (f sandboxSecretsFile) Set(path string) error {
 	decoder := json.NewDecoder(bytes.NewReader(blob))
 	decoder.DisallowUnknownFields()
 	specs := []sandbox.SandboxSecretSpec{}
-	if err := decoder.Decode(&specs); err != nil {
+	if err := decoder.Decode(&specs); err != nil || specs == nil {
 		return fmt.Errorf("--sandbox-secrets %s is not a JSON array of {name, value, destinations, placeholder, env or no_env}", path)
+	}
+	// A second value after the array would otherwise be dropped, and the create would run without those secrets.
+	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("--sandbox-secrets %s holds more than one JSON array", path)
 	}
 	*f.specs = specs
 

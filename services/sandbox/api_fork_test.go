@@ -17,12 +17,14 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/sandbox"
+	"github.com/presmihaylov/shard/services/secret"
 	"github.com/presmihaylov/shard/services/serve"
 )
 
 type forkScopesCase struct {
 	name    string
 	secrets []string
+	owned   []string
 	policy  string
 	scopes  []string
 	need    string
@@ -39,6 +41,8 @@ func TestForkRequiresScopesForCopiedGrants(t *testing.T) {
 		{name: "both allowed", secrets: []string{"TOKEN"}, policy: "locked", scopes: []string{models.ScopeSandboxWrite, models.ScopeSecret, models.ScopePolicy}},
 		{name: "wildcard allowed", secrets: []string{"TOKEN"}, policy: "locked", scopes: []string{models.ScopeAll}},
 		{name: "forged header refused", secrets: []string{"TOKEN"}, scopes: []string{models.ScopeSandboxWrite}, need: models.ScopeSecret, forge: true},
+		{name: "own secret refused", owned: []string{"AGENT_KEY"}, scopes: []string{models.ScopeSandboxWrite}, need: models.ScopeSecret},
+		{name: "own secret allowed", owned: []string{"AGENT_KEY"}, scopes: []string{models.ScopeSandboxWrite, models.ScopeSecret}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) { forkWithScopes(t, tc) })
@@ -95,9 +99,14 @@ func TestForkOnTheLocalSocketKeepsEveryRight(t *testing.T) {
 func forkWithScopes(t *testing.T, tc forkScopesCase) {
 	t.Helper()
 	source := forkSource()
-	source.Secrets, source.Policy = tc.secrets, tc.policy
+	source.Secrets, source.SandboxSecrets, source.Policy = tc.secrets, tc.owned, tc.policy
 	r := &recorder{}
 	svc, layers := newService(t, r, source)
+	for _, name := range tc.owned {
+		if _, err := layers.owned.Put(source.ID, secret.Owning{Name: name, Value: "own-value-1", Destinations: []string{"api.example.com"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	handler := api.NewHandler("test", nil, layers.repo, nil, svc, nil, nil, nil, io.Discard)
 	root := forkAPISocket(t, handler)
 	address, token := forkFront(t, root, tc.scopes)
@@ -118,7 +127,7 @@ func forkWithScopes(t *testing.T, tc forkScopesCase) {
 	if status != http.StatusCreated {
 		t.Fatalf("fork answered %d %v", status, body)
 	}
-	if !slices.Equal(layers.repo.created.Secrets, tc.secrets) || layers.repo.created.Policy != tc.policy {
+	if !slices.Equal(layers.repo.created.Secrets, tc.secrets) || !slices.Equal(layers.repo.created.SandboxSecrets, tc.owned) || layers.repo.created.Policy != tc.policy {
 		t.Fatalf("fork did not retain the allowed grants: %+v", layers.repo.created)
 	}
 }

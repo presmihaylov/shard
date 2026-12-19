@@ -129,7 +129,7 @@ def sandbox_owned(ctx: Context) -> None:
     )
     rejects(
         NotFoundError,
-        lambda: ctx.shard.sandbox_secrets.set(ctx.variable("missing"), name, value=value(), destinations=DESTINATIONS),
+        lambda: ctx.shard.sandbox_secrets.set(ctx.name("missing"), name, value=value(), destinations=DESTINATIONS),
     )
     equal((ctx.shard.sandbox_secrets.remove(a, live)).sandbox_secrets, (name,), "a no_env secret leaves live")
     equal((ctx.shard.sandbox_secrets.remove(a, live)).sandbox_secrets, (name,), "a second remove is a no-op")

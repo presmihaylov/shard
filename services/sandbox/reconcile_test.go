@@ -14,6 +14,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/sandbox"
+	"github.com/presmihaylov/shard/services/secret"
 )
 
 // recRepo holds the records a reconcile is given, and fails the test if one is ever deleted.
@@ -166,6 +167,7 @@ type reconcileLab struct {
 	svc     *sandbox.Service
 	repo    *recRepo
 	net     *recNet
+	owned   *secret.Owned
 	reports []string
 }
 
@@ -182,8 +184,13 @@ func newTunedReconcileLab(t *testing.T, provider models.Provider, budget time.Du
 		repo.records[sb.ID] = &sb
 	}
 
-	lab := &reconcileLab{repo: repo, net: &recNet{}}
-	lab.svc = sandbox.New(sandbox.Config{Repo: repo, Provider: provider, Network: lab.net, ProbeBudget: budget})
+	owned, err := secret.NewOwned(filepath.Join(t.TempDir(), "sandbox-secrets"))
+	if err != nil {
+		t.Fatalf("secret.NewOwned: %v", err)
+	}
+
+	lab := &reconcileLab{repo: repo, net: &recNet{}, owned: owned}
+	lab.svc = sandbox.New(sandbox.Config{Repo: repo, Provider: provider, Network: lab.net, ProbeBudget: budget, Owned: owned})
 
 	return lab
 }
@@ -857,6 +864,32 @@ func TestReconcileKeepsACreatedRecordItCouldNotTearDown(t *testing.T) {
 
 	if got := lab.repo.records["sandbox1"]; got.State != models.StateCreated {
 		t.Errorf("the record says %s, want created: the next start of the daemon tears it down again", got.State)
+	}
+}
+
+func TestReconcileDropsTheSecretsOfACreateOrForkTheDaemonDropped(t *testing.T) {
+	for name, state := range map[string]models.State{"create": models.StatePending, "fork": models.StateCreated} {
+		t.Run(name, func(t *testing.T) {
+			lab := newReconcileLab(t, &recProvider{status: map[string]models.Status{"sandbox1": alive(51)}}, models.Sandbox{ID: "sandbox1", State: state, SandboxSecrets: []string{"AGENT_KEY"}})
+			if _, err := lab.owned.Put("sandbox1", secret.Owning{Name: "AGENT_KEY", Value: "agent-value-1", Destinations: []string{"api.example.com"}}, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := lab.run(t); err != nil {
+				t.Fatalf("ReconcileAll: %v", err)
+			}
+
+			if got := lab.repo.records["sandbox1"]; got.State != models.StateFailed {
+				t.Errorf("the record says %s, want failed", got.State)
+			}
+			values, err := lab.owned.Values()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(values) != 0 {
+				t.Errorf("the dropped %s left %d values in the store", name, len(values))
+			}
+		})
 	}
 }
 

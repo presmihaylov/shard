@@ -325,13 +325,7 @@ func (o *Owned) Redact(text string) (string, error) {
 		return "", err
 	}
 
-	// The longest goes first, so a value inside another never leaves the rest of the longer one behind.
-	slices.SortFunc(values, func(a, b Redeemed) int { return len(b.Value) - len(a.Value) })
-	for _, v := range values {
-		text = strings.ReplaceAll(text, v.Value, "<secret "+v.Name+">")
-	}
-
-	return text, nil
+	return RedactAll(text, values), nil
 }
 
 func (o *Owned) read(id string) (map[string]owned, error) {
@@ -352,9 +346,16 @@ func (o *Owned) read(id string) (map[string]owned, error) {
 	if err := json.Unmarshal(blob, &entries); err != nil {
 		return nil, fmt.Errorf("decode the secrets of sandbox %s: the file is not valid JSON", id)
 	}
+	if entries == nil {
+		return nil, fmt.Errorf("decode the secrets of sandbox %s: the file holds no object", id)
+	}
 
 	// Fail closed on read, as the host store does: a destination no set would take binds to nothing.
 	for name, e := range entries {
+		// An empty placeholder would match every request, so a broken entry refuses the file, quoting nothing of it.
+		if ValidName(name) != nil || e.Value == "" || e.Placeholder == "" || (e.Variable != "" && ValidVariable(e.Variable) != nil) {
+			return nil, fmt.Errorf("decode the secrets of sandbox %s: the file holds a malformed entry", id)
+		}
 		e.Destinations = slices.DeleteFunc(e.Destinations, func(dest string) bool {
 			_, err := validSecretDestination("destination", dest)
 			return err != nil

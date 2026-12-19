@@ -421,3 +421,87 @@ func TestAForkTheSubstrateRefusesLeavesNoSecretsBehind(t *testing.T) {
 		t.Errorf("a failed fork took the source's secrets: %v", values)
 	}
 }
+
+func TestASetOrRemoveRetriedAfterAFailedRecordWriteFinishesTheRecord(t *testing.T) {
+	r := &recorder{}
+	svc, l, _ := granted(t, r, stopped())
+
+	r.fail = []string{"repo.Update"}
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", agentKey("agent-value-1")); err == nil {
+		t.Fatal("a set whose record write failed returned no error")
+	}
+	if ownedValues(t, l, "sandbox1")["AGENT_KEY"] == "" || slices.Contains(l.repo.sb.SandboxSecrets, "AGENT_KEY") {
+		t.Fatalf("the failed set left store %v and record %v, want the value stored and the record without it", ownedValues(t, l, "sandbox1"), l.repo.sb.SandboxSecrets)
+	}
+	r.fail, r.calls = nil, nil
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", agentKey("agent-value-1")); err != nil {
+		t.Fatalf("retry the set: %v", err)
+	}
+	if !slices.Contains(l.repo.sb.SandboxSecrets, "AGENT_KEY") || !slices.Contains(r.calls, "net.Reapply") {
+		t.Errorf("the retried set left record %v and calls %v, want the name recorded and the sandbox fronted", l.repo.sb.SandboxSecrets, r.calls)
+	}
+
+	r.fail = []string{"repo.Update"}
+	if _, err := svc.UngrantSecret(t.Context(), "web", "AGENT_KEY"); err == nil {
+		t.Fatal("a remove whose record write failed returned no error")
+	}
+	if len(ownedValues(t, l, "sandbox1")) != 0 || !slices.Contains(l.repo.sb.SandboxSecrets, "AGENT_KEY") {
+		t.Fatalf("the failed remove left store %v and record %v, want the value gone and the record still naming it", ownedValues(t, l, "sandbox1"), l.repo.sb.SandboxSecrets)
+	}
+	r.fail, r.calls = nil, nil
+	if _, err := svc.UngrantSecret(t.Context(), "web", "AGENT_KEY"); err != nil {
+		t.Fatalf("retry the remove: %v", err)
+	}
+	if len(l.repo.sb.SandboxSecrets) != 0 || !slices.Contains(r.calls, "net.Reapply") {
+		t.Errorf("the retried remove left record %v and calls %v, want no name and the rules reapplied", l.repo.sb.SandboxSecrets, r.calls)
+	}
+}
+
+func TestANewPlaceholderOnAStoppedSandboxMovesTheSecretsOwnVariable(t *testing.T) {
+	svc, _, b := granted(t, &recorder{}, stopped(), "UNRELATED=keep")
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", agentKey("agent-value-1")); err != nil {
+		t.Fatalf("SetSandboxSecret: %v", err)
+	}
+
+	set, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", sandbox.SandboxSecretRequest{Value: "agent-value-2", Placeholder: "sys_shardph_moved"})
+	if err != nil {
+		t.Fatalf("a new placeholder with the env left out: %v", err)
+	}
+
+	if set.Placeholder != "sys_shardph_moved" || set.Env != "EKSEC_API_KEY" {
+		t.Errorf("the set answered %+v, want the new placeholder in the old variable", set)
+	}
+	if value, _ := guestEnv(t, b, "EKSEC_API_KEY"); value != "sys_shardph_moved" {
+		t.Errorf("$EKSEC_API_KEY = %q, want the new placeholder", value)
+	}
+	if value, _ := guestEnv(t, b, "UNRELATED"); value != "keep" {
+		t.Errorf("$UNRELATED = %q, want it untouched", value)
+	}
+	if n := strings.Count(config(t, b), "EKSEC_API_KEY="); n != 1 {
+		t.Errorf("the guest environment holds EKSEC_API_KEY %d times, want once", n)
+	}
+}
+
+func TestAGrantRemovedWithForceBlocksANewBindingButNotARotation(t *testing.T) {
+	svc, l, _ := granted(t, &recorder{}, stopped())
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", agentKey("agent-value-1")); err != nil {
+		t.Fatalf("SetSandboxSecret: %v", err)
+	}
+	if _, err := l.secrets.Set("STALE", "host-value-9", []string{"api.example.com"}, "custom_stale_ph"); err != nil {
+		t.Fatalf("secrets.Set: %v", err)
+	}
+	if _, err := svc.GrantSecret(t.Context(), "web", "STALE", sandbox.GrantRequest{NoEnv: true}); err != nil {
+		t.Fatalf("GrantSecret: %v", err)
+	}
+	if err := l.secrets.Remove("STALE", func() error { return nil }); err != nil {
+		t.Fatalf("remove the granted secret: %v", err)
+	}
+
+	reuse := sandbox.SandboxSecretRequest{Value: "own-value-1", Destinations: []string{"api.example.com"}, Placeholder: "custom_stale_ph", NoEnv: true}
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "NEW_KEY", reuse); !isRequestError(err) {
+		t.Errorf("a new secret beside a grant removed with --force = %v, want a request error", err)
+	}
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", sandbox.SandboxSecretRequest{Value: "agent-value-2"}); err != nil {
+		t.Errorf("a rotation beside a grant removed with --force = %v, want it through", err)
+	}
+}

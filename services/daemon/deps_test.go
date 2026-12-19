@@ -329,6 +329,18 @@ func TestTheRedactorHidesTheValuesASandboxOwns(t *testing.T) {
 		t.Errorf("redact of a sandbox's own value = %q, want the name in its place", got)
 	}
 
+	// A host value that starts the owned one must not cut it first and leave its tail behind.
+	secrets, err := d.secrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Set("HOST_KEY", "sk_live", []string{"api.example.com"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.redact("start failed: KEY=sk_live_synthetic_0004 HOST=sk_live"); got != "start failed: KEY=<secret AGENT_KEY> HOST=<secret HOST_KEY>" {
+		t.Errorf("redact of an owned value a host value starts = %q, want each name whole", got)
+	}
+
 	if err := os.WriteFile(filepath.Join(root, "sandbox-secrets", "dark-oak-0002"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}

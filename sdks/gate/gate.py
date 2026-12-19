@@ -610,6 +610,10 @@ class Gate:
         self.sweep("POST", f"{box}/stop")
         self.sweep("PUT", f"{box}/policy", {"policy": policy})
         self.sweep("POST", f"{box}/secrets/{secret}")
+        # The sandbox's own secret carries the same value, so the leak scan covers what its routes answer.
+        owned = f"GATE_OWNED_{self.tag.upper()}"
+        self.sweep("PUT", f"{box}/secrets/{owned}", {"value": self.secret_value, "destinations": ["api.example.com"], "no_env": True})
+        self.sweep("GET", f"{box}/secrets")
         self.sweep("POST", f"{box}/start")
         self.sweep("GET", box)
         # Under deny-all the guest's connection leaves a record, so the egress log answers the one public address field.
@@ -619,6 +623,7 @@ class Gate:
         self.sweep("POST", f"{box}/resize", {"resources": {"memory_mib": 1024}})
         self.sweep("DELETE", f"{box}/policy")
         self.sweep("DELETE", f"{box}/secrets/{secret}")
+        self.sweep("DELETE", f"{box}/secrets/{owned}")
         self.sweep("DELETE", f"/v0/secrets/{secret}")
         self.sweep("DELETE", f"/v0/policies/{policy}")
         self.sweep("POST", f"{box}/start")

@@ -332,6 +332,34 @@ func TestABrokenFileIsRefusedWithoutQuotingIt(t *testing.T) {
 	}
 }
 
+func TestAFileOfNullOrAMalformedEntryReachesNoCallbackAndNoBroker(t *testing.T) {
+	for name, content := range map[string]string{
+		"null":           `null`,
+		"no placeholder": `{"AGENT_KEY":{"value":"sk-live-secret","destinations":["api.example.com"]}}`,
+		"no value":       `{"AGENT_KEY":{"destinations":["api.example.com"],"placeholder":"ph_agent_key"}}`,
+		"bad name":       `{"agent key":{"value":"sk-live-secret","destinations":["api.example.com"],"placeholder":"ph_agent_key"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, dir := newOwned(t)
+			if err := os.WriteFile(filepath.Join(dir, "calm-sea-0001"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			called := false
+			_, err := o.Put("calm-sea-0001", owning("OTHER_KEY", "v-other-1"), func(SandboxSecret) error {
+				called = true
+				return nil
+			})
+			if err == nil || called {
+				t.Errorf("Put over the file: err %v, callback run %v, want a refusal before the callback", err, called)
+			}
+			if _, err := o.Redeem("calm-sea-0001"); err == nil || strings.Contains(err.Error(), "sk-live") {
+				t.Errorf("Redeem of the file: %v, want a refusal that quotes nothing", err)
+			}
+		})
+	}
+}
+
 func redeemedValues(t *testing.T, o *Owned, id string) map[string]string {
 	t.Helper()
 

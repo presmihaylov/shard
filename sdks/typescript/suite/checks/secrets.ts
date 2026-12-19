@@ -117,7 +117,7 @@ export const checks: Check[] = [
       assert.ok(!JSON.stringify(listed).includes(rotatedValue), "a list never carries a value");
       await rejects(ConflictError, () => ctx.shard.sandboxSecrets.set(a, ctx.variable("late"), { value: value(), destinations }));
       await rejects(InvalidRequestError, () => ctx.shard.sandboxSecrets.set(a, "not-a-name", { value: value(), destinations }));
-      await rejects(NotFoundError, () => ctx.shard.sandboxSecrets.set(ctx.variable("missing"), name, { value: value(), destinations }));
+      await rejects(NotFoundError, () => ctx.shard.sandboxSecrets.set(ctx.name("missing"), name, { value: value(), destinations }));
       assert.deepEqual((await ctx.shard.sandboxSecrets.remove(a, live)).sandboxSecrets, [name], "a secret with no variable leaves a running sandbox");
       assert.deepEqual((await ctx.shard.sandboxSecrets.remove(a, live)).sandboxSecrets, [name], "a second remove changes nothing");
       await a.stop();

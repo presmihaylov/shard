@@ -143,17 +143,21 @@ const withheld = "the line is withheld: the secret store could not be read to re
 // redactor puts each secret's name in place of its value in a line the daemon keeps, the host's and every sandbox's own; one a store cannot check is withheld, never kept.
 func redactor(secrets *secret.Store, owned *secret.Owned, logger *log.Logger) func(string) string {
 	return func(text string) string {
-		redacted, err := secrets.Redact(text)
-		if err == nil {
-			redacted, err = owned.Redact(redacted)
+		hosts, err := secrets.Values()
+		if err != nil {
+			logger.Printf("redact a line: %v", err)
+
+			return withheld
 		}
+		sandboxes, err := owned.Values()
 		if err != nil {
 			logger.Printf("redact a line: %v", err)
 
 			return withheld
 		}
 
-		return redacted
+		// One pass over both stores, so a host value inside a longer owned one never leaves the rest behind.
+		return secret.RedactAll(text, append(hosts, sandboxes...))
 	}
 }
 

@@ -127,8 +127,11 @@ func (s *Service) SetSandboxSecret(ctx context.Context, ref, name string, req Sa
 	if err := ownedMayChange(id, sb, current, found, in); err != nil {
 		return SecretInfo{}, err
 	}
-	if err := s.besideGrants(id, sb, name, in.Placeholder, in.Variable); err != nil {
-		return SecretInfo{}, err
+	// A rotation binds nothing new, so a grant beside it has nothing to collide with.
+	if !found || current.Placeholder != in.Placeholder || current.Variable != in.Variable {
+		if err := s.besideGrants(id, sb, name, in.Placeholder, in.Variable); err != nil {
+			return SecretInfo{}, err
+		}
 	}
 
 	set, err := s.cfg.Owned.Put(id, in, func(settled secret.SandboxSecret) error {
@@ -137,7 +140,8 @@ func (s *Service) SetSandboxSecret(ctx context.Context, ref, name string, req Sa
 	if err != nil {
 		return SecretInfo{}, ownedRefused(err)
 	}
-	if found {
+	// A retry after a set whose record write failed finds the secret stored, and still names it on the record.
+	if slices.Contains(sb.SandboxSecrets, name) {
 		return ownedInfo(set), nil
 	}
 
@@ -188,6 +192,9 @@ func (s *Service) plantOwned(id string, sb models.Sandbox, current secret.Sandbo
 	if found && current.Placeholder == settledSecret.Placeholder && current.Variable == settledSecret.Variable {
 		return nil
 	}
+	if found && current.Variable != "" && current.Variable == settledSecret.Variable {
+		return s.replantOwned(id, current, settledSecret.Placeholder)
+	}
 
 	if err := s.plant(id, sb, settledSecret.Name, settledSecret.Variable, settledSecret.Placeholder); err != nil {
 		return err
@@ -204,6 +211,22 @@ func (s *Service) plantOwned(id string, sb models.Sandbox, current secret.Sandbo
 	return b.RemoveEnv(current.Variable)
 }
 
+// replantOwned moves the variable the secret already holds to its new placeholder, and puts the old one back if that fails.
+func (s *Service) replantOwned(id string, current secret.SandboxSecret, placeholder string) error {
+	b, err := s.environment(id)
+	if err != nil {
+		return err
+	}
+	if err := b.RemoveEnv(current.Variable); err != nil {
+		return err
+	}
+	if err := b.SetEnv(current.Variable, placeholder); err != nil {
+		return errors.Join(err, b.SetEnv(current.Variable, current.Placeholder))
+	}
+
+	return nil
+}
+
 // besideGrants refuses a sandbox secret whose placeholder or variable a host grant of the sandbox already holds.
 func (s *Service) besideGrants(id string, sb models.Sandbox, name, placeholder, variable string) error {
 	// The trust merge writes over a variable of this name, so the placeholder would never reach the guest.
@@ -216,29 +239,20 @@ func (s *Service) besideGrants(id string, sb models.Sandbox, name, placeholder, 
 			return &RequestError{Err: fmt.Errorf("sandbox %s holds secret %s in $%s already: put %s in another variable", nameOf(id, sb), held, variable, name)}
 		}
 
-		heldPlaceholder, err := s.grantedPlaceholder(held)
+		sec, err := s.cfg.Secrets.Get(held)
+		// A secret removed with --force leaves its placeholder, custom or not, in the guest, and nothing records which it was.
+		if errors.Is(err, secret.ErrNotFound) {
+			return &RequestError{Err: fmt.Errorf("secret %s was removed while granted, and the sandbox may still send its placeholder: ungrant %s before setting %s", held, held, name)}
+		}
 		if err != nil {
 			return err
 		}
-		if heldPlaceholder == placeholder {
+		if sec.Placeholder == placeholder {
 			return &RequestError{Err: fmt.Errorf("secret %s has the placeholder of secret %s, which sandbox %s holds, and the proxy finds a secret by its placeholder: choose another placeholder", name, held, nameOf(id, sb))}
 		}
 	}
 
 	return nil
-}
-
-// grantedPlaceholder is the placeholder of a host grant; a secret removed with --force left the guest the default one.
-func (s *Service) grantedPlaceholder(name string) (string, error) {
-	sec, err := s.cfg.Secrets.Get(name)
-	if errors.Is(err, secret.ErrNotFound) {
-		return secret.DefaultPlaceholder(name), nil
-	}
-	if err != nil {
-		return "", err
-	}
-
-	return sec.Placeholder, nil
 }
 
 // ownedBeside refuses a host grant whose name, placeholder or variable a secret the sandbox owns already holds.
@@ -268,25 +282,14 @@ func (s *Service) removeOwned(ctx context.Context, id string, sb models.Sandbox,
 	if err != nil {
 		return models.Sandbox{}, err
 	}
-	if !found {
+	// A retry after a remove whose record write failed finds no secret, and still takes the name off the record.
+	if !found && !slices.Contains(sb.SandboxSecrets, name) {
 		return sb, nil
 	}
-	if err := envMayChange(id, sb, "remove", current.Variable); err != nil {
-		return models.Sandbox{}, err
-	}
-
-	// The environment goes first and the record last, so a run that stops between them is finished by the next.
-	if current.Variable != "" {
-		b, err := s.environment(id)
-		if err != nil {
+	if found {
+		if err := s.dropOwned(id, sb, current); err != nil {
 			return models.Sandbox{}, err
 		}
-		if err := b.RemoveEnv(current.Variable); err != nil {
-			return models.Sandbox{}, err
-		}
-	}
-	if err := s.cfg.Owned.Remove(id, name); err != nil {
-		return models.Sandbox{}, err
 	}
 
 	err = s.cfg.Repo.Update(id, func(sb *models.Sandbox) error {
@@ -313,6 +316,24 @@ func (s *Service) removeOwned(ctx context.Context, id string, sb models.Sandbox,
 	}
 
 	return after, nil
+}
+
+// dropOwned takes the secret's variable out of the guest, then its value out of the store, so a run that stops between them is finished by the next.
+func (s *Service) dropOwned(id string, sb models.Sandbox, current secret.SandboxSecret) error {
+	if err := envMayChange(id, sb, "remove", current.Variable); err != nil {
+		return err
+	}
+	if current.Variable != "" {
+		b, err := s.environment(id)
+		if err != nil {
+			return err
+		}
+		if err := b.RemoveEnv(current.Variable); err != nil {
+			return err
+		}
+	}
+
+	return s.cfg.Owned.Remove(id, current.Name)
 }
 
 // SandboxSecrets lists every secret the sandbox holds, its own and its grants, by name and never with a value.
@@ -367,6 +388,30 @@ func (s *Service) ownSecrets(td *Teardown, id string, specs []SandboxSecretSpec)
 	}
 
 	return nil
+}
+
+// redactedError is a create's error with the values it brought taken out of its text, and the cause kept for errors.Is and errors.As.
+type redactedError struct {
+	err  error
+	text string
+}
+
+func (e *redactedError) Error() string { return e.text }
+
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redactOwned takes the values of specs out of err's text, for the record and the log that read it once the file is gone.
+func redactOwned(err error, specs []SandboxSecretSpec) error {
+	if err == nil || len(specs) == 0 {
+		return err
+	}
+
+	values := make([]secret.Redeemed, 0, len(specs))
+	for _, spec := range specs {
+		values = append(values, secret.Redeemed{Name: spec.Name, Value: spec.Value})
+	}
+
+	return &redactedError{err: err, text: secret.RedactAll(err.Error(), values)}
 }
 
 // ownedSecret is the secret of that name the sandbox owns, if any.

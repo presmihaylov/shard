@@ -141,7 +141,7 @@ func parseSecretSet(args []string) (secretSetOptions, error) {
 	flags.Var((*hostList)(&opts.destinations), "destination", "")
 	flags.Var((*hostList)(&opts.destinations), "dest", "")
 	flags.StringVar(&opts.placeholder, "placeholder", "", "")
-	flags.StringVar(&opts.sandbox, "sandbox", "", "")
+	flags.Var((*sandboxRef)(&opts.sandbox), "sandbox", "")
 	flags.StringVar(&opts.env, "env", "", "")
 	flags.BoolVar(&opts.noEnv, "no-env", false, "")
 
@@ -216,7 +216,8 @@ func endsOnDoubleDash(args []string, flags *flag.FlagSet) bool {
 func (a App) secretList(ctx context.Context, args []string) error {
 	flags := newFlags("secret list")
 	format := addFormatFlag(flags, formatTable)
-	ref := flags.String("sandbox", "", "")
+	var ref string
+	flags.Var((*sandboxRef)(&ref), "sandbox", "")
 	if err := parseVerb(flags, args); err != nil {
 		return err
 	}
@@ -228,8 +229,8 @@ func (a App) secretList(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if *ref != "" {
-		infos, err := c.SandboxSecrets(ctx, *ref)
+	if ref != "" {
+		infos, err := c.SandboxSecrets(ctx, ref)
 		if err != nil {
 			return err
 		}
@@ -293,6 +294,20 @@ func writeSandboxSecrets(w io.Writer, format outputFormat, infos []client.Secret
 	return nil
 }
 
+// sandboxRef is --sandbox, which refuses an empty name: an unset variable would otherwise turn the verb on the host's store.
+type sandboxRef string
+
+func (r *sandboxRef) String() string { return string(*r) }
+
+func (r *sandboxRef) Set(value string) error {
+	if value == "" {
+		return errors.New("an empty sandbox: name the sandbox, or leave --sandbox out for a host secret")
+	}
+	*r = sandboxRef(value)
+
+	return nil
+}
+
 // secretRemoveOptions is one parsed shard secret remove invocation; a sandbox takes the secret off that sandbox alone.
 type secretRemoveOptions struct {
 	name    string
@@ -331,7 +346,7 @@ func parseSecretRemove(args []string) (secretRemoveOptions, error) {
 
 	flags := newFlags("secret remove")
 	flags.BoolVar(&opts.force, "force", false, "")
-	flags.StringVar(&opts.sandbox, "sandbox", "", "")
+	flags.Var((*sandboxRef)(&opts.sandbox), "sandbox", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return secretRemoveOptions{}, err
