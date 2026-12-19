@@ -1,5 +1,11 @@
 # useshards
 
+## 0.1.8
+
+### Patch Changes
+
+- b39bac4: `sandboxSecrets` (`sandbox_secrets` in Python) sets, lists and removes secrets one sandbox owns: another sandbox may use the same name and placeholder, a new value or destinations take effect at once in any state, and each goes with its sandbox. `create()` takes `sandboxSecrets` (`sandbox_secrets`, a list of `SandboxSecret`), and a `SandboxInfo` gains `sandboxSecrets` (`sandbox_secrets`).
+
 ## 0.1.7
 
 ### Patch Changes
