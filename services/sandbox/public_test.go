@@ -143,44 +143,77 @@ func TestAFailedCreateKeepsTheCauseLocalAndNoSecretValue(t *testing.T) {
 }
 
 func TestAFailedCreateHidesTheValuesItBroughtAfterItsFileIsGone(t *testing.T) {
-	var timeout *sandbox.SubstrateTimeoutError
-	cause := fmt.Errorf("%s: env EKSEC_API_KEY=%s: %w", hostCause, syntheticValue, &sandbox.SubstrateTimeoutError{ID: "sb1", Op: "start", Budget: time.Second})
-	var owned *secret.Owned
-	svc, l := newService(t, &recorder{}, models.Sandbox{}, failStart(cause), func(c *sandbox.Config) {
-		c.Redact = func(text string) string {
-			redacted, err := owned.Redact(text)
-			if err != nil {
-				return "withheld"
+	const hostValue = "sk_live_synthetic_0004"
+	cases := map[string]struct {
+		owned  string
+		cause  error
+		hidden string
+		want   string
+		public string
+	}{
+		"in the cause": {
+			owned: syntheticValue, hidden: syntheticValue, want: "<secret AGENT_KEY>", public: (&sandbox.SubstrateTimeoutError{ID: "sb1", Op: "start", Budget: time.Second}).Public(),
+			cause: fmt.Errorf("%s: env EKSEC_API_KEY=%s: %w", hostCause, syntheticValue, &sandbox.SubstrateTimeoutError{ID: "sb1", Op: "start", Budget: time.Second}),
+		},
+		"in the public text": {
+			owned: syntheticValue, hidden: syntheticValue, want: "<secret AGENT_KEY>", public: `resolve the user "<secret AGENT_KEY>": no such entry in the image`,
+			cause: fmt.Errorf("build the bundle: %w", &bundle.UnknownUserError{Err: fmt.Errorf("resolve the user %q: no such entry in the image", syntheticValue)}),
+		},
+		"a host value the owned one starts": {
+			owned: "sk_live", hidden: "_synthetic_0004", want: "<secret HOST_KEY>", public: sandbox.FailedGeneric,
+			cause: fmt.Errorf("%s: env HOST_KEY=%s", hostCause, hostValue),
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var l layers
+			svc, l := newService(t, &recorder{}, models.Sandbox{}, failStart(tc.cause), func(c *sandbox.Config) {
+				c.Redact = func(text string) string {
+					hosts, err := l.secrets.Values()
+					if err != nil {
+						return "withheld"
+					}
+					owned, err := l.owned.Values()
+					if err != nil {
+						return "withheld"
+					}
+
+					return secret.RedactAll(text, append(hosts, owned...))
+				}
+			})
+			if _, err := l.secrets.Set("HOST_KEY", hostValue, []string{"api.example.com"}, ""); err != nil {
+				t.Fatal(err)
 			}
 
-			return redacted
-		}
-	})
+			req := alpine()
+			req.SandboxSecrets = []sandbox.SandboxSecretSpec{{Name: "AGENT_KEY", SandboxSecretRequest: agentKey(tc.owned)}}
+			_, err := svc.Create(t.Context(), req)
+			if err == nil {
+				t.Fatal("a failed start returned no error")
+			}
 
-	owned = l.owned
-
-	req := alpine()
-	req.SandboxSecrets = []sandbox.SandboxSecretSpec{{Name: "AGENT_KEY", SandboxSecretRequest: agentKey(syntheticValue)}}
-	_, err := svc.Create(t.Context(), req)
-	if err == nil {
-		t.Fatal("a failed start returned no error")
-	}
-
-	if strings.Contains(err.Error(), syntheticValue) || !strings.Contains(err.Error(), "<secret AGENT_KEY>") {
-		t.Errorf("the error the daemon logs is %q, want the secret's name in place of its value", err)
-	}
-	if !errors.As(err, &timeout) {
-		t.Errorf("the error %q lost its cause", err)
-	}
-	if sb := l.repo.sb; strings.Contains(sb.FailedReason, syntheticValue) || !strings.Contains(sb.FailedReason, "<secret AGENT_KEY>") {
-		t.Errorf("failed_reason = %q, want the secret's name in place of its value", sb.FailedReason)
-	}
-	values, err := owned.Values()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(values) != 0 {
-		t.Errorf("the failed create left %d values in the store", len(values))
+			if strings.Contains(err.Error(), tc.hidden) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the error the daemon logs is %q, want %s and no %q", err, tc.want, tc.hidden)
+			}
+			if !errors.Is(err, tc.cause) {
+				t.Errorf("the error %q lost its cause", err)
+			}
+			sb := l.repo.sb
+			if strings.Contains(sb.FailedReason, tc.hidden) || !strings.Contains(sb.FailedReason, tc.want) {
+				t.Errorf("failed_reason = %q, want %s and no %q", sb.FailedReason, tc.want, tc.hidden)
+			}
+			if sb.FailedPublic != tc.public {
+				t.Errorf("failed_public = %q, want %q", sb.FailedPublic, tc.public)
+			}
+			values, err := l.owned.Values()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(values) != 0 {
+				t.Errorf("the failed create left %d values in the store", len(values))
+			}
+		})
 	}
 }
 

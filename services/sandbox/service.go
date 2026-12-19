@@ -856,7 +856,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	}()
 
 	// Runs before the teardown drops the sandbox's file, which is the only copy of these values the redactor reads.
-	defer func() { err = redactOwned(err, req.SandboxSecrets) }()
+	defer func() { err = s.redactOwned(err, req.SandboxSecrets) }()
 
 	if err := s.ownSecrets(&td, id, req.SandboxSecrets); err != nil {
 		return err

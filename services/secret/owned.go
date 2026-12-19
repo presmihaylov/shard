@@ -78,7 +78,10 @@ func NewOwned(dir string) (*Owned, error) {
 }
 
 // Put sets or rotates one secret; before runs after the checks and before the write, so a guest change and a refused set never part.
-func (o *Owned) Put(id string, in Owning, before func(SandboxSecret) error) (SandboxSecret, error) {
+// Before changes the guest for a secret Put is about to write, and answers how to put the guest back if the write fails.
+type Before func(SandboxSecret) (undo func() error, err error)
+
+func (o *Owned) Put(id string, in Owning, before Before) (SandboxSecret, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
@@ -94,18 +97,34 @@ func (o *Owned) Put(id string, in Owning, before func(SandboxSecret) error) (San
 	if err := fitsBeside(entries, in.Name, entry); err != nil {
 		return SandboxSecret{}, &InvalidError{Err: err}
 	}
+	var undo func() error
 	if before != nil {
-		if err := before(entry.public(in.Name)); err != nil {
+		if undo, err = before(entry.public(in.Name)); err != nil {
 			return SandboxSecret{}, err
 		}
 	}
 
 	entries[in.Name] = entry
 	if err := o.write(id, entries); err != nil {
-		return SandboxSecret{}, err
+		return SandboxSecret{}, o.unwind(id, in.Name, entry, err, undo)
 	}
 
 	return entry.public(in.Name), nil
+}
+
+// unwind puts the guest back after a failed write, unless the write got past its rename and the file already holds the entry.
+func (o *Owned) unwind(id, name string, entry owned, err error, undo func() error) error {
+	if undo == nil {
+		return err
+	}
+
+	entries, readErr := o.read(id)
+	landed, ok := entries[name]
+	if readErr == nil && ok && landed.Value == entry.Value && landed.Placeholder == entry.Placeholder && landed.Variable == entry.Variable && landed.UpdatedAt.Equal(entry.UpdatedAt) {
+		return err
+	}
+
+	return errors.Join(err, undo())
 }
 
 // CheckOwning checks one secret as Put would, alone, and answers it settled, for a create that has no sandbox to put it in yet.
@@ -116,6 +135,24 @@ func CheckOwning(in Owning) (SandboxSecret, error) {
 	}
 
 	return entry.public(in.Name), nil
+}
+
+// ownedPlaceholder checks a placeholder against its secret's name and value, at a set and again at each read of the file.
+func ownedPlaceholder(name, value, placeholder string) error {
+	if placeholder != DefaultPlaceholder(name) {
+		if err := shapedPlaceholder(name, placeholder); err != nil {
+			return err
+		}
+	}
+	// A guest that held the value would need no proxy.
+	if strings.Contains(value, placeholder) {
+		return fmt.Errorf("the placeholder of secret %s is inside its value, and a sandbox must never see the value; choose another placeholder", name)
+	}
+	if strings.Contains(placeholder, value) {
+		return fmt.Errorf("the value of secret %s is inside its placeholder, and the sandbox sees the placeholder; choose another placeholder", name)
+	}
+
+	return nil
 }
 
 // shapedOwning checks one secret as a host secret is checked, and settles its placeholder and destinations.
@@ -139,17 +176,8 @@ func shapedOwning(in Owning) (owned, error) {
 	if placeholder == "" {
 		placeholder = DefaultPlaceholder(in.Name)
 	}
-	if placeholder != DefaultPlaceholder(in.Name) {
-		if err := shapedPlaceholder(in.Name, placeholder); err != nil {
-			return owned{}, err
-		}
-	}
-	// A guest that held the value would need no proxy.
-	if strings.Contains(in.Value, placeholder) {
-		return owned{}, fmt.Errorf("the placeholder of secret %s is inside its value, and a sandbox must never see the value; choose another placeholder", in.Name)
-	}
-	if strings.Contains(placeholder, in.Value) {
-		return owned{}, fmt.Errorf("the value of secret %s is inside its placeholder, and the sandbox sees the placeholder; choose another placeholder", in.Name)
+	if err := ownedPlaceholder(in.Name, in.Value, placeholder); err != nil {
+		return owned{}, err
 	}
 
 	destinations, err := boundDestinations(in.Name, in.Destinations)
@@ -353,7 +381,7 @@ func (o *Owned) read(id string) (map[string]owned, error) {
 	// Fail closed on read, as the host store does: a destination no set would take binds to nothing.
 	for name, e := range entries {
 		// An empty placeholder would match every request, so a broken entry refuses the file, quoting nothing of it.
-		if ValidName(name) != nil || e.Value == "" || e.Placeholder == "" || (e.Variable != "" && ValidVariable(e.Variable) != nil) {
+		if ValidName(name) != nil || e.Value == "" || ownedPlaceholder(name, e.Value, e.Placeholder) != nil || (e.Variable != "" && ValidVariable(e.Variable) != nil) {
 			return nil, fmt.Errorf("decode the secrets of sandbox %s: the file holds a malformed entry", id)
 		}
 		e.Destinations = slices.DeleteFunc(e.Destinations, func(dest string) bool {

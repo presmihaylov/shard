@@ -334,10 +334,11 @@ func TestABrokenFileIsRefusedWithoutQuotingIt(t *testing.T) {
 
 func TestAFileOfNullOrAMalformedEntryReachesNoCallbackAndNoBroker(t *testing.T) {
 	for name, content := range map[string]string{
-		"null":           `null`,
-		"no placeholder": `{"AGENT_KEY":{"value":"sk-live-secret","destinations":["api.example.com"]}}`,
-		"no value":       `{"AGENT_KEY":{"destinations":["api.example.com"],"placeholder":"ph_agent_key"}}`,
-		"bad name":       `{"agent key":{"value":"sk-live-secret","destinations":["api.example.com"],"placeholder":"ph_agent_key"}}`,
+		"null":                 `null`,
+		"no placeholder":       `{"AGENT_KEY":{"value":"sk-live-secret","destinations":["api.example.com"]}}`,
+		"no value":             `{"AGENT_KEY":{"destinations":["api.example.com"],"placeholder":"ph_agent_key"}}`,
+		"bad name":             `{"agent key":{"value":"sk-live-secret","destinations":["api.example.com"],"placeholder":"ph_agent_key"}}`,
+		"value as placeholder": `{"AGENT_KEY":{"value":"sk-live-1234","destinations":["api.example.com"],"placeholder":"sk-live-1234"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			o, dir := newOwned(t)
@@ -346,15 +347,18 @@ func TestAFileOfNullOrAMalformedEntryReachesNoCallbackAndNoBroker(t *testing.T) 
 			}
 
 			called := false
-			_, err := o.Put("calm-sea-0001", owning("OTHER_KEY", "v-other-1"), func(SandboxSecret) error {
+			_, err := o.Put("calm-sea-0001", owning("OTHER_KEY", "v-other-1"), func(SandboxSecret) (func() error, error) {
 				called = true
-				return nil
+				return nil, nil
 			})
 			if err == nil || called {
 				t.Errorf("Put over the file: err %v, callback run %v, want a refusal before the callback", err, called)
 			}
 			if _, err := o.Redeem("calm-sea-0001"); err == nil || strings.Contains(err.Error(), "sk-live") {
 				t.Errorf("Redeem of the file: %v, want a refusal that quotes nothing", err)
+			}
+			if listed, err := o.List("calm-sea-0001"); err == nil || strings.Contains(err.Error(), "sk-live") {
+				t.Errorf("List of the file: %v %+v, want a refusal that quotes nothing", err, listed)
 			}
 		})
 	}
@@ -385,9 +389,9 @@ func TestARefusalBeforeTheWriteLeavesTheOldValue(t *testing.T) {
 
 	refused := errors.New("the guest refused the variable")
 	var seen SandboxSecret
-	_, err := o.Put(id, owning("AGENT_KEY", "never-written"), func(settled SandboxSecret) error {
+	_, err := o.Put(id, owning("AGENT_KEY", "never-written"), func(settled SandboxSecret) (func() error, error) {
 		seen = settled
-		return refused
+		return nil, refused
 	})
 	if !errors.Is(err, refused) {
 		t.Fatalf("Put answered %v, want the refusal of before", err)

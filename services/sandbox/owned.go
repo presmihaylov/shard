@@ -16,7 +16,7 @@ import (
 
 // OwnedSecrets is the store of the secrets each sandbox owns, kept on the host outside every sandbox's tree.
 type OwnedSecrets interface {
-	Put(id string, in secret.Owning, before func(secret.SandboxSecret) error) (secret.SandboxSecret, error)
+	Put(id string, in secret.Owning, before secret.Before) (secret.SandboxSecret, error)
 	Remove(id, name string) error
 	Drop(id string) error
 	Copy(from, to string) error
@@ -134,7 +134,7 @@ func (s *Service) SetSandboxSecret(ctx context.Context, ref, name string, req Sa
 		}
 	}
 
-	set, err := s.cfg.Owned.Put(id, in, func(settled secret.SandboxSecret) error {
+	set, err := s.cfg.Owned.Put(id, in, func(settled secret.SandboxSecret) (func() error, error) {
 		return s.plantOwned(id, sb, current, found, settled)
 	})
 	if err != nil {
@@ -184,31 +184,54 @@ func ownedMayChange(id string, sb models.Sandbox, current secret.SandboxSecret, 
 	return envMayChange(id, sb, "set", in.Variable)
 }
 
-// plantOwned writes what a set changes in the guest of a created or stopped sandbox; a live one takes only what changes no guest.
-func (s *Service) plantOwned(id string, sb models.Sandbox, current secret.SandboxSecret, found bool, settledSecret secret.SandboxSecret) error {
+// plantOwned writes what a set changes in the guest of a created or stopped sandbox, and answers how to put the old binding back; a live one takes only what changes no guest.
+func (s *Service) plantOwned(id string, sb models.Sandbox, current secret.SandboxSecret, found bool, settledSecret secret.SandboxSecret) (func() error, error) {
 	if !settled(sb.State) {
-		return nil
+		return nil, nil
 	}
 	if found && current.Placeholder == settledSecret.Placeholder && current.Variable == settledSecret.Variable {
-		return nil
+		return nil, nil
 	}
+
+	undo := func() error { return s.unplantOwned(id, current, found, settledSecret.Variable) }
 	if found && current.Variable != "" && current.Variable == settledSecret.Variable {
-		return s.replantOwned(id, current, settledSecret.Placeholder)
+		return undo, s.replantOwned(id, current, settledSecret.Placeholder)
 	}
 
 	if err := s.plant(id, sb, settledSecret.Name, settledSecret.Variable, settledSecret.Placeholder); err != nil {
-		return err
+		return nil, err
 	}
 	if !found || current.Variable == "" || current.Variable == settledSecret.Variable {
-		return nil
+		return undo, nil
 	}
 
 	b, err := s.environment(id)
 	if err != nil {
-		return err
+		return nil, errors.Join(err, undo())
+	}
+	if err := b.RemoveEnv(current.Variable); err != nil {
+		return nil, errors.Join(err, undo())
 	}
 
-	return b.RemoveEnv(current.Variable)
+	return undo, nil
+}
+
+// unplantOwned takes the variable a set planted out of the guest, and puts back the binding the secret had before.
+func (s *Service) unplantOwned(id string, current secret.SandboxSecret, found bool, planted string) error {
+	b, err := s.environment(id)
+	if err != nil {
+		return err
+	}
+	if planted != "" {
+		if err := b.RemoveEnv(planted); err != nil {
+			return err
+		}
+	}
+	if !found || current.Variable == "" {
+		return nil
+	}
+
+	return b.SetEnv(current.Variable, current.Placeholder)
 }
 
 // replantOwned moves the variable the secret already holds to its new placeholder, and puts the old one back if that fails.
@@ -400,8 +423,16 @@ func (e *redactedError) Error() string { return e.text }
 
 func (e *redactedError) Unwrap() error { return e.err }
 
-// redactOwned takes the values of specs out of err's text, for the record and the log that read it once the file is gone.
-func redactOwned(err error, specs []SandboxSecretSpec) error {
+// redactedPublicError is a redactedError whose cause opted in to a public text, which is redacted the same way.
+type redactedPublicError struct {
+	redactedError
+	public string
+}
+
+func (e *redactedPublicError) Public() string { return e.public }
+
+// redactOwned takes the values out of err's text while the sandbox's file still holds them, for the record and the log that read it once the file is gone.
+func (s *Service) redactOwned(err error, specs []SandboxSecretSpec) error {
 	if err == nil || len(specs) == 0 {
 		return err
 	}
@@ -410,8 +441,17 @@ func redactOwned(err error, specs []SandboxSecretSpec) error {
 	for _, spec := range specs {
 		values = append(values, secret.Redeemed{Name: spec.Name, Value: spec.Value})
 	}
+	// The stores go first, in one pass with this file, so a short value never cuts a longer one; the request catches what the file never got.
+	hide := func(text string) string { return secret.RedactAll(s.redact(text), values) }
 
-	return &redactedError{err: err, text: secret.RedactAll(err.Error(), values)}
+	redacted := redactedError{err: err, text: hide(err.Error())}
+	// A cause that opted out keeps opting out, so the record falls back to the generic text.
+	public, ok := PublicText(err)
+	if !ok {
+		return &redacted
+	}
+
+	return &redactedPublicError{redactedError: redacted, public: hide(public)}
 }
 
 // ownedSecret is the secret of that name the sandbox owns, if any.
