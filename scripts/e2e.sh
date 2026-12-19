@@ -349,6 +349,13 @@ owned_steps() {
 		fork=$(shard fork "${a}")
 		expect "$(owned_auth "${fork}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "the fork holds a copy of the secret"
 		shard remove --force "${fork}" >/dev/null
+
+		step "the owned secret survives the cold start a refused resume falls back to"
+		# A resume the host refuses says to stop the paused sandbox and start it, which boots it from its disk.
+		shard pause "${a}" >/dev/null
+		shard stop "${a}" >/dev/null
+		shard start "${a}" >/dev/null
+		expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "after the cold start the proxy puts the rotated value in"
 		;;
 	esac
 
