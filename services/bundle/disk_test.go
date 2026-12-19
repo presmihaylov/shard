@@ -77,3 +77,12 @@ func TestRuntimeRefusesADiskBoundThatIsNotACount(t *testing.T) {
 		t.Error("Runtime read back a disk bound that is not a count")
 	}
 }
+
+// A sandbox mid-create, or a unit test's, has no disk yet, so the daemon's trim pass finds nothing to do and no error.
+func TestTrimDiskLeavesABundleWithNoDisk(t *testing.T) {
+	b, _ := build(t, models.SandboxSpec{}, models.ImageConfig{})
+
+	if err := b.TrimDisk(); err != nil {
+		t.Errorf("TrimDisk of a bundle with no disk: %v, want nil", err)
+	}
+}

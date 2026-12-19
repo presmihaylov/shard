@@ -30,6 +30,15 @@ func (b Bundle) KeepDisk() error {
 	return errNoDisk
 }
 
+// TrimDisk has no disk to trim for a bundle never provisioned, the only kind here.
+func (b Bundle) TrimDisk() error {
+	if _, err := os.Stat(b.Image); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	return errNoDisk
+}
+
 // withDisk runs fn over the host layers: no disk can exist here, so there is nothing to mount around it.
 func (b Bundle) withDisk(fn func() error) error {
 	defer b.lockDisk()()

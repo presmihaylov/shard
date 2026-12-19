@@ -50,6 +50,17 @@ func (b Bundle) KeepDisk() error {
 	return b.MountDisk()
 }
 
+// TrimDisk gives the host back what the guest freed on a mounted disk; a stopped sandbox's disk waits for its next start.
+func (b Bundle) TrimDisk() error {
+	defer b.lockDisk()()
+
+	if _, err := os.Stat(b.Image); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	return diskimage.Trim(b.Image, b.Disk)
+}
+
 // withDisk runs fn over a mounted disk and leaves it as found; a bundle never provisioned, as a unit test's, keeps its layers on the host.
 func (b Bundle) withDisk(fn func() error) error {
 	defer b.lockDisk()()

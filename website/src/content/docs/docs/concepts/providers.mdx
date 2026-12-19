@@ -131,6 +131,8 @@ On Firecracker and `vz`, `0` gives the VM as many CPUs as the host and provider 
 
 `--disk 0` means the default size. The disk is sparse, so an unused sandbox takes no space on the host.
 
+On gVisor, Sysbox and runc, space the sandbox frees goes back to the host within seconds, so the disk takes about what the sandbox holds now, not the most it ever wrote. On Firecracker and `vz`, the disk keeps the most the sandbox ever wrote.
+
 **Swap.** On Firecracker and vz, the guest makes a swap file on its own disk at each boot, 2 GiB unless `--swap` names another size. A sandbox past its memory bound then swaps and slows down instead of ending, and it ends only once the swap is full too.
 
 The file comes out of `--disk`, so `create` refuses a swap that is not smaller than the disk. `--swap 0` means no swap.

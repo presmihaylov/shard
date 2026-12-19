@@ -17,3 +17,5 @@ func Grow(image, dir string, size int64) error { return ErrNotLinux }
 func Unmount(image, dir string) error { return ErrNotLinux }
 
 func Mounted(image, dir string) (bool, error) { return false, ErrNotLinux }
+
+func Trim(image, dir string) error { return ErrNotLinux }
