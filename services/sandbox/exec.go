@@ -1452,7 +1452,8 @@ func (s *Service) readyForExec(ctx context.Context, ref string) (string, models.
 		return "", models.Sandbox{}, pausedRefusal(id, sb)
 	}
 
-	status, err := s.cfg.Provider.Status(ctx, id)
+	// Bounded, since ssh runs the exec apart from its client's leaving and wedged runsc state would hold the connection forever.
+	status, err := s.status(ctx, id, "exec")
 	if err != nil {
 		// A pause removes the substrate's state before its record says paused, so its question fails mid-pause.
 		return "", models.Sandbox{}, s.pauseOutranks(id, err)
