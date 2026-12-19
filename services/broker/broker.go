@@ -30,6 +30,11 @@ type Records interface {
 	Generation() uint64
 }
 
+// Owned is the part of the sandbox secret store the broker reads: one sandbox's own values, read per request.
+type Owned interface {
+	Redeem(id string) ([]secret.Redeemed, error)
+}
+
 // Secrets is the part of the secret store the broker reads. A value is read per request and held for that request only.
 type Secrets interface {
 	Redeem(name string) (secret.Secret, string, error)
@@ -45,6 +50,7 @@ type Broker struct {
 	records Records
 	egress  *egress.Service
 	secrets Secrets
+	owned   Owned
 	log     Log
 
 	mu        sync.Mutex
@@ -52,8 +58,8 @@ type Broker struct {
 	byAddr    map[netip.Addr]models.Sandbox
 }
 
-func New(records Records, egress *egress.Service, secrets Secrets, log Log) *Broker {
-	return &Broker{records: records, egress: egress, secrets: secrets, log: log}
+func New(records Records, egress *egress.Service, secrets Secrets, owned Owned, log Log) *Broker {
+	return &Broker{records: records, egress: egress, secrets: secrets, owned: owned, log: log}
 }
 
 // Decide names the sandbox by its address, judges the host by name first so a host the policy never allows is
@@ -209,13 +215,30 @@ func (b *Broker) Rewrite(_ context.Context, req proxy.Request, out *http.Request
 			return nil, err
 		}
 		// Plain HTTP crosses the network in cleartext, so a value goes in on TLS alone.
-		if !req.TLS || !granted(sec, req.Host) {
+		if !req.TLS || !granted(sec.Destinations, req.Host) {
 			swaps = append(swaps, swap{sec.Placeholder, sec.Placeholder})
 
 			continue
 		}
 
 		swaps = append(swaps, swap{sec.Placeholder, value})
+	}
+
+	// The record names what the sandbox owns, so one that owns nothing costs no read of the store.
+	if len(sb.SandboxSecrets) != 0 {
+		owned, err := b.owned.Redeem(sb.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range owned {
+			if !req.TLS || !granted(o.Destinations, req.Host) {
+				swaps = append(swaps, swap{o.Placeholder, o.Placeholder})
+
+				continue
+			}
+
+			swaps = append(swaps, swap{o.Placeholder, o.Value})
+		}
 	}
 
 	// mock-TOKEN sits inside mock-TOKEN_B, so the longest placeholder goes first or a shorter one eats it.
@@ -288,8 +311,8 @@ func (b *Broker) addresses() (map[netip.Addr]models.Sandbox, error) {
 	return byAddr, nil
 }
 
-func granted(sec secret.Secret, host string) bool {
-	for _, dest := range sec.Destinations {
+func granted(destinations []string, host string) bool {
+	for _, dest := range destinations {
 		if egress.MatchHost(dest, host) {
 			return true
 		}

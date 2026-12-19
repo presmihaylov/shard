@@ -80,7 +80,7 @@ export interface paths {
         /** List active sandboxes */
         get: operations["list-sandboxes"];
         put?: never;
-        /** Create a sandbox @description A create that names secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden. */
+        /** Create a sandbox @description A create that names secrets or sets sandbox_secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden. */
         post: operations["create-sandbox"];
         delete?: never;
         options?: never;
@@ -472,6 +472,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/sandboxes/{id}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the secrets of a sandbox, never their values */
+        get: operations["list-sandbox-secrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/sandboxes/{id}/secrets/{name}": {
         parameters: {
             query?: never;
@@ -480,10 +497,11 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** Set or rotate a secret the sandbox owns @description The sandbox owns the secret: its value lives on the host, never in the guest, and goes when the sandbox is removed. Another sandbox may use the same name and placeholder. A new value or destinations take effect on the next request in any state. A new secret with no_env goes into a running or paused sandbox the proxy already fronts; a new secret with a variable, or a new placeholder or variable, takes a created or stopped sandbox, and is otherwise 409 sandbox_live. */
+        put: operations["set-sandbox-secret"];
         /** Grant a secret to a sandbox */
         post: operations["grant-secret"];
-        /** Ungrant a secret from a sandbox */
+        /** Take a secret off a sandbox @description Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. A sandbox still pending refuses it with 409, since its create has not stored the secret yet. */
         delete: operations["ungrant-secret"];
         options?: never;
         head?: never;
@@ -663,6 +681,8 @@ export interface components {
             policy?: string;
             ports?: components["schemas"]["PortForward"][];
             resources?: components["schemas"]["ResourceRequest"];
+            /** @description Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy. */
+            sandbox_secrets?: components["schemas"]["SandboxSecretSpec"][];
             /** @description The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable. */
             secret_env?: {
                 [key: string]: string;
@@ -838,6 +858,8 @@ export interface components {
             processes?: components["schemas"]["Process"][];
             provider: string;
             resources: components["schemas"]["Resources"];
+            /** @description The secrets the sandbox owns, by name; GET /v0/sandboxes/{id}/secrets has their placeholders and destinations. */
+            sandbox_secrets?: string[];
             /** @description The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. */
             secret_env?: {
                 [key: string]: string;
@@ -1032,6 +1054,8 @@ export interface components {
             processes?: components["schemas"]["Process"][];
             provider: string;
             resources: components["schemas"]["Resources"];
+            /** @description The secrets the sandbox owns, by name; GET /v0/sandboxes/{id}/secrets has their placeholders and destinations. */
+            sandbox_secrets?: string[];
             /** @description The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. */
             secret_env?: {
                 [key: string]: string;
@@ -1045,6 +1069,35 @@ export interface components {
             /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30 (int64). */
             stop_grace_seconds?: number;
             stopped_reason?: string;
+        };
+        SandboxSecretRequest: {
+            /** @description The hosts the value may go to: exact names, a *.domain wildcard over a registrable domain, or * alone for every host. A new secret needs at least one. */
+            destinations?: string[];
+            /** @description The variable the placeholder goes in. Absent on a new secret, the secret's name. */
+            env?: string;
+            /** @description Set no variable; the sandbox's secret list still names the placeholder. Only such a secret goes in or out of a running or paused sandbox, and only one the proxy already fronts. */
+            no_env?: boolean;
+            /** @description What the guest holds in place of the value: at least 8 letters, digits, _, - or ., never inside the value. Absent on a new secret, mock-NAME. */
+            placeholder?: string;
+            /** @description The value. The sandbox never sees it: the proxy puts it in place of the placeholder in a TLS request to a destination. */
+            value: string;
+        };
+        SandboxSecretSpec: {
+            /** @description The hosts the value may go to: exact names, a *.domain wildcard over a registrable domain, or * alone for every host. A new secret needs at least one. */
+            destinations?: string[];
+            /** @description The variable the placeholder goes in. Absent on a new secret, the secret's name. */
+            env?: string;
+            /** @description The secret's name: uppercase letters, digits and _, not starting with a digit, and unique in the sandbox across its grants too. */
+            name: string;
+            /** @description Set no variable; the sandbox's secret list still names the placeholder. Only such a secret goes in or out of a running or paused sandbox, and only one the proxy already fronts. */
+            no_env?: boolean;
+            /** @description What the guest holds in place of the value: at least 8 letters, digits, _, - or ., never inside the value. Absent on a new secret, mock-NAME. */
+            placeholder?: string;
+            /** @description The value. The sandbox never sees it: the proxy puts it in place of the placeholder in a TLS request to a destination. */
+            value: string;
+        };
+        SandboxSecretsResponse: {
+            secrets: components["schemas"]["SecretInfo"][];
         };
         SandboxesResponse: {
             next: string | null;
@@ -1061,6 +1114,19 @@ export interface components {
         Secret: {
             destinations: string[];
             name: string;
+            placeholder: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        SecretInfo: {
+            destinations: string[];
+            /** @description The variable the placeholder is in; absent with no_env. */
+            env?: string;
+            name: string;
+            /** @description The secret puts its placeholder in no variable. */
+            no_env?: boolean;
+            /** @description sandbox: the sandbox owns the secret, whose value was set on it and goes with it. host: a grant of a secret of the host store. @enum {string} */
+            owner: "sandbox" | "host";
             placeholder: string;
             /** Format: date-time */
             updated_at: string;
@@ -2537,6 +2603,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-sandbox-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxSecretsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "set-sandbox-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxSecretRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretInfo"];
                 };
             };
             /** @description Error */

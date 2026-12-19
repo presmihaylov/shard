@@ -135,6 +135,7 @@ func (p *pinned) last() (string, bool) {
 // stack is the proxy in front of the broker, over the real secret and policy stores, as the daemon wires them.
 type stack struct {
 	secrets *secret.Store
+	owned   *secret.Owned
 	records *countingRecords
 	ca      *proxy.CA
 	fronts  map[string]*front
@@ -158,7 +159,8 @@ func newStack(t *testing.T, sandboxes []models.Sandbox, policies ...models.Polic
 	}
 
 	records := &countingRecords{sandboxes: sandboxes}
-	b, _ := newBrokerLog(t, records, secrets, policies...)
+	owned := newOwnedStore(t, root)
+	b, _ := newOwnedBrokerLog(t, records, secrets, owned, policies...)
 
 	ca, err := proxy.LoadCA(filepath.Join(root, "proxy"))
 	if err != nil {
@@ -174,7 +176,7 @@ func newStack(t *testing.T, sandboxes []models.Sandbox, policies ...models.Polic
 		t.Fatal(err)
 	}
 
-	s := &stack{secrets: secrets, records: records, ca: ca, fronts: map[string]*front{}}
+	s := &stack{secrets: secrets, owned: owned, records: records, ca: ca, fronts: map[string]*front{}}
 	for _, sb := range sandboxes {
 		s.fronts[sb.ID] = newFront(t, ca, &pinned{Broker: b, source: sb.Address.Addr(), upstream: upstream})
 	}

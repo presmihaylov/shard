@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Generic, Literal, TypeVar, get_args
 
@@ -272,6 +272,8 @@ class SandboxInfo:
     secret_env: Mapping[str, str] = attrs.field(hash=False)
     """The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; "" is a
     grant that set no variable."""
+    sandbox_secrets: tuple[str, ...]
+    """The names of the secrets the sandbox owns; sandbox_secrets.list has their placeholders."""
     policy: str | None
     ports: tuple[PortForward, ...]
     stop_grace_seconds: int
@@ -305,6 +307,35 @@ class SecretInfo:
     name: str
     destinations: tuple[str, ...]
     placeholder: str
+    updated_at: datetime.datetime
+
+
+def _optional_strings(value: Iterable[str] | None) -> tuple[str, ...] | None:
+    return None if value is None else tuple(value)
+
+
+@attrs.frozen
+class SandboxSecret:
+    """A secret a create gives the sandbox to own. The value never prints, and goes with the sandbox."""
+
+    name: str
+    value: str = attrs.field(repr=False)
+    destinations: tuple[str, ...] | None = attrs.field(default=None, converter=_optional_strings)
+    placeholder: str | None = None
+    env: str | None = None
+    no_env: bool = False
+
+
+@attrs.frozen
+class SandboxSecretInfo:
+    """One secret a sandbox holds, its own or a host secret granted to it, with no value; env is None with no_env."""
+
+    name: str
+    owner: Literal["sandbox", "host"]
+    placeholder: str
+    destinations: tuple[str, ...]
+    env: str | None
+    no_env: bool
     updated_at: datetime.datetime
 
 
@@ -410,6 +441,7 @@ def sandbox_info(record: models.Sandbox | models.Inspection) -> SandboxInfo:
         processes=tuple(process_info(process) for process in record.processes or ()),
         secrets=tuple(record.secrets or ()),
         secret_env={} if isinstance(record.secret_env, Unset) else dict(record.secret_env.additional_properties),
+        sandbox_secrets=tuple(record.sandbox_secrets or ()),
         policy=record.policy or None,
         ports=tuple(
             PortForward(host_port=each.host_port, guest_port=each.guest_port, public=each.public or False)
@@ -459,6 +491,18 @@ def secret_info(record: models.Secret) -> SecretInfo:
         name=record.name,
         destinations=tuple(record.destinations),
         placeholder=record.placeholder,
+        updated_at=record.updated_at,
+    )
+
+
+def sandbox_secret_info(record: models.SecretInfo) -> SandboxSecretInfo:
+    return SandboxSecretInfo(
+        name=record.name,
+        owner=record.owner.value,
+        placeholder=record.placeholder,
+        destinations=tuple(record.destinations),
+        env=record.env or None,
+        no_env=record.no_env is True,
         updated_at=record.updated_at,
     )
 

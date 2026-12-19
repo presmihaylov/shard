@@ -282,6 +282,91 @@ basic_of() {
 # basic is the digest of the Basic header for the user api and one password, as the proxy re-encodes it.
 basic() { seen "Basic $(printf 'api:%s' "$1" | base64 | tr -d '\n')"; }
 
+# owned_auth prints the digest the echo saw for a Bearer header of what the guest expands from $2.
+owned_auth() {
+	local id="$1" token="$2" host="${3:-${ECHO_HOST}}" got line
+	got=$(shard exec "${id}" /bin/sh -c "wget -q -O - --header \"Authorization: Bearer ${token}\" https://${host}/") ||
+		fail "the request from ${id} to ${host} failed"
+	line=$(grep '^authorization=' <<<"${got}") || fail "the echo saw no authorization header: ${got}"
+	printf '%s' "${line#authorization=}"
+}
+
+# owned_spec is the --sandbox-secrets array of one secret E2E_OWNED, in $E2E_OWNED_KEY, with the value $1.
+owned_spec() {
+	printf '[{"name":"E2E_OWNED","value":"%s","destinations":["%s"],"placeholder":"%s","env":"E2E_OWNED_KEY"}]' "$1" "${ECHO_HOST}" "${OWN_PLACEHOLDER}"
+}
+
+# owned_steps proves the secrets a sandbox owns (SHARD-818) on every provider, and pause, resume and fork on gvisor.
+owned_steps() {
+	local a b id value_a value_b rotated live live_value fork code
+	step "two sandboxes own a secret of one name and one placeholder (SHARD-818)"
+	OWN_PLACEHOLDER="sys_shardph_e2e_owned"
+	value_a="e2e-owned-a-$$-$(date +%s)"
+	value_b="e2e-owned-b-$$-$(date +%s)"
+	a=$(owned_spec "${value_a}" | shard create --sandbox-secrets - "${IMAGE}")
+	b=$(owned_spec "${value_b}" | shard create --sandbox-secrets - "${IMAGE}")
+	for id in "${a}" "${b}"; do
+		expect_exec_in "${id}" "${OWN_PLACEHOLDER}" "sandbox ${id} holds the shared placeholder" /bin/sh -c 'echo "$E2E_OWNED_KEY"'
+	done
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${value_a}")" "the proxy puts sandbox A's own value in"
+	expect "$(owned_auth "${b}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${value_b}")" "the proxy puts sandbox B's own value in, never A's"
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY' "${OTHER_HOST}")" "$(seen "Bearer ${OWN_PLACEHOLDER}")" "a host off the destinations gets the placeholder"
+	grep -qF -- "${value_a}" <<<"$(shard exec "${a}" /bin/sh -c env)" && fail "the guest's environment holds the value"
+	say "the value is not in the guest's environment"
+	expect "$(stat -c '%a' "${SHARD_ROOT}/sandbox-secrets/${a}")" "600" "the sandbox's secret file is mode 0600"
+	absent "the value outside the sandbox's secret file" "$(grep -rlI --exclude-dir=sandbox-secrets -- "${value_a}" "${SHARD_ROOT}" "${DAEMON_LOG}" 2>/dev/null || true)"
+	holds '"owner": "sandbox"' shard secret list --sandbox "${a}" --format json || fail "secret list --sandbox does not list the owned secret"
+	holds "${value_a}" shard secret list --sandbox "${a}" --format json && fail "secret list --sandbox printed the value"
+	say "secret list --sandbox names the secret and holds no value"
+
+	step "rotate the value, and add and remove a no_env secret, on the running sandbox"
+	rotated="e2e-owned-rotated-$$-$(date +%s)"
+	printf '%s' "${rotated}" | shard secret set --sandbox "${a}" E2E_OWNED >/dev/null
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "the next request carries the rotated value, with no restart"
+	expect_exec_in "${a}" "${OWN_PLACEHOLDER}" "the rotation keeps the placeholder" /bin/sh -c 'echo "$E2E_OWNED_KEY"'
+	live="sys_shardph_e2e_live"
+	live_value="e2e-owned-live-$$-$(date +%s)"
+	printf '%s' "${live_value}" | shard secret set --sandbox "${a}" --dest "${ECHO_HOST}" --placeholder "${live}" --no-env E2E_LIVE >/dev/null
+	expect "$(owned_auth "${a}" "${live}")" "$(seen "Bearer ${live_value}")" "a no_env secret set on the running sandbox is swapped in at once"
+	code=0
+	printf '%s' "${live_value}" | shard secret set --sandbox "${a}" --dest "${ECHO_HOST}" E2E_LATE >/dev/null 2>&1 || code=$?
+	[ "${code}" != "0" ] || fail "a running sandbox took a new secret with a variable"
+	say "a new secret with a variable is refused on the running sandbox"
+	shard secret remove --sandbox "${a}" E2E_LIVE >/dev/null
+	expect "$(owned_auth "${a}" "${live}")" "$(seen "Bearer ${live}")" "a removed no_env secret is no longer swapped in"
+
+	step "the owned secret survives a stop and a start"
+	shard stop "${a}" >/dev/null
+	shard start "${a}" >/dev/null
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "after a stop and a start the proxy puts the rotated value in"
+
+	case "${PROVIDER}" in
+	gvisor)
+		step "the owned secret survives a pause and a resume, and a fork copies it"
+		shard pause "${a}" >/dev/null
+		shard resume "${a}" >/dev/null
+		expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "after a pause and a resume the proxy puts the rotated value in"
+		fork=$(shard fork "${a}")
+		expect "$(owned_auth "${fork}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "the fork holds a copy of the secret"
+		shard remove --force "${fork}" >/dev/null
+
+		step "the owned secret survives the cold start a refused resume falls back to"
+		# A resume the host refuses says to stop the paused sandbox and start it, which boots it from its disk.
+		shard pause "${a}" >/dev/null
+		shard stop "${a}" >/dev/null
+		shard start "${a}" >/dev/null
+		expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "after the cold start the proxy puts the rotated value in"
+		;;
+	esac
+
+	step "the owned secret goes with its sandbox"
+	shard remove --force "${a}" >/dev/null
+	absent "the secret file of the removed sandbox" "$([ -e "${SHARD_ROOT}/sandbox-secrets/${a}" ] && echo "${SHARD_ROOT}/sandbox-secrets/${a}" || true)"
+	expect "$(owned_auth "${b}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${value_b}")" "the other sandbox keeps its own value"
+	shard remove --force "${b}" >/dev/null
+	absent "an owned secret file" "$(ls -A "${SHARD_ROOT}/sandbox-secrets" 2>/dev/null || true)"
+}
+
 # expect_env_clean greps the guest's environment on the host: the value in an exec's argv would land in guest memory.
 expect_env_clean() {
 	local env
@@ -2619,6 +2704,8 @@ shard start "${GRANT_ID}" >/dev/null
 expect_exec_in "${GRANT_ID}" "" "the guest holds no placeholder after the ungrant" /bin/sh -c 'echo "$E2E_TOKEN"'
 say "ungrant took the grant and the placeholder back"
 
+owned_steps
+
 step "attach a policy to a sandbox that was created without one"
 # The sandbox holds neither a policy nor a secret here, so nothing fronts it and the attach is what does.
 # The dnat is the whole of fronting; the decision log is history and still holds what the grant sent.
@@ -2751,4 +2838,4 @@ gvisor) CHECKPOINT_STEPS="pause, fork, resume" ;;
 sysbox) CHECKPOINT_STEPS="refused pause, resume and fork, docker build inside" ;;
 runc) CHECKPOINT_STEPS="refused pause, resume and fork" ;;
 esac
-echo "e2e PASSED on ${PROVIDER}: install, daemon up, version, what the host picks, create, run, ps, daemon restart, autostart, logs, proxy, exec, exec again, the tcp front, the disk bound, ${CHECKPOINT_STEPS}, stop, inspect, start, grant, ungrant, remove, attach, detach, prune, daemon down, and a clean host"
+echo "e2e PASSED on ${PROVIDER}: install, daemon up, version, what the host picks, create, run, ps, daemon restart, autostart, logs, proxy, exec, exec again, the tcp front, the disk bound, ${CHECKPOINT_STEPS}, stop, inspect, start, grant, ungrant, sandbox-owned secrets, remove, attach, detach, prune, daemon down, and a clean host"

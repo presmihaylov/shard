@@ -47,7 +47,7 @@ func TestRemoveTakesAName(t *testing.T) {
 }
 
 func TestParseCreateTakesAName(t *testing.T) {
-	opts, err := parseCreate([]string{"--name", "builder", "alpine:3.20"})
+	opts, err := parseCreate([]string{"--name", "builder", "alpine:3.20"}, nil)
 	if err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestParseCreateTakesAName(t *testing.T) {
 
 func TestParseCreateRefusesANameNoVerbCouldTakeBack(t *testing.T) {
 	for _, name := range []string{"a/b", "", "dawn-flower-0c28"} {
-		if _, err := parseCreate([]string{"--name", name, "alpine:3.20"}); err == nil {
+		if _, err := parseCreate([]string{"--name", name, "alpine:3.20"}, nil); err == nil {
 			t.Fatalf("parseCreate took the name %q", name)
 		}
 	}

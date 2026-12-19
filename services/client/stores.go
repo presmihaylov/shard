@@ -23,6 +23,9 @@ type Image = image.Image
 // Secret is one entry of the secret store: a name and its destinations, never a value.
 type Secret = secret.Secret
 
+// SecretInfo is one secret a sandbox holds, its own or a grant, as its list answers it.
+type SecretInfo = sandbox.SecretInfo
+
 // DefaultPlaceholder is what a secret gets when the operator names none; secret list prints the stored one.
 func DefaultPlaceholder(name string) string { return secret.DefaultPlaceholder(name) }
 

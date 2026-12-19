@@ -20,7 +20,9 @@ from .._generated.api.sandboxes import (
     detach_policy,
     get_sandbox,
     grant_secret,
+    list_sandbox_secrets,
     list_sandboxes,
+    set_sandbox_secret,
     ungrant_secret,
 )
 from .._generated.api.secrets import list_secrets, put_secret, remove_secret
@@ -34,12 +36,14 @@ from .._types import (
     PortForward,
     SandboxInfo,
     SandboxList,
+    SandboxSecret,
+    SandboxSecretInfo,
     SecretInfo,
     SecretList,
     Snapshot,
     Version,
 )
-from .._wire import AsyncCall, create_body
+from .._wire import AsyncCall, create_body, sandbox_secret_body
 from ._sandbox import AsyncSandbox
 from ._transport import DEFAULT_TIMEOUT, AsyncTransport
 
@@ -63,6 +67,7 @@ class AsyncShard:
         self._transport = AsyncTransport(settings, timeout)
         self.policies = AsyncPolicies(self._transport)
         self.secrets = AsyncSecrets(self._transport)
+        self.sandbox_secrets = AsyncSandboxSecrets(self._transport)
         self.snapshots = AsyncSnapshots(self._transport)
 
     async def __aenter__(self) -> Self:
@@ -87,6 +92,7 @@ class AsyncShard:
         user: str | None = None,
         secrets: Sequence[str] | None = None,
         secret_env: Mapping[str, str] | None = None,
+        sandbox_secrets: Sequence[SandboxSecret] | None = None,
         policy: str | None = None,
         memory_mib: int | None = None,
         vcpus: int | None = None,
@@ -96,7 +102,8 @@ class AsyncShard:
         stop_grace_seconds: int | None = None,
     ) -> AsyncSandbox:
         """create a sandbox; stop_grace_seconds, 0 to 900, is how long every stop gives a process to exit, None 30;
-        secret_env puts a secret's placeholder in another variable, by secret name"""
+        secret_env puts a secret's placeholder in another variable, by secret name;
+        sandbox_secrets are the sandbox's own, and go with it"""
         body = create_body(
             image,
             snapshot=snapshot,
@@ -106,6 +113,7 @@ class AsyncShard:
             user=user,
             secrets=secrets,
             secret_env=secret_env,
+            sandbox_secrets=sandbox_secrets,
             policy=policy,
             memory_mib=memory_mib,
             vcpus=vcpus,
@@ -277,6 +285,49 @@ class AsyncSecrets:
 
     async def ungrant(self, sandbox: SandboxRef, name: str) -> SandboxInfo:
         """Take the secret from the sandbox; the sandbox must not be running, unless the grant set no variable."""
+        return await _changed(
+            self._transport,
+            sandbox,
+            lambda: ungrant_secret.asyncio_detailed(_id(sandbox), name, client=self._transport.api),
+        )
+
+
+class AsyncSandboxSecrets:
+    """The secrets one sandbox owns: another sandbox may use the same name and placeholder, and each goes with its
+    sandbox. The SDK sends a value and never reads one back."""
+
+    def __init__(self, transport: AsyncTransport) -> None:
+        self._transport = transport
+
+    async def set(
+        self,
+        sandbox: SandboxRef,
+        name: str,
+        *,
+        value: str,
+        destinations: Sequence[str] | None = None,
+        placeholder: str | None = None,
+        env: str | None = None,
+        no_env: bool = False,
+    ) -> SandboxSecretInfo:
+        """Store or rotate the secret; a new value or destinations take effect at once in any state."""
+        body = sandbox_secret_body(value, destinations, placeholder, env, no_env)
+        record = await self._transport.answer(
+            models.SecretInfo,
+            lambda: set_sandbox_secret.asyncio_detailed(_id(sandbox), name, client=self._transport.api, body=body),
+        )
+        return _types.sandbox_secret_info(record)
+
+    async def list(self, sandbox: SandboxRef) -> builtins.list[SandboxSecretInfo]:
+        """The sandbox's own secrets and its grants, never a value."""
+        page = await self._transport.answer(
+            models.SandboxSecretsResponse,
+            lambda: list_sandbox_secrets.asyncio_detailed(_id(sandbox), client=self._transport.api),
+        )
+        return [_types.sandbox_secret_info(record) for record in page.secrets]
+
+    async def remove(self, sandbox: SandboxRef, name: str) -> SandboxInfo:
+        """Delete the sandbox's own secret, or ungrant a host one; a name the sandbox does not hold changes nothing."""
         return await _changed(
             self._transport,
             sandbox,

@@ -15,6 +15,7 @@ from useshards import (
     NotFoundError,
     Policy,
     PolicyRule,
+    SandboxSecret,
     Snapshot,
 )
 
@@ -98,6 +99,7 @@ class AsyncContext:
         policy: str | None = None,
         secrets: Sequence[str] | None = None,
         secret_env: Mapping[str, str] | None = None,
+        sandbox_secrets: Sequence[SandboxSecret] | None = None,
     ) -> AsyncSandbox:
         sandbox = await self.shard.create(
             None if snapshot is not None else self.image,
@@ -108,6 +110,7 @@ class AsyncContext:
             policy=policy,
             secrets=secrets,
             secret_env=secret_env,
+            sandbox_secrets=sandbox_secrets,
         )
         self.defer(f"remove sandbox {sandbox.id}", lambda: sandbox.remove(force=True))
         return sandbox

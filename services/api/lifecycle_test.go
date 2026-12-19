@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -42,8 +43,9 @@ type fakeLifecycle struct {
 	waited string
 	// granted is the secret the grant or the ungrant named.
 	granted string
-	// grant is the body a grant sent.
+	// grant is the body a grant sent, and owned the body a set of a sandbox's own secret sent.
 	grant sandbox.GrantRequest
+	owned sandbox.SandboxSecretRequest
 	// attached is the policy the attach named.
 	attached string
 	force    bool
@@ -298,6 +300,21 @@ func (f *fakeLifecycle) GrantSecret(_ context.Context, ref, name string, req san
 	}
 
 	return sb, f.err
+}
+
+func (f *fakeLifecycle) SetSandboxSecret(_ context.Context, ref, name string, req sandbox.SandboxSecretRequest) (sandbox.SecretInfo, error) {
+	f.ref, f.granted, f.owned = ref, name, req
+
+	return sandbox.SecretInfo{Name: name, Owner: sandbox.OwnerSandbox, Placeholder: req.Placeholder, Destinations: req.Destinations, Env: req.Env, NoEnv: req.NoEnv}, f.err
+}
+
+func (f *fakeLifecycle) SandboxSecrets(_ context.Context, ref string) ([]sandbox.SecretInfo, error) {
+	f.ref = ref
+
+	return []sandbox.SecretInfo{
+		{Name: "AGENT_KEY", Owner: sandbox.OwnerSandbox, Placeholder: "sys_shardph_agent_key", Destinations: []string{"api.example.com"}, Env: "EKSEC_API_KEY"},
+		{Name: "TOKEN", Owner: sandbox.OwnerHost, Placeholder: "mock-TOKEN", Destinations: []string{"api.example.com"}, NoEnv: true},
+	}, f.err
 }
 
 func (f *fakeLifecycle) UngrantSecret(_ context.Context, ref, name string) (models.Sandbox, error) {
@@ -895,6 +912,8 @@ func TestTheStatusAndTheCodeFollowTheError(t *testing.T) {
 				{http.MethodGet, "/v0/snapshots/base", ""},
 				{http.MethodDelete, "/v0/snapshots/base", ""},
 				{http.MethodPost, "/v0/sandboxes/sandbox1/secrets/TOKEN", ""},
+				{http.MethodPut, "/v0/sandboxes/sandbox1/secrets/TOKEN", `{"value":"sk_synthetic_0001"}`},
+				{http.MethodGet, "/v0/sandboxes/sandbox1/secrets", ""},
 				{http.MethodDelete, "/v0/sandboxes/sandbox1/secrets/TOKEN", ""},
 				{http.MethodPut, "/v0/sandboxes/sandbox1/policy", `{"policy":"locked"}`},
 				{http.MethodDelete, "/v0/sandboxes/sandbox1/policy", ""},
@@ -1193,5 +1212,65 @@ func TestDeleteIs400ForAQueryItCannotRead(t *testing.T) {
 	}
 	if s.verbs.ref != "" {
 		t.Error("a query that did not parse still reached the orchestrator")
+	}
+}
+
+// A set names the sandbox by id or name, carries its body through, and answers the secret with no value.
+func TestSetSandboxSecretNamesTheSandboxAndAnswersNoValue(t *testing.T) {
+	s := seed(t)
+
+	status, got := send(t, s.server, http.MethodPut, "/v0/sandboxes/web/secrets/AGENT_KEY",
+		`{"value":"sk_synthetic_0001","destinations":["api.example.com"],"placeholder":"sys_shardph_agent_key","env":"EKSEC_API_KEY"}`)
+
+	if status != http.StatusOK || s.verbs.ref != "web" || s.verbs.granted != "AGENT_KEY" {
+		t.Fatalf("the set answered %d %v over ref %q and secret %q", status, got, s.verbs.ref, s.verbs.granted)
+	}
+	want := sandbox.SandboxSecretRequest{Value: "sk_synthetic_0001", Destinations: []string{"api.example.com"}, Placeholder: "sys_shardph_agent_key", Env: "EKSEC_API_KEY"}
+	if !reflect.DeepEqual(s.verbs.owned, want) {
+		t.Errorf("the service got %+v, want %+v", s.verbs.owned, want)
+	}
+	if got["owner"] != "sandbox" || got["env"] != "EKSEC_API_KEY" {
+		t.Errorf("the set answered %v", got)
+	}
+	if _, carries := got["value"]; carries {
+		t.Errorf("the set answered a value: %v", got)
+	}
+}
+
+// A body with no value is the caller's fault, and the refusal never quotes the body.
+func TestSetSandboxSecretWithNoValueIsABadRequest(t *testing.T) {
+	for _, body := range []string{"", `{}`, `{"value":""}`, `{"no_env":true,"destinations":["sk_synthetic_0002"]}`} {
+		s := seed(t)
+
+		status, got := send(t, s.server, http.MethodPut, "/v0/sandboxes/web/secrets/AGENT_KEY", body)
+
+		if status != http.StatusBadRequest || errorOf(t, got).code != string(models.CodeInvalidRequest) {
+			t.Errorf("a set with the body %q answered %d %v, want 400 invalid_request", body, status, got)
+		}
+		if strings.Contains(errorOf(t, got).message, "sk_synthetic") {
+			t.Errorf("the refusal quotes the body: %v", got)
+		}
+		if s.verbs.granted != "" {
+			t.Errorf("the service ran on a refused body: %q", s.verbs.granted)
+		}
+	}
+}
+
+func TestSandboxSecretsListsTheSandboxsSecretsUnderOneKey(t *testing.T) {
+	s := seed(t)
+
+	status, got := send(t, s.server, http.MethodGet, "/v0/sandboxes/web/secrets", "")
+
+	if status != http.StatusOK || s.verbs.ref != "web" {
+		t.Fatalf("the list answered %d %v over ref %q", status, got, s.verbs.ref)
+	}
+	listed, ok := got["secrets"].([]any)
+	if !ok || len(listed) != 2 {
+		t.Fatalf("the list answered %v, want two secrets under secrets", got)
+	}
+	first, _ := listed[0].(map[string]any)
+	second, _ := listed[1].(map[string]any)
+	if first["owner"] != "sandbox" || first["env"] != "EKSEC_API_KEY" || second["owner"] != "host" || second["no_env"] != true {
+		t.Errorf("the list answered %v", listed)
 	}
 }

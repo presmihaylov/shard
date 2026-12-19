@@ -148,7 +148,7 @@ func (s *Service) Effective(sb models.Sandbox) (Effective, error) {
 
 // Fronted says the sandbox's web traffic goes through the proxy, which a policy or a secret asks for.
 func Fronted(sb models.Sandbox) bool {
-	return sb.Policy != "" || len(sb.Secrets) != 0
+	return sb.Policy != "" || len(sb.Secrets) != 0 || len(sb.SandboxSecrets) != 0
 }
 
 // Chains compiles one chain per fronted sandbox with an address, since a lease outlives a stop; a held sandbox's *network.HeldChains comes with every chain.

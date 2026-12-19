@@ -12,7 +12,7 @@ import httpx
 
 from ._generated import models
 from ._generated.types import UNSET, Response, Unset
-from ._types import PortForward, Restart, TerminalSize
+from ._types import PortForward, Restart, SandboxSecret, TerminalSize
 from .errors import APIError, CommandNotStartedError, ProtocolError, ShardConnectionError, failure_error
 
 # A generated call bound to its arguments, which a transport runs; a fetch is one page of a list by its cursor.
@@ -72,6 +72,7 @@ def create_body(
     user: str | None,
     secrets: Sequence[str] | None,
     secret_env: Mapping[str, str] | None,
+    sandbox_secrets: Sequence[SandboxSecret] | None,
     policy: str | None,
     memory_mib: int | None,
     vcpus: int | None,
@@ -98,9 +99,39 @@ def create_body(
         name=name or UNSET,
         secrets=list(secrets) if secrets else UNSET,
         secret_env=models.CreateRequestSecretEnv.from_dict(dict(secret_env)) if secret_env else UNSET,
+        sandbox_secrets=[_sandbox_secret_spec(each) for each in sandbox_secrets] if sandbox_secrets else UNSET,
         policy=policy or UNSET,
         ports=[_port_forward(each) for each in ports] if ports else UNSET,
         stop_grace_seconds=UNSET if stop_grace_seconds is None else stop_grace_seconds,
+    )
+
+
+def sandbox_secret_body(
+    value: str,
+    destinations: Sequence[str] | None,
+    placeholder: str | None,
+    env: str | None,
+    no_env: bool,
+) -> models.SandboxSecretRequest:
+    """The body of a set; on a rotation, a None destinations, placeholder or env keeps the one stored."""
+    return models.SandboxSecretRequest(
+        value=value,
+        destinations=list(destinations) if destinations else UNSET,
+        placeholder=placeholder or UNSET,
+        env=env or UNSET,
+        no_env=no_env or UNSET,
+    )
+
+
+def _sandbox_secret_spec(secret: SandboxSecret) -> models.SandboxSecretSpec:
+    body = sandbox_secret_body(secret.value, secret.destinations, secret.placeholder, secret.env, secret.no_env)
+    return models.SandboxSecretSpec(
+        name=secret.name,
+        value=body.value,
+        destinations=body.destinations,
+        placeholder=body.placeholder,
+        env=body.env,
+        no_env=body.no_env,
     )
 
 

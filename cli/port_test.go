@@ -64,15 +64,15 @@ func TestPortAddTakesPublicOnEitherSideOfTheArguments(t *testing.T) {
 }
 
 func TestCreateTakesRepeatedPrivatePorts(t *testing.T) {
-	req, err := parseCreate([]string{"--port", "8000", "--port", "9000:80", "alpine:3.20"})
+	req, err := parseCreate([]string{"--port", "8000", "--port", "9000:80", "alpine:3.20"}, nil)
 	if want := []models.PortForward{{HostPort: 8000, GuestPort: 8000}, {HostPort: 9000, GuestPort: 80}}; err != nil || !slices.Equal(req.Ports, want) {
 		t.Errorf("parseCreate = %+v, %v; want the forwards %+v", req.Ports, err, want)
 	}
 
-	if _, err := parseCreate([]string{"--port", "9000:80", "--port", "9000:81", "alpine:3.20"}); err == nil || !strings.Contains(err.Error(), "host port 9000 is given twice") {
+	if _, err := parseCreate([]string{"--port", "9000:80", "--port", "9000:81", "alpine:3.20"}, nil); err == nil || !strings.Contains(err.Error(), "host port 9000 is given twice") {
 		t.Errorf("parseCreate of one host port twice = %v, want a refusal", err)
 	}
-	if _, err := parseCreate([]string{"--port", "0.0.0.0:9000:80", "alpine:3.20"}); err == nil || !strings.Contains(err.Error(), "shard port add --public") {
+	if _, err := parseCreate([]string{"--port", "0.0.0.0:9000:80", "alpine:3.20"}, nil); err == nil || !strings.Contains(err.Error(), "shard port add --public") {
 		t.Errorf("parseCreate of an address = %v, want the pointer to port add --public", err)
 	}
 }

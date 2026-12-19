@@ -1,4 +1,19 @@
-export { Shard, Policies, Secrets, Snapshots, type CreateOptions, type PortOptions, type SandboxRef, type SandboxList, type SecretList, type SecretOptions, type GrantOptions } from "./shard.js";
+export {
+  Shard,
+  Policies,
+  Secrets,
+  SandboxSecrets,
+  Snapshots,
+  type CreateOptions,
+  type PortOptions,
+  type SandboxRef,
+  type SandboxList,
+  type SecretList,
+  type SecretOptions,
+  type GrantOptions,
+  type SandboxSecretOptions,
+  type SandboxSecretSpec,
+} from "./shard.js";
 export { Sandbox, type FollowOptions, type ResizeOptions, type StopOptions } from "./sandbox.js";
 export { Process, Processes, type RunOptions } from "./process.js";
 export { Files, type FileEntry, type FileInfo, type FileType, type WriteOptions } from "./files.js";
@@ -21,6 +36,7 @@ export type {
   Restart,
   RestartPolicy,
   SandboxInfo,
+  SandboxSecretInfo,
   SandboxState,
   SecretInfo,
   Snapshot,

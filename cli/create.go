@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +22,7 @@ import (
 
 // create asks the daemon for a sandbox that runs only shard-init, and prints the id; the pull and start happen there, so the wait has no bound.
 func (a App) create(ctx context.Context, args []string) error {
-	req, err := parseCreate(args)
+	req, err := parseCreate(args, a.stdin())
 	if err != nil {
 		return err
 	}
@@ -83,12 +87,13 @@ func inFlags(err error) error {
 	return &worded
 }
 
-// parseCreate splits the flags and the image, and refuses a typo before the daemon is asked.
-func parseCreate(args []string) (sandbox.CreateRequest, error) {
+// parseCreate splits the flags and the image, and refuses a typo before the daemon is asked; in is what --sandbox-secrets - reads.
+func parseCreate(args []string, in io.Reader) (sandbox.CreateRequest, error) {
 	var req sandbox.CreateRequest
 
 	flags := newFlags("create")
 	sandboxFlags(flags, &req)
+	flags.Var(sandboxSecretsFile{specs: &req.SandboxSecrets, in: in}, "sandbox-secrets", "")
 	flags.StringVar(&req.Snapshot, "snapshot", "", "")
 	flags.Var((*portList)(&req.Ports), "port", "")
 	var refused error
@@ -178,6 +183,59 @@ func checkSandbox(flags *flag.FlagSet, req sandbox.CreateRequest) error {
 			return fmt.Errorf("--secret %s and --env %s name the same variable: the sandbox gets the placeholder as $%s, so drop the --env", name, key, key)
 		}
 	}
+
+	return nil
+}
+
+// maxSandboxSecretsBytes bounds what --sandbox-secrets reads, as maxSecretBytes bounds one value.
+const maxSandboxSecretsBytes = 4 << 20
+
+// sandboxSecretsFile is --sandbox-secrets FILE, a JSON array of the secrets the sandbox owns; - reads it from stdin.
+type sandboxSecretsFile struct {
+	specs *[]sandbox.SandboxSecretSpec
+	in    io.Reader
+}
+
+func (f sandboxSecretsFile) String() string { return "" }
+
+// Set reads the file whole; a refusal names the flag and never quotes the file, which holds values.
+func (f sandboxSecretsFile) Set(path string) error {
+	if *f.specs != nil {
+		return errors.New("--sandbox-secrets is given twice; put every secret in the one file")
+	}
+
+	src := f.in
+	if path != "-" {
+		file, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("--sandbox-secrets: open the file: %w", err)
+		}
+		defer file.Close()
+		src = file
+	}
+	if src == nil {
+		return errors.New("--sandbox-secrets - reads standard input, and there is none")
+	}
+
+	blob, err := io.ReadAll(io.LimitReader(src, maxSandboxSecretsBytes+1))
+	if err != nil {
+		return fmt.Errorf("--sandbox-secrets: read %s: %w", path, err)
+	}
+	if len(blob) > maxSandboxSecretsBytes {
+		return fmt.Errorf("--sandbox-secrets %s is longer than %d bytes", path, maxSandboxSecretsBytes)
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(blob))
+	decoder.DisallowUnknownFields()
+	specs := []sandbox.SandboxSecretSpec{}
+	if err := decoder.Decode(&specs); err != nil || specs == nil {
+		return fmt.Errorf("--sandbox-secrets %s is not a JSON array of {name, value, destinations, placeholder, env or no_env}", path)
+	}
+	// A second value after the array would otherwise be dropped, and the create would run without those secrets.
+	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("--sandbox-secrets %s holds more than one JSON array", path)
+	}
+	*f.specs = specs
 
 	return nil
 }
