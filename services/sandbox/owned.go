@@ -320,6 +320,10 @@ func (s *Service) removeOwned(ctx context.Context, id string, sb models.Sandbox,
 	if !found && !slices.Contains(sb.SandboxSecrets, name) {
 		return sb, nil
 	}
+	// The create stores its secrets once it holds the sandbox, so a remove before that would be undone by it.
+	if sb.State == models.StatePending {
+		return models.Sandbox{}, &StateError{Sandbox: nameOf(id, sb), State: sb.State, Fix: "the create has not stored the sandbox's secrets yet: remove it once the sandbox is running", Code: models.CodeSandboxLive}
+	}
 	if found {
 		if err := s.dropOwned(id, sb, current); err != nil {
 			return models.Sandbox{}, err

@@ -552,7 +552,7 @@ func describeSetSandboxSecret(_ huma.Registry, op *huma.Operation) {
 
 // describeUngrantSecret says the one route takes both kinds of secret off.
 func describeUngrantSecret(_ huma.Registry, op *huma.Operation) {
-	op.Description = "Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox."
+	op.Description = "Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. A sandbox still pending refuses it with 409, since its create has not stored the secret yet."
 }
 
 func (h *Handler) attachPolicy(ctx context.Context, in *sandboxRequest[sandbox.PolicyAttachRequest]) (*reply[Sandbox], error) {

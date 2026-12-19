@@ -289,7 +289,7 @@ The sandbox owns the secret: its value lives on the host, never in the guest, an
 
 `DELETE /v0/sandboxes/{id}/secrets/{name}` · scope `secret:*`
 
-Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox.
+Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. A sandbox still pending refuses it with 409, since its create has not stored the secret yet.
 
 **Parameters**
 

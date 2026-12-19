@@ -501,7 +501,7 @@ export interface paths {
         put: operations["set-sandbox-secret"];
         /** Grant a secret to a sandbox */
         post: operations["grant-secret"];
-        /** Take a secret off a sandbox @description Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. */
+        /** Take a secret off a sandbox @description Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. A sandbox still pending refuses it with 409, since its create has not stored the secret yet. */
         delete: operations["ungrant-secret"];
         options?: never;
         head?: never;

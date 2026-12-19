@@ -632,3 +632,36 @@ func TestASetWhoseVariableWriteLandsAndFailsTakesItBackAndARetryLands(t *testing
 		t.Errorf("$EKSEC_API_KEY = %q after the retry, want the placeholder", value)
 	}
 }
+
+func TestARemoveBeforeTheCreateCompletesIsRefusedAndTheCreateKeepsItsSecrets(t *testing.T) {
+	r := &recorder{}
+	svc, l := newService(t, r, models.Sandbox{})
+
+	req := alpine()
+	req.SandboxSecrets = []sandbox.SandboxSecretSpec{
+		{Name: "AGENT_KEY", SandboxSecretRequest: agentKey("agent-value-1")},
+		{Name: "VAULT_KEY", SandboxSecretRequest: vaultKey("vault-value-1")},
+	}
+	sb, err := svc.Prepare(t.Context(), req)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+
+	for _, name := range []string{"AGENT_KEY", "VAULT_KEY"} {
+		_, err := svc.UngrantSecret(t.Context(), sb.ID, name)
+		var state *sandbox.StateError
+		if !errors.As(err, &state) || state.Code != models.CodeSandboxLive {
+			t.Fatalf("remove %s on a pending sandbox: %v, want a sandbox_live refusal", name, err)
+		}
+	}
+
+	if err := svc.Complete(t.Context(), sb.ID, req); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if !slices.Equal(l.repo.sb.SandboxSecrets, []string{"AGENT_KEY", "VAULT_KEY"}) {
+		t.Errorf("the record names %v after the create, want both secrets", l.repo.sb.SandboxSecrets)
+	}
+	if values := ownedValues(t, l, sb.ID); values["AGENT_KEY"] != "agent-value-1" || values["VAULT_KEY"] != "vault-value-1" {
+		t.Errorf("the store holds %v, want both values the record names", values)
+	}
+}
