@@ -33,6 +33,8 @@ export PATH="${PATH}:/usr/sbin:/sbin"
 PREFIX=${PREFIX:-/usr/local/bin}
 SHARD_ROOT=${SHARD_ROOT:-/var/lib/shard-e2e}
 IMAGE=${IMAGE:-alpine:3.20}
+# FILL_MIB is what the trim steps write and delete; the playground proof runs it at 5120.
+FILL_MIB=${FILL_MIB:-256}
 PROVIDER=${PROVIDER:-gvisor}
 # Where the daemon pins each sandbox's user namespace on sysbox (pkg/netns.UsernsRunDir).
 USERNS_DIR=/var/run/shard/userns
@@ -346,6 +348,40 @@ resume_it() { shard resume "${ID}" >/dev/null; }
 fork_it() { FORK_ID=$(shard fork --name e2e-fork "${ID}"); }
 snapshot_it() { SNAPSHOT_ID=$(shard snapshot create --name e2e-snapshot "${ID}" | tail -n 1); }
 seed_it() { SEEDED_IDS="${SEEDED_IDS} $(shard create --name "$1" --secret E2E_TOKEN --policy e2e-policy --snapshot "${SNAPSHOT_ID}")"; }
+
+# held_mib is what the host spends on a file in MiB: its allocated blocks, never its apparent size.
+held_mib() { echo $(($(stat -c '%b * %B' "$1") / 1048576)); }
+
+# disk_options prints the ext4 options of a sandbox's disk mount, the field after the source in mountinfo.
+disk_options() {
+	awk -v point="${SHARD_ROOT}/sandboxes/$1/disk" '$5 == point { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 3); exit } }' /proc/self/mountinfo
+}
+
+# discarding answers whether a sandbox's disk is mounted with discard.
+discarding() { case ",$(disk_options "$1")," in *,discard,*) return 0 ;; *) return 1 ;; esac }
+
+# expect_trim writes FILL_MIB in the sandbox, deletes it, and proves the host file gives the blocks back (SHARD-816).
+expect_trim() {
+	local when="$1" image="${SHARD_ROOT}/sandboxes/${ID}/disk.img" before filled after
+
+	before=$(held_mib "${image}")
+	shard exec "${ID}" /bin/sh -c "dd if=/dev/urandom of=/root/fill bs=1M count=${FILL_MIB} 2>/dev/null && sync" ||
+		fail "the ${FILL_MIB} MiB write ${when} failed"
+	filled=$(held_mib "${image}")
+	[ "${filled}" -ge $((before + FILL_MIB * 3 / 4)) ] ||
+		fail "the host holds ${filled} MiB of the disk after a ${FILL_MIB} MiB write ${when}, from ${before} MiB: the write never reached it"
+
+	shard exec "${ID}" /bin/sh -c 'rm /root/fill && sync' || fail "the delete ${when} failed"
+	# ext4 discards what a transaction freed when it commits, every 5 s, so allow a few commits.
+	for _ in $(seq 1 30); do
+		after=$(held_mib "${image}")
+		[ "${after}" -le $((before + FILL_MIB / 4)) ] && break
+		sleep 1
+	done
+	[ "${after}" -le $((before + FILL_MIB / 4)) ] ||
+		fail "the host still holds ${after} MiB of the disk 30 s after the delete ${when}, from ${before} MiB before a ${FILL_MIB} MiB write"
+	say "${when}: the host held ${before} MiB of the disk, ${filled} MiB after a ${FILL_MIB} MiB write, ${after} MiB after the delete"
+}
 
 # rss_kib reads the resident set of a host process, which for a sandbox is the sentry and its guest memory.
 rss_kib() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' ' || true; }
@@ -1172,7 +1208,18 @@ say "an exec runs /bin/sleep 313 in the guest"
 stop_daemon || fail "the socket ${SOCKET} outlived the daemon"
 kill -0 "${SANDBOX_PID}" 2>/dev/null || fail "the sandbox process ${SANDBOX_PID} died with the daemon"
 say "the daemon is down and the sandbox process ${SANDBOX_PID} is still up"
+# An older daemon mounted the disk without discard, and the next one turns it on while the sandbox runs (SHARD-816).
+mount -o remount,nodiscard "${SHARD_ROOT}/sandboxes/${ID}/disk" || fail "the disk of ${ID} did not remount without discard"
+discarding "${ID}" && fail "the disk of ${ID} still carries discard after the remount: $(disk_options "${ID}")"
+say "the disk is mounted without discard, as a daemon before SHARD-816 left it"
 start_daemon || fail "the daemon did not come up"
+for _ in $(seq 1 100); do
+	discarding "${ID}" && break
+	sleep 0.1
+done
+discarding "${ID}" || fail "the daemon start left the disk of ${ID} without discard: $(disk_options "${ID}")"
+kill -0 "${SANDBOX_PID}" 2>/dev/null || fail "the sandbox process ${SANDBOX_PID} died while the daemon turned discard on"
+say "the daemon start turned discard back on, and the sandbox process ${SANDBOX_PID} kept running"
 [ "$(listed_state "${ID}")" = "running" ] || fail "shard list does not list ${ID} running after the daemon restart"
 # The guest still runs the process, so the daemon start leaves it be and its restarts stay 0.
 expect "$(ps_of "${ID}" e2e)" "running 0 - unless-stopped" "the process outlived the daemon restart, and nothing started it again"
@@ -1683,6 +1730,9 @@ say "curl -N on egress-log?follow=true prints one JSON record per line as it lan
 step "write a file into the writable layer"
 expect_exec "kept" "the file is in the image layer, which a start after a stop must keep" \
 	/bin/sh -c 'echo kept > /root/kept; cat /root/kept'
+
+step "give the host back what the sandbox deletes"
+expect_trim "on the first boot"
 
 step "prove the cgroup sits under the shard parent"
 [ -d "/sys/fs/cgroup/shard/${ID}" ] || fail "there is no cgroup at /sys/fs/cgroup/shard/${ID}"
@@ -2523,6 +2573,7 @@ done
 say "the process ran again from the beginning"
 
 expect_exec "kept" "the file written before the stop is there after the start" /bin/cat /root/kept
+expect_trim "after the start"
 [ -d "/sys/fs/cgroup/shard/${ID}" ] || fail "the started sandbox has no cgroup under the shard parent"
 # gVisor took the address at the first create, so this proves the start built the netns again.
 expect_network "after the start"

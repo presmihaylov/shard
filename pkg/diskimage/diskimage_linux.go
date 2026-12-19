@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -58,7 +61,8 @@ func Mount(image, dir string) error {
 	}
 
 	// noinit_itable: the kernel would otherwise zero every inode table in the background, a host block each.
-	cmd := exec.Command("mount", "-t", "ext4", "-o", "loop,noinit_itable", image, dir)
+	// discard: each extent the guest frees is punched out of the image when its transaction commits, so the host gets it back.
+	cmd := exec.Command("mount", "-t", "ext4", "-o", "loop,noinit_itable,discard", image, dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("mount %s on %s: %w: %s", image, dir, err, out)
 	}
@@ -130,6 +134,81 @@ func loopAt(image, dir string) (string, error) {
 	return m.Source, nil
 }
 
+// Trim gives the host back every block the ext4 at dir holds free, and turns discard on for a mount made without it. A dir that holds nothing is left alone.
+func Trim(image, dir string) error {
+	m, mounted, err := mountOf(image, dir)
+	if err != nil || !mounted {
+		return err
+	}
+
+	if !slices.Contains(strings.Split(m.SuperOptions, ","), "discard") {
+		if out, err := exec.Command("mount", "-o", "remount,discard", dir).CombinedOutput(); err != nil {
+			// A stop that unmounted dir since the check leaves nothing to trim.
+			still, merr := Mounted(image, dir)
+			if merr == nil && !still {
+				return nil
+			}
+
+			return errors.Join(fmt.Errorf("turn on discard for %s: %w: %s", dir, err, out), merr)
+		}
+	}
+
+	return trimFree(dir, m.Source)
+}
+
+// fitrim is FITRIM, _IOWR('X', 121, struct fstrim_range), which x/sys does not name.
+const fitrim = 0xc0185879
+
+// fstrimRange is struct fstrim_range: the whole filesystem, and every free extent however small.
+type fstrimRange struct {
+	start, length, minLength uint64
+}
+
+// trimFree asks the ext4 on device to discard its free blocks, which the loop device punches out of the image.
+func trimFree(dir, device string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer f.Close()
+
+	// A stop that unmounted dir since the check leaves the host's own directory open here, which is not this disk's to trim.
+	on, err := onDevice(f, device)
+	if err != nil || !on {
+		return err
+	}
+
+	if err := fitrimIoctl(f.Fd()); err != nil {
+		return fmt.Errorf("trim %s: %w", dir, err)
+	}
+
+	return nil
+}
+
+// fitrimIoctl is a var so a test can prove which directories reach FITRIM without root.
+var fitrimIoctl = func(fd uintptr) error {
+	r := fstrimRange{length: math.MaxUint64}
+	// #nosec G103 -- FITRIM takes a pointer to struct fstrim_range, and x/sys has no wrapper for it.
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, fd, fitrim, uintptr(unsafe.Pointer(&r))); errno != 0 {
+		return errno
+	}
+
+	return nil
+}
+
+// onDevice reports whether the open file f lives on the block device at device.
+func onDevice(f *os.File, device string) (bool, error) {
+	var file, dev unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &file); err != nil {
+		return false, fmt.Errorf("stat %s: %w", f.Name(), err)
+	}
+	if err := unix.Stat(device, &dev); err != nil {
+		return false, fmt.Errorf("stat %s: %w", device, err)
+	}
+
+	return file.Dev == dev.Rdev, nil
+}
+
 // Unmount detaches dir. MNT_DETACH, because a file the guest left open must not make a stop fail.
 func Unmount(image, dir string) error {
 	mounted, err := Mounted(image, dir)
@@ -149,23 +228,27 @@ func Unmount(image, dir string) error {
 
 // Mounted asks the kernel whether dir holds image, and refuses a mount at dir that is something else.
 func Mounted(image, dir string) (bool, error) {
+	_, mounted, err := mountOf(image, dir)
+
+	return mounted, err
+}
+
+// mountOf is Mounted with the mount it found.
+func mountOf(image, dir string) (mountinfo.Mount, bool, error) {
 	m, found, err := mountinfo.At(dir)
-	if err != nil {
-		return false, err
-	}
-	if !found {
-		return false, nil
+	if err != nil || !found {
+		return mountinfo.Mount{}, false, err
 	}
 
 	backing, err := backingFile(m.Source)
 	if err != nil {
-		return false, err
+		return mountinfo.Mount{}, false, err
 	}
 	if m.FSType != "ext4" || backing != image {
-		return false, fmt.Errorf("%s already holds a %s mount of %s that is not %s", dir, m.FSType, m.Source, image)
+		return mountinfo.Mount{}, false, fmt.Errorf("%s already holds a %s mount of %s that is not %s", dir, m.FSType, m.Source, image)
 	}
 
-	return true, nil
+	return m, true, nil
 }
 
 // backingFile is the file behind a loop device, which is how the kernel names the image a mount came from.

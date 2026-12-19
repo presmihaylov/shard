@@ -584,6 +584,14 @@ it is `overlay.raw`, an empty ext4 image that the daemon writes itself. On `vz` 
 APFS clone of the image's own disk. The bound is never off. `--disk 0`, the default, means
 `10240` MiB, and a positive `N` overrides it. The image is sparse, so an unwritten sandbox costs the
 host nothing. It is truncated to the bound, so host usage stops there whatever the guest does.
+On gVisor, Sysbox and runc the daemon mounts the image with `discard`, so a block the guest frees
+leaves the host file when ext4 next commits its journal, within about 5 seconds. Host usage then
+follows what the guest holds, not the most it ever wrote. The daemon's `disk-trim` task also trims
+every mounted disk at start and once a minute. That gives back what a disk mounted by an older
+daemon already freed, and turns `discard` on for it, with no restart of the sandbox. A disk that is
+not mounted, as a stopped gVisor or runc sandbox's, gets the same after its next start. On
+Firecracker and `vz` the guest kernel owns the disk, so the host file keeps the most the guest ever
+wrote (SHARD-817).
 Inside the guest a write past the bound fails with `ENOSPC`, and the sandbox lives on. `df` shows
 the bound less what ext4 keeps for itself, and on `vz` and Firecracker less the swap file too.
 

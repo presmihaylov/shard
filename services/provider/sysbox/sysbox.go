@@ -803,6 +803,19 @@ func (p *Provider) HeldLogs(id string) ([]string, error) {
 	return append([]string{filepath.Join(dir, logFile)}, logs...), nil
 }
 
+// TrimDisk gives the host back the blocks the guest freed on the sandbox's disk.
+func (p *Provider) TrimDisk(id string) error {
+	b, err := p.open(id)
+	if err != nil {
+		return err
+	}
+	if err := b.TrimDisk(); err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return nil
+}
+
 // Environment is the bundle: its config.json is the one record of what every process runs with.
 func (p *Provider) Environment(id string) (models.Environment, error) {
 	b, err := p.open(id)
