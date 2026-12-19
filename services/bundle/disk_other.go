@@ -32,6 +32,12 @@ func (b Bundle) KeepDisk() error {
 
 // TrimDisk has no disk to trim for a bundle never provisioned, the only kind here.
 func (b Bundle) TrimDisk() error {
+	release, ok := b.tryLockDisk()
+	if !ok {
+		return nil
+	}
+	defer release()
+
 	if _, err := os.Stat(b.Image); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

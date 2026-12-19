@@ -41,13 +41,39 @@ func TestTrimDisksTrimsEverySandboxPastABrokenOne(t *testing.T) {
 	trimmer := &fakeTrimmer{fail: "broken"}
 	sandboxes := []models.Sandbox{{ID: "one"}, {ID: "broken"}, {ID: "two"}}
 
-	err := trimDisks(trimmer, sandboxes)
+	err := trimDisks(t.Context(), trimmer, sandboxes)
 	if err == nil || !strings.Contains(err.Error(), "broken") {
 		t.Errorf("trimDisks returned %v, want the broken sandbox named", err)
 	}
 	if !slices.Equal(trimmer.trimmed, []string{"one", "two"}) {
 		t.Errorf("trimmed %v, want one and two", trimmer.trimmed)
 	}
+}
+
+// A stop during a long upgrade pass must not trim the rest of the fleet first, since the daemon holds the host lock until the task returns.
+func TestTrimDisksStopsWhenTheDaemonStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	trimmer := &cancelingTrimmer{cancel: cancel}
+
+	if err := trimDisks(ctx, trimmer, []models.Sandbox{{ID: "one"}, {ID: "two"}, {ID: "three"}}); err != nil {
+		t.Errorf("trimDisks returned %v, want nil", err)
+	}
+	if !slices.Equal(trimmer.trimmed, []string{"one"}) {
+		t.Errorf("trimmed %v after the stop, want only the disk in flight", trimmer.trimmed)
+	}
+}
+
+// cancelingTrimmer stops the daemon during its first trim.
+type cancelingTrimmer struct {
+	cancel  context.CancelFunc
+	trimmed []string
+}
+
+func (c *cancelingTrimmer) TrimDisk(id string) error {
+	c.trimmed = append(c.trimmed, id)
+	c.cancel()
+
+	return nil
 }
 
 // The first pass runs on start, not one interval later, so an upgrade gives the host its blocks back at once.

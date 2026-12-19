@@ -178,10 +178,19 @@ func trimFree(dir, device string) error {
 		return err
 	}
 
+	if err := fitrimIoctl(f.Fd()); err != nil {
+		return fmt.Errorf("trim %s: %w", dir, err)
+	}
+
+	return nil
+}
+
+// fitrimIoctl is a var so a test can prove which directories reach FITRIM without root.
+var fitrimIoctl = func(fd uintptr) error {
 	r := fstrimRange{length: math.MaxUint64}
 	// #nosec G103 -- FITRIM takes a pointer to struct fstrim_range, and x/sys has no wrapper for it.
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), fitrim, uintptr(unsafe.Pointer(&r))); errno != 0 {
-		return fmt.Errorf("trim %s: %w", dir, errno)
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, fd, fitrim, uintptr(unsafe.Pointer(&r))); errno != 0 {
+		return errno
 	}
 
 	return nil

@@ -54,7 +54,7 @@ func (t diskTrim) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			failures.tick(ctx, trimDisks(trimmer, sandboxes))
+			failures.tick(ctx, trimDisks(ctx, trimmer, sandboxes))
 		}
 
 		select {
@@ -66,9 +66,13 @@ func (t diskTrim) Run(ctx context.Context) error {
 }
 
 // trimDisks trims every sandbox before it reports a failure, so one disk it cannot trim leaves the others trimmed.
-func trimDisks(trimmer diskTrimmer, sandboxes []models.Sandbox) error {
+func trimDisks(ctx context.Context, trimmer diskTrimmer, sandboxes []models.Sandbox) error {
 	var errs []error
 	for _, sb := range sandboxes {
+		// A daemon on its way down holds the host lock until this returns, so the rest of the pass waits for the next start.
+		if ctx.Err() != nil {
+			break
+		}
 		if err := trimmer.TrimDisk(sb.ID); err != nil {
 			errs = append(errs, err)
 		}

@@ -73,3 +73,31 @@ func TestWithDiskOnTwoImagesDoesNotSerialise(t *testing.T) {
 		t.Fatal("a held lock on one image blocked withDisk on another")
 	}
 }
+
+// A snapshot holds a stopped disk for a whole copy, so the trim pass skips it instead of waiting, and leaves the table clean.
+func TestTrimDiskSkipsADiskAnotherHolderHas(t *testing.T) {
+	b := Bundle{Image: t.TempDir() + "/disk.img"}
+
+	release := b.lockDisk()
+	done := make(chan error, 1)
+	go func() { done <- b.TrimDisk() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("TrimDisk of a held disk: %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("TrimDisk waited on a held disk, want it to skip to the next pass")
+	}
+	release()
+
+	if n := heldDiskLocks(); n != 0 {
+		t.Fatalf("%d disk locks left in the table after the skip and the release, want none", n)
+	}
+	if err := b.TrimDisk(); err != nil {
+		t.Errorf("TrimDisk of a free disk with no image: %v, want nil", err)
+	}
+	if n := heldDiskLocks(); n != 0 {
+		t.Fatalf("%d disk locks left in the table after a trim, want none", n)
+	}
+}

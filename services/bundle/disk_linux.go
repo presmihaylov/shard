@@ -52,7 +52,12 @@ func (b Bundle) KeepDisk() error {
 
 // TrimDisk gives the host back what the guest freed on a mounted disk; a stopped sandbox's disk waits for its next start.
 func (b Bundle) TrimDisk() error {
-	defer b.lockDisk()()
+	// A snapshot can hold the disk for a whole copy, so a busy disk waits for the next pass and never holds up the others.
+	release, ok := b.tryLockDisk()
+	if !ok {
+		return nil
+	}
+	defer release()
 
 	if _, err := os.Stat(b.Image); errors.Is(err, fs.ErrNotExist) {
 		return nil

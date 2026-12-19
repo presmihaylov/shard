@@ -352,6 +352,14 @@ seed_it() { SEEDED_IDS="${SEEDED_IDS} $(shard create --name "$1" --secret E2E_TO
 # held_mib is what the host spends on a file in MiB: its allocated blocks, never its apparent size.
 held_mib() { echo $(($(stat -c '%b * %B' "$1") / 1048576)); }
 
+# disk_options prints the ext4 options of a sandbox's disk mount, the field after the source in mountinfo.
+disk_options() {
+	awk -v point="${SHARD_ROOT}/sandboxes/$1/disk" '$5 == point { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 3); exit } }' /proc/self/mountinfo
+}
+
+# discarding answers whether a sandbox's disk is mounted with discard.
+discarding() { case ",$(disk_options "$1")," in *,discard,*) return 0 ;; *) return 1 ;; esac }
+
 # expect_trim writes FILL_MIB in the sandbox, deletes it, and proves the host file gives the blocks back (SHARD-816).
 expect_trim() {
 	local when="$1" image="${SHARD_ROOT}/sandboxes/${ID}/disk.img" before filled after
@@ -1200,7 +1208,18 @@ say "an exec runs /bin/sleep 313 in the guest"
 stop_daemon || fail "the socket ${SOCKET} outlived the daemon"
 kill -0 "${SANDBOX_PID}" 2>/dev/null || fail "the sandbox process ${SANDBOX_PID} died with the daemon"
 say "the daemon is down and the sandbox process ${SANDBOX_PID} is still up"
+# An older daemon mounted the disk without discard, and the next one turns it on while the sandbox runs (SHARD-816).
+mount -o remount,nodiscard "${SHARD_ROOT}/sandboxes/${ID}/disk" || fail "the disk of ${ID} did not remount without discard"
+discarding "${ID}" && fail "the disk of ${ID} still carries discard after the remount: $(disk_options "${ID}")"
+say "the disk is mounted without discard, as a daemon before SHARD-816 left it"
 start_daemon || fail "the daemon did not come up"
+for _ in $(seq 1 100); do
+	discarding "${ID}" && break
+	sleep 0.1
+done
+discarding "${ID}" || fail "the daemon start left the disk of ${ID} without discard: $(disk_options "${ID}")"
+kill -0 "${SANDBOX_PID}" 2>/dev/null || fail "the sandbox process ${SANDBOX_PID} died while the daemon turned discard on"
+say "the daemon start turned discard back on, and the sandbox process ${SANDBOX_PID} kept running"
 [ "$(listed_state "${ID}")" = "running" ] || fail "shard list does not list ${ID} running after the daemon restart"
 # The guest still runs the process, so the daemon start leaves it be and its restarts stay 0.
 expect "$(ps_of "${ID}" e2e)" "running 0 - unless-stopped" "the process outlived the daemon restart, and nothing started it again"
