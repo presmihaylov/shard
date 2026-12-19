@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,8 @@ type Lifecycle interface {
 	AttachProcess(ctx context.Context, ref, name string, open func() (io.Writer, error)) (models.Process, error)
 	GrantSecret(ctx context.Context, ref, name string, req sandbox.GrantRequest) (models.Sandbox, error)
 	UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error)
+	SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (sandbox.SecretInfo, error)
+	SandboxSecrets(ctx context.Context, ref string) ([]sandbox.SecretInfo, error)
 	AttachPolicy(ctx context.Context, ref, name string) (models.Sandbox, error)
 	DetachPolicy(ctx context.Context, ref string) (models.Sandbox, error)
 	AddPort(ctx context.Context, ref string, hostPort uint16, req sandbox.PortRequest) (models.Port, error)
@@ -252,8 +255,10 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/sandboxes/{id}/processes/{name}/logs", SandboxRead, operation("processes", "get-process-logs", "Read or follow the output of a process", 0), raw[processLogsInput](h.processLogs, describeLogs)),
 		public("GET", "/v0/sandboxes/{id}/processes/{name}/attach", SandboxRead, operation("processes", "attach-process", "Wait for or attach to a process until its restart policy ends it", 0), raw[processPath](h.attachProcess, describeAttachProcess)),
 		public("GET", "/v0/sandboxes/{id}/egress-log", SandboxRead, operation("sandboxes", "get-sandbox-egress-log", "Read or follow the egress decisions of a sandbox", 0), raw[followInput](h.sandboxEgressLog, describeEgressLog)),
+		public("GET", "/v0/sandboxes/{id}/secrets", Secret, operation("sandboxes", "list-sandbox-secrets", "List the secrets of a sandbox, never their values", 0), typed(h.listSandboxSecrets)),
 		public("POST", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "grant-secret", "Grant a secret to a sandbox", 0), typed(h.grantSecret)),
-		public("DELETE", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "ungrant-secret", "Ungrant a secret from a sandbox", 0), typed(h.ungrantSecret)),
+		public("PUT", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "set-sandbox-secret", "Set or rotate a secret the sandbox owns", 0), documented(describeSetSandboxSecret, typed(h.setSandboxSecret))),
+		public("DELETE", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "ungrant-secret", "Take a secret off a sandbox", 0), documented(describeUngrantSecret, typed(h.ungrantSecret))),
 		public("PUT", "/v0/sandboxes/{id}/policy", Policy, operation("sandboxes", "attach-policy", "Attach a policy to a sandbox", 0), typed(h.attachPolicy)),
 		public("DELETE", "/v0/sandboxes/{id}/policy", Policy, operation("sandboxes", "detach-policy", "Detach the policy of a sandbox", 0), typed(h.detachPolicy)),
 		public("GET", "/v0/ports", PortRead, operation("ports", "list-ports", "List the host ports forwarded into every sandbox", 0), typed(h.listPorts)),
@@ -512,6 +517,44 @@ func (h *Handler) ungrantSecret(ctx context.Context, in *grantInput) (*reply[San
 	return publicReply(h.lifecycle.UngrantSecret(ctx, in.ID, in.Name))
 }
 
+// sandboxSecretBody is a set's input; the value is required, so Huma refuses a body without one.
+type sandboxSecretBody struct {
+	ID   string `path:"id" doc:"The sandbox id or name."`
+	Name string `path:"name"`
+	Body sandbox.SandboxSecretRequest
+}
+
+func (h *Handler) setSandboxSecret(ctx context.Context, in *sandboxSecretBody) (*reply[sandbox.SecretInfo], error) {
+	info, err := h.lifecycle.SetSandboxSecret(ctx, in.ID, in.Name, in.Body)
+	info.Destinations = listOf(info.Destinations)
+
+	return answer(info, err)
+}
+
+// sandboxSecretsResponse is every secret one sandbox holds, its own and its grants, never with a value.
+type sandboxSecretsResponse struct {
+	Secrets []sandbox.SecretInfo `json:"secrets"`
+}
+
+func (h *Handler) listSandboxSecrets(ctx context.Context, in *sandboxPath) (*reply[sandboxSecretsResponse], error) {
+	infos, err := h.lifecycle.SandboxSecrets(ctx, in.ID)
+	for i := range infos {
+		infos[i].Destinations = listOf(infos[i].Destinations)
+	}
+
+	return answer(sandboxSecretsResponse{Secrets: listOf(infos)}, err)
+}
+
+// describeSetSandboxSecret says what a set may change on a live sandbox, which the schema cannot.
+func describeSetSandboxSecret(_ huma.Registry, op *huma.Operation) {
+	op.Description = "The sandbox owns the secret: its value lives on the host, never in the guest, and goes when the sandbox is removed. Another sandbox may use the same name and placeholder. A new value or destinations take effect on the next request in any state. A new secret with no_env goes into a running or paused sandbox the proxy already fronts; a new secret with a variable, or a new placeholder or variable, takes a created or stopped sandbox, and is otherwise 409 sandbox_live."
+}
+
+// describeUngrantSecret says the one route takes both kinds of secret off.
+func describeUngrantSecret(_ huma.Registry, op *huma.Operation) {
+	op.Description = "Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox."
+}
+
 func (h *Handler) attachPolicy(ctx context.Context, in *sandboxRequest[sandbox.PolicyAttachRequest]) (*reply[Sandbox], error) {
 	return publicReply(h.lifecycle.AttachPolicy(ctx, in.ID, in.Body.Policy))
 }
@@ -580,7 +623,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, wait bool, req 
 
 // describeCreate names both shapes of the 201: the record, or the pull's events and then the record, one JSON line each.
 func describeCreate(registry huma.Registry, op *huma.Operation) {
-	op.Description = "A create that names secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
+	op.Description = "A create that names secrets or sets sandbox_secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
 	op.Responses["201"] = &huma.Response{Description: "The sandbox, or with wait and Accept: application/x-ndjson one CreateLine per pull event and then the sandbox. An error after the first line ends the stream with a CreateLine whose error is set, and no sandbox.", Content: map[string]*huma.MediaType{
 		"application/json":     {Schema: schemaOf[Sandbox](registry)},
 		"application/x-ndjson": {Schema: schemaOf[CreateLine](registry)},
@@ -605,7 +648,7 @@ func (e *scopeError) Public() string { return e.Error() }
 
 // checkCreateScopes refuses a create that names a secret or a policy, or forwards a port, the stamped scopes do not reach. No header means the request reached the daemon socket directly, which keeps every right.
 func checkCreateScopes(ctx context.Context, req sandbox.CreateRequest) error {
-	if err := checkGrantScopes(ctx, "create that names", req.Secrets, req.Policy); err != nil {
+	if err := checkGrantScopes(ctx, "create that names", append(slices.Clone(req.Secrets), ownedNames(req.SandboxSecrets)...), req.Policy); err != nil {
 		return err
 	}
 
@@ -615,6 +658,16 @@ func checkCreateScopes(ctx context.Context, req sandbox.CreateRequest) error {
 	}
 
 	return nil
+}
+
+// ownedNames is the names of the secrets a create gives the sandbox, which need the secret scope as a grant does.
+func ownedNames(specs []sandbox.SandboxSecretSpec) []string {
+	names := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+
+	return names
 }
 
 func checkGrantScopes(ctx context.Context, action string, secrets []string, policy string) error {
@@ -704,7 +757,7 @@ func (h *Handler) resizeSandbox(ctx context.Context, in *sandboxRequest[sandbox.
 
 func (h *Handler) forkSandbox(ctx context.Context, in *sandboxBody[sandbox.CopyRequest]) (*reply[Sandbox], error) {
 	checked := sandbox.WithForkCheck(ctx, func(source models.Sandbox) error {
-		return checkGrantScopes(ctx, "fork that copies", source.Secrets, source.Policy)
+		return checkGrantScopes(ctx, "fork that copies", append(slices.Clone(source.Secrets), source.SandboxSecrets...), source.Policy)
 	})
 	return publicReply(h.lifecycle.Fork(checked, in.ID, value(in.Body)))
 }

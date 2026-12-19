@@ -72,6 +72,7 @@ type fakeDaemon struct {
 	providerSvc  models.Provider
 	substrateSvc substrate
 	secretSvc    *secret.Store
+	ownedSvc     *secret.Owned
 	policySvc    *egress.Store
 	snapshotSvc  *sandboxstate.Snapshots
 	// egressLog is what shard policy logs prints, canned: the real one reads the kernel ring.
@@ -95,6 +96,7 @@ func (f *fakeDaemon) build() {
 			Network:   f.netSvc,
 			Provider:  f.providerSvc,
 			Secrets:   f.secretSvc,
+			Owned:     f.ownedSvc,
 			Policies:  f.policySvc,
 			Substrate: f.substrateSvc,
 			Snapshots: f.snapshotSvc,
@@ -187,6 +189,13 @@ func serveDaemon(t *testing.T, f *fakeDaemon) {
 			t.Fatalf("NewSnapshots: %v", err)
 		}
 		f.snapshotSvc = snaps
+	}
+	if f.ownedSvc == nil {
+		owned, err := secret.NewOwned(filepath.Join(f.app.Root, "sandbox-secrets"))
+		if err != nil {
+			t.Fatalf("NewOwned: %v", err)
+		}
+		f.ownedSvc = owned
 	}
 
 	listener, err := net.Listen("unix", filepath.Join(f.app.Root, api.SocketFile))

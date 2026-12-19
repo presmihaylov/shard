@@ -173,6 +173,7 @@ var helps = map[string]verbHelp{
 		summary: "create a sandbox and print its ID",
 		args:    []row{imageArg},
 		flags: append(slices.Clone(sandboxFlagHelps),
+			flagHelp{"--sandbox-secrets <file>", "secrets the sandbox owns, as a JSON array of {name, value, destinations, placeholder, env or no_env}; '-' reads input", ""},
 			flagHelp{"--snapshot <id|name>", "create from a filesystem snapshot instead of an image", ""},
 			flagHelp{"--port [HOST:]GUEST", "forward a port on the host's 127.0.0.1 to the sandbox; repeatable", ""},
 		),
@@ -598,6 +599,9 @@ var helps = map[string]verbHelp{
 		flags: []flagHelp{
 			{"--dest, --destination <host>", "approved destination; required and repeatable; '*' alone is every host", ""},
 			{"--placeholder <string>", "value visible inside the sandbox", "mock-NAME"},
+			{"--sandbox <id|name>", "store the secret on this sandbox alone; it is removed with the sandbox", ""},
+			{"--env <VAR>", "with --sandbox, put the placeholder in $VAR instead of $NAME", ""},
+			{"--no-env", "with --sandbox, put the placeholder in no variable", ""},
 		},
 		notes: []note{
 			para(
@@ -612,10 +616,16 @@ var helps = map[string]verbHelp{
 				"Set an existing secret again to update its value.",
 				"Custom placeholders can contain letters, digits, underscores, hyphens and dots.",
 			),
+			para(
+				"With --sandbox, the secret belongs to that sandbox: another sandbox can use the same name and placeholder.",
+				"A new value or destinations take effect at once, even while the sandbox runs.",
+				"A new secret with --no-env also goes into a running sandbox; any other change needs it created or stopped.",
+			),
 			para("Avoid secret values in command arguments. Use input or the hidden prompt."),
 		},
 		examples: []string{
 			"shard secret set --destination api.example.com API_TOKEN",
+			`printf '%s' "$TOKEN" | shard secret set --sandbox web --destination api.example.com --env API_KEY AGENT_KEY`,
 			`printf '%s' "$TOKEN" | shard secret set --destination api.example.com API_TOKEN`,
 			`printf '%s' "$TOKEN" | shard secret set --destination '*' API_TOKEN`,
 		},
@@ -623,17 +633,17 @@ var helps = map[string]verbHelp{
 	"secret list": {
 		usage:    []string{"secret list [OPTIONS]"},
 		summary:  "list secrets without their values",
-		flags:    []flagHelp{formatTableHelp},
+		flags:    []flagHelp{{"--sandbox <id|name>", "list the secrets of this sandbox: its own and the ones granted to it", ""}, formatTableHelp},
 		notes:    []note{para("Shows secret names, approved destinations, placeholders and update times.")},
-		examples: []string{"shard secret list", "shard secret list --format json"},
+		examples: []string{"shard secret list", "shard secret list --format json", "shard secret list --sandbox web"},
 	},
 	"secret remove": {
 		usage:    []string{"secret remove [OPTIONS] NAME"},
 		summary:  "delete a secret",
 		about:    "Delete a stored secret.",
 		args:     []row{secretArg},
-		flags:    []flagHelp{{"--force", "delete the secret even if a sandbox uses it", ""}},
-		examples: []string{"shard secret remove API_TOKEN"},
+		flags:    []flagHelp{{"--force", "delete the secret even if a sandbox uses it", ""}, {"--sandbox <id|name>", "take the secret off this sandbox: its own secret, or a grant", ""}},
+		examples: []string{"shard secret remove API_TOKEN", "shard secret remove --sandbox web AGENT_KEY"},
 	},
 	"secret grant": {
 		usage:   []string{"secret grant [OPTIONS] SANDBOX NAME"},

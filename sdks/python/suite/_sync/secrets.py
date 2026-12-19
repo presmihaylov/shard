@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from useshards import ConflictError, InvalidRequestError, NotFoundError
+from useshards import ConflictError, InvalidRequestError, NotFoundError, SandboxSecret
 
 from .._shared import equal, ok
 from .harness import Check, Context, rejects
@@ -98,9 +98,50 @@ def per_sandbox(ctx: Context) -> None:
     equal((ctx.shard.secrets.ungrant(a, live)).secrets, (first,))
 
 
+def sandbox_owned(ctx: Context) -> None:
+    name, variable, live = ctx.variable("owned"), ctx.variable("owned_env"), ctx.variable("live")
+    placeholder = f"suite_placeholder_{os.urandom(4).hex()}"
+
+    def spec() -> SandboxSecret:
+        return SandboxSecret(name, value(), destinations=DESTINATIONS, placeholder=placeholder, env=variable)
+
+    a = ctx.create(sandbox_secrets=[spec()])
+    b = ctx.create(sandbox_secrets=[spec()])
+    for sandbox in (a, b):
+        printed = sandbox.exec(f"printenv {variable}")
+        equal(printed.stdout, f"{placeholder}\n", "two sandboxes own one name and one placeholder")
+    equal((a.inspect()).sandbox_secrets, (name,))
+    rotated_value = value()
+    rotated = ctx.shard.sandbox_secrets.set(a, name, value=rotated_value)
+    equal((rotated.owner, rotated.placeholder, rotated.env), ("sandbox", placeholder, variable), "a live rotation")
+    ctx.shard.sandbox_secrets.set(a, live, value=value(), destinations=DESTINATIONS, no_env=True)
+    listed = ctx.shard.sandbox_secrets.list(a)
+    owned = {each.name: each for each in listed}
+    equal((owned[name].no_env, owned[live].no_env, {each.owner for each in listed}), (False, True, {"sandbox"}))
+    ok(rotated_value not in repr(listed), "a list never carries a value")
+    rejects(
+        ConflictError,
+        lambda: ctx.shard.sandbox_secrets.set(a, ctx.variable("late"), value=value(), destinations=DESTINATIONS),
+    )
+    rejects(
+        InvalidRequestError,
+        lambda: ctx.shard.sandbox_secrets.set(a, "not-a-name", value=value(), destinations=DESTINATIONS),
+    )
+    rejects(
+        NotFoundError,
+        lambda: ctx.shard.sandbox_secrets.set(ctx.variable("missing"), name, value=value(), destinations=DESTINATIONS),
+    )
+    equal((ctx.shard.sandbox_secrets.remove(a, live)).sandbox_secrets, (name,), "a no_env secret leaves live")
+    equal((ctx.shard.sandbox_secrets.remove(a, live)).sandbox_secrets, (name,), "a second remove is a no-op")
+    a.stop()
+    a.start()
+    equal((a.exec(f"printenv {variable}")).stdout, f"{placeholder}\n", "the secret survives a stop and start")
+
+
 CHECKS = [
     Check("secrets.set_list_remove", set_list_remove),
     Check("secrets.grant_ungrant", grant_ungrant),
     Check("secrets.every_host", every_host),
     Check("secrets.per_sandbox", per_sandbox),
+    Check("secrets.sandbox_owned", sandbox_owned),
 ]

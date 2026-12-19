@@ -400,9 +400,33 @@ func (c *Client) GrantSecret(ctx context.Context, ref, name string, req sandbox.
 	return c.grant(ctx, http.MethodPost, ref, name, req)
 }
 
-// UngrantSecret takes the placeholder back, and leaves the proxy CA the grant planted.
+// UngrantSecret takes a grant's placeholder back, or a secret the sandbox owns with its value, and leaves the proxy CA.
 func (c *Client) UngrantSecret(ctx context.Context, ref, name string) (Sandbox, error) {
 	return c.grant(ctx, http.MethodDelete, ref, name, nil)
+}
+
+// SetSandboxSecret sets or rotates a secret the sandbox owns; this and a create are the calls that carry its value, and the answer never does.
+func (c *Client) SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (SecretInfo, error) {
+	path := "/v0/sandboxes/" + url.PathEscape(ref) + "/secrets/" + url.PathEscape(name)
+
+	var out SecretInfo
+	if err := c.call(ctx, http.MethodPut, path, req, &out, c.Timeout); err != nil {
+		return SecretInfo{}, missing(ref, err)
+	}
+
+	return out, nil
+}
+
+// SandboxSecrets lists every secret a sandbox holds, its own and its grants, never with a value.
+func (c *Client) SandboxSecrets(ctx context.Context, ref string) ([]SecretInfo, error) {
+	var out struct {
+		Secrets []SecretInfo `json:"secrets"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v0/sandboxes/"+url.PathEscape(ref)+"/secrets", nil, &out, c.Timeout); err != nil {
+		return nil, missing(ref, err)
+	}
+
+	return out.Secrets, nil
 }
 
 // AttachPolicy gives a created or stopped sandbox the policy the host enforces from its next start.

@@ -53,6 +53,7 @@ secrets.set_list_remove
 secrets.grant_ungrant
 secrets.every_host
 secrets.per_sandbox
+secrets.sandbox_owned
 policies.set_get_list_remove
 policies.attach_detach
 ports.add_connect_remove

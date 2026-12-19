@@ -92,4 +92,37 @@ export const checks: Check[] = [
       assert.deepEqual((await ctx.shard.secrets.ungrant(a, live)).secrets, [first]);
     },
   },
+  {
+    name: "secrets.sandbox_owned",
+    run: async (ctx) => {
+      const name = ctx.variable("owned");
+      const variable = ctx.variable("owned_env");
+      const placeholder = `suite_placeholder_${randomBytes(4).toString("hex")}`;
+      const value = (): string => `suite-value-${randomBytes(8).toString("hex")}`;
+      const spec = { name, destinations, placeholder, env: variable };
+      const a = await ctx.create({ sandboxSecrets: [{ ...spec, value: value() }] });
+      const b = await ctx.create({ sandboxSecrets: [{ ...spec, value: value() }] });
+      for (const sandbox of [a, b]) {
+        assert.equal((await sandbox.exec(`printenv ${variable}`)).stdout, `${placeholder}\n`, "two sandboxes own one name and one placeholder");
+      }
+      assert.deepEqual((await a.inspect()).sandboxSecrets, [name]);
+      const rotatedValue = value();
+      const rotated = await ctx.shard.sandboxSecrets.set(a, name, { value: rotatedValue });
+      assert.deepEqual([rotated.owner, rotated.placeholder, rotated.env], ["sandbox", placeholder, variable], "a live rotation keeps the placeholder and the variable");
+      const live = ctx.variable("live");
+      await ctx.shard.sandboxSecrets.set(a, live, { value: value(), destinations, noEnv: true });
+      const listed = await ctx.shard.sandboxSecrets.list(a);
+      const owned = new Map(listed.map((each) => [each.name, each]));
+      assert.deepEqual([owned.get(name)?.noEnv, owned.get(live)?.noEnv, listed.every((each) => each.owner === "sandbox")], [false, true, true]);
+      assert.ok(!JSON.stringify(listed).includes(rotatedValue), "a list never carries a value");
+      await rejects(ConflictError, () => ctx.shard.sandboxSecrets.set(a, ctx.variable("late"), { value: value(), destinations }));
+      await rejects(InvalidRequestError, () => ctx.shard.sandboxSecrets.set(a, "not-a-name", { value: value(), destinations }));
+      await rejects(NotFoundError, () => ctx.shard.sandboxSecrets.set(ctx.variable("missing"), name, { value: value(), destinations }));
+      assert.deepEqual((await ctx.shard.sandboxSecrets.remove(a, live)).sandboxSecrets, [name], "a secret with no variable leaves a running sandbox");
+      assert.deepEqual((await ctx.shard.sandboxSecrets.remove(a, live)).sandboxSecrets, [name], "a second remove changes nothing");
+      await a.stop();
+      await a.start();
+      assert.equal((await a.exec(`printenv ${variable}`)).stdout, `${placeholder}\n`, "the secret survives a stop and a start");
+    },
+  },
 ];

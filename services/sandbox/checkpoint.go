@@ -348,9 +348,11 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		Resources:  src.Resources,
 		Secrets:    slices.Clone(src.Secrets),
 		SecretEnv:  maps.Clone(src.SecretEnv),
-		Policy:     src.Policy,
-		Processes:  slices.Clone(src.Processes),
-		Kernel:     src.Kernel,
+		// The guest holds the placeholders, so the fork gets its own copy of the values it can rotate apart.
+		SandboxSecrets: slices.Clone(src.SandboxSecrets),
+		Policy:         src.Policy,
+		Processes:      slices.Clone(src.Processes),
+		Kernel:         src.Kernel,
 		// The fork runs the source's processes, so they keep the grace they were given to flush in.
 		StopGraceSeconds: clonePtr(src.StopGraceSeconds),
 	})
@@ -367,6 +369,13 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		return models.Sandbox{}, err
 	}
 	id := claim.id
+
+	if len(src.SandboxSecrets) != 0 {
+		td.Push(heldSandboxSecrets, func(context.Context) error { return s.cfg.Owned.Drop(id) })
+		if err := s.cfg.Owned.Copy(source, id); err != nil {
+			return models.Sandbox{}, err
+		}
+	}
 
 	td.Push(heldRuntime, func(ctx context.Context) error { return s.cfg.Provider.Remove(ctx, id) })
 

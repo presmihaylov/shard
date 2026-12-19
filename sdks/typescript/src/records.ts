@@ -95,6 +95,8 @@ export interface SandboxInfo {
   secrets: string[];
   /** The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; "" is a grant that set no variable. */
   secretEnv: Record<string, string>;
+  /** The names of the secrets the sandbox owns; sandboxSecrets.list has their placeholders. */
+  sandboxSecrets: string[];
   policy: string | null;
   /** The host ports the sandbox forwards, whether or not they listen now. */
   ports: PortForward[];
@@ -163,6 +165,20 @@ export interface SecretInfo {
   destinations: string[];
   /** What the sandbox holds in the value's place. */
   placeholder: string;
+  updatedAt: Date;
+}
+
+/** SandboxSecretInfo is one secret a sandbox holds: its own, or a host secret granted to it. */
+export interface SandboxSecretInfo {
+  name: string;
+  owner: "sandbox" | "host";
+  /** What the sandbox holds in the value's place. */
+  placeholder: string;
+  /** The hosts the secret's value goes to. */
+  destinations: string[];
+  /** The variable the placeholder is in; null with noEnv. */
+  env: string | null;
+  noEnv: boolean;
   updatedAt: Date;
 }
 
@@ -240,6 +256,7 @@ export function sandboxInfo(value: unknown): SandboxInfo {
     processes: fields.list("processes").map(processOf),
     secrets: fields.strings("secrets"),
     secretEnv: fields.stringMap("secret_env"),
+    sandboxSecrets: fields.strings("sandbox_secrets"),
     policy: fields.optionalString("policy"),
     ports: fields.list("ports").map(portForward),
     // A daemon from before the setting leaves it out, and gives every stop 30 seconds.
@@ -272,6 +289,22 @@ export function secretInfo(value: unknown): SecretInfo {
     name: fields.string("name"),
     destinations: fields.strings("destinations"),
     placeholder: fields.string("placeholder"),
+    updatedAt: fields.date("updated_at"),
+  };
+}
+
+const owners = ["sandbox", "host"] as const;
+
+export function sandboxSecretInfo(value: unknown): SandboxSecretInfo {
+  const fields = Fields.of(value, "a sandbox secret");
+
+  return {
+    name: fields.string("name"),
+    owner: fields.oneOf("owner", owners),
+    placeholder: fields.string("placeholder"),
+    destinations: fields.strings("destinations"),
+    env: fields.optionalString("env"),
+    noEnv: fields.bool("no_env"),
     updatedAt: fields.date("updated_at"),
   };
 }

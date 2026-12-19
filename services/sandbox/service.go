@@ -105,6 +105,7 @@ type Config struct {
 	Network      Network
 	Provider     models.Provider
 	Secrets      Secrets
+	Owned        OwnedSecrets
 	Policies     Policies
 	Substrate    Substrate
 	Environments Environments
@@ -177,6 +178,8 @@ type CreateRequest struct {
 	// Secrets is what the guest gets a placeholder for, each under its own name unless SecretEnv names another.
 	Secrets   []string          `json:"secrets,omitempty"`
 	SecretEnv map[string]string `json:"secret_env,omitempty" doc:"The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable."`
+	// SandboxSecrets are secrets the sandbox owns: their values are set here, never in the host store, and go with the sandbox.
+	SandboxSecrets []SandboxSecretSpec `json:"sandbox_secrets,omitempty" maxItems:"256" doc:"Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy."`
 	// Policy is what the host enforces for the sandbox.
 	Policy    string          `json:"policy,omitempty"`
 	Resources ResourceRequest `json:"resources" required:"false"`
@@ -234,7 +237,9 @@ func (r ResourceRequest) bounds() models.Resources {
 }
 
 // fronted says the sandbox's web traffic goes through the proxy, which a policy and a grant both need.
-func (r CreateRequest) fronted() bool { return r.Policy != "" || len(r.Secrets) != 0 }
+func (r CreateRequest) fronted() bool {
+	return r.Policy != "" || len(r.Secrets) != 0 || len(r.SandboxSecrets) != 0
+}
 
 // RequestError is a request refused before anything was claimed, and never the state of a sandbox.
 type RequestError struct {
@@ -645,8 +650,10 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 			Resources: res,
 			Secrets:   req.Secrets,
 			SecretEnv: secretEnv(req),
-			Policy:    req.Policy,
-			Ports:     byHostPort(req.Ports),
+			// The values go in at Complete, which holds the request; the record names the secrets only.
+			SandboxSecrets: ownedNames(req.SandboxSecrets),
+			Policy:         req.Policy,
+			Ports:          byHostPort(req.Ports),
 			// Recorded, never resolved to 30 here, so a record says whether create named a grace.
 			StopGraceSeconds: clonePtr(req.StopGraceSeconds),
 			CreatedAt:        time.Now().UTC(),
@@ -847,6 +854,10 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 			err = td.After(ctx, s.cfg.Repo, id, err)
 		}
 	}()
+
+	if err := s.ownSecrets(&td, id, req.SandboxSecrets); err != nil {
+		return err
+	}
 
 	img := seed.img
 	if sb.Snapshot == "" {
@@ -1103,6 +1114,20 @@ func secretVariables(req CreateRequest) ([]string, error) {
 		variables = append(variables, variable)
 	}
 
+	owned, err := ownedVariables(req)
+	if err != nil {
+		return nil, err
+	}
+	for _, variable := range owned {
+		if slices.Contains(bundle.TrustEnv, variable) {
+			return nil, &RequestError{Err: fmt.Errorf("a sandbox secret cannot go in $%s: the proxy sets $%s to its trust store; use another variable", variable, variable)}
+		}
+		if slices.Contains(variables, variable) {
+			return nil, &RequestError{Err: fmt.Errorf("two secrets go in $%s: give each its own variable", variable)}
+		}
+		variables = append(variables, variable)
+	}
+
 	return variables, nil
 }
 
@@ -1119,6 +1144,8 @@ func (s *Service) frozenFor(names []string, fn func() error) error {
 // an environment variable. The value never comes near this: the proxy substitutes it on the way out.
 func (s *Service) grantSecrets(req CreateRequest) ([]string, error) {
 	env := slices.Clone(req.Env)
+	// The proxy finds a secret by its placeholder, so no two the sandbox holds may share one.
+	placeholders := map[string]string{}
 
 	for i, name := range req.Secrets {
 		sec, err := s.cfg.Secrets.Get(name)
@@ -1133,9 +1160,39 @@ func (s *Service) grantSecrets(req CreateRequest) ([]string, error) {
 		}
 
 		env = append(env, SecretVariable(req.SecretEnv, name)+"="+sec.Placeholder)
+		placeholders[sec.Placeholder] = name
+	}
+
+	for _, spec := range req.SandboxSecrets {
+		settledSecret, err := secret.CheckOwning(spec.owning(spec.Name, secret.SandboxSecret{}, false))
+		if err != nil {
+			return nil, ownedRefused(err)
+		}
+		if other, taken := placeholders[settledSecret.Placeholder]; taken {
+			return nil, &RequestError{Err: fmt.Errorf("secrets %s and %s share a placeholder, and the proxy finds a secret by its placeholder: give each its own", other, spec.Name)}
+		}
+		placeholders[settledSecret.Placeholder] = spec.Name
+		if settledSecret.Variable != "" {
+			env = append(env, settledSecret.Variable+"="+settledSecret.Placeholder)
+		}
 	}
 
 	return env, nil
+}
+
+// ownedNames is the sorted names of the secrets a create gives the sandbox, which its record keeps.
+func ownedNames(specs []SandboxSecretSpec) []string {
+	if len(specs) == 0 {
+		return nil
+	}
+
+	names := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	slices.Sort(names)
+
+	return names
 }
 
 // The pending record prevents prune from removing the rootfs during the pull.
@@ -1582,6 +1639,7 @@ func (s *Service) free(ctx context.Context, id string) error {
 		{"forwarded host ports", func() error { return s.closePorts(id) }},
 		{heldRuntime, func() error { return s.cfg.Provider.Remove(ctx, id) }},
 		{heldNetwork, func() error { return s.cfg.Network.Release(ctx, id) }},
+		{heldSandboxSecrets, func() error { return s.cfg.Owned.Drop(id) }},
 		{heldRecord, func() error { return s.cfg.Repo.Delete(id) }},
 		// The ruleset is rendered from the records and the leases, so it is right only once this sandbox is in neither.
 		{"host rules", func() error { return s.cfg.Network.ReapplyAll(ctx) }},

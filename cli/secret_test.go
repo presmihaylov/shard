@@ -659,3 +659,95 @@ func TestSecretSetRefusesABadNameBeforeItAsksTheDaemon(t *testing.T) {
 		t.Errorf("a refused set wrote %d files", len(entries))
 	}
 }
+
+// A secret the sandbox owns goes in with --sandbox, lists with its owner and no value, and leaves with the sandbox's own remove.
+func TestSecretSetOnASandboxRoundTrip(t *testing.T) {
+	var out bytes.Buffer
+
+	app, repo, b := grantApp(t, &out, models.StateStopped)
+	app.in = stdinOf(t, "sk_synthetic_0001\n")
+
+	if err := app.Run(t.Context(), []string{"secret", "set", "--sandbox", "web", "--dest", "api.example.com", "--env", "EKSEC_API_KEY", "AGENT_KEY"}); err != nil {
+		t.Fatalf("secret set --sandbox: %v", err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "AGENT_KEY" {
+		t.Errorf("set printed %q, want the secret name", got)
+	}
+	if !slices.Equal(repo.sb.SandboxSecrets, []string{"AGENT_KEY"}) {
+		t.Errorf("the record owns %v, want AGENT_KEY", repo.sb.SandboxSecrets)
+	}
+	rt, err := b.Runtime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rt.Env, "EKSEC_API_KEY=mock-AGENT_KEY") {
+		t.Errorf("the guest environment is %v, want the placeholder in EKSEC_API_KEY", rt.Env)
+	}
+
+	out.Reset()
+	if err := app.Run(t.Context(), []string{"secret", "list", "--sandbox", "web", "--format", "json"}); err != nil {
+		t.Fatalf("secret list --sandbox: %v", err)
+	}
+	if listed := out.String(); !strings.Contains(listed, `"owner": "sandbox"`) || !strings.Contains(listed, `"env": "EKSEC_API_KEY"`) || strings.Contains(listed, "sk_synthetic") {
+		t.Errorf("the list printed %s", listed)
+	}
+
+	out.Reset()
+	if err := app.Run(t.Context(), []string{"secret", "list", "--sandbox", "web"}); err != nil {
+		t.Fatalf("secret list --sandbox as a table: %v", err)
+	}
+	if table := out.String(); !strings.Contains(table, "OWNER") || !strings.Contains(table, "sandbox") || !strings.Contains(table, "EKSEC_API_KEY") {
+		t.Errorf("the table printed %s", table)
+	}
+
+	out.Reset()
+	if err := app.Run(t.Context(), []string{"secret", "remove", "--sandbox", "web", "AGENT_KEY"}); err != nil {
+		t.Fatalf("secret remove --sandbox: %v", err)
+	}
+	if len(repo.sb.SandboxSecrets) != 0 {
+		t.Errorf("the record still owns %v", repo.sb.SandboxSecrets)
+	}
+	rt, err = b.Runtime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(rt.Env, "EKSEC_API_KEY=mock-AGENT_KEY") {
+		t.Errorf("the guest environment still holds the placeholder: %v", rt.Env)
+	}
+}
+
+// --env and --no-env say where a sandbox's own secret goes, so a host secret refuses them, and --force is a host secret's alone.
+func TestSecretFlagsRefuseTheWrongKindOfSecret(t *testing.T) {
+	for _, args := range [][]string{
+		{"--env", "EKSEC_API_KEY", "AGENT_KEY"},
+		{"--no-env", "AGENT_KEY"},
+		{"--sandbox", "web", "--env", "EKSEC_API_KEY", "--no-env", "AGENT_KEY"},
+	} {
+		if _, err := parseSecretSet(args); err == nil {
+			t.Errorf("parseSecretSet(%v) passed", args)
+		}
+	}
+
+	if _, err := parseSecretRemove([]string{"--sandbox", "web", "--force", "AGENT_KEY"}); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Errorf("remove --sandbox --force = %v, want --force refused", err)
+	}
+}
+
+// stdinOf is a file that reads as text, which is what a pipe into the verb looks like.
+func stdinOf(t *testing.T, text string) *os.File {
+	t.Helper()
+
+	in, err := os.CreateTemp(t.TempDir(), "stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close() })
+
+	return in
+}

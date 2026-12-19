@@ -3,7 +3,7 @@ import { plainWarning, resolve, type ShardOptions } from "./config.js";
 import type { components } from "./generated/schema.js";
 import { listed } from "./pages.js";
 import * as records from "./records.js";
-import type { Capabilities, Policy, PolicyRule, Port, SandboxInfo, SecretInfo, Snapshot, Version } from "./records.js";
+import type { Capabilities, Policy, PolicyRule, Port, SandboxInfo, SandboxSecretInfo, SecretInfo, Snapshot, Version } from "./records.js";
 import { Sandbox, refresh } from "./sandbox.js";
 import { Transport } from "./transport.js";
 import * as wire from "./wire.js";
@@ -38,6 +38,8 @@ export interface CreateOptions {
   secrets?: string[];
   /** The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. */
   secretEnv?: Record<string, string>;
+  /** Secrets the sandbox owns, values and all; they go when the sandbox is removed. */
+  sandboxSecrets?: SandboxSecretSpec[];
   policy?: string;
   /** The memory bound; left out, a snapshot's own bound, or else 512 MiB on firecracker and vz and none on gvisor, runc and sysbox. */
   memoryMiB?: number;
@@ -65,6 +67,23 @@ export interface GrantOptions {
   noEnv?: boolean;
 }
 
+/** SandboxSecretOptions are what a set of a sandbox's own secret stores; left out on a rotation, destinations, placeholder and env keep what they were. */
+export interface SandboxSecretOptions {
+  value: string;
+  destinations?: string[];
+  /** What the sandbox holds in the value's place; the daemon picks one when left out. */
+  placeholder?: string;
+  /** The variable the placeholder goes in; the secret's name when left out on a new secret. */
+  env?: string;
+  /** Put the placeholder in no variable; it may then come and go on a running sandbox. */
+  noEnv?: boolean;
+}
+
+/** SandboxSecretSpec is one secret a create gives the sandbox. */
+export interface SandboxSecretSpec extends SandboxSecretOptions {
+  name: string;
+}
+
 /** SecretOptions are what a set stores: the value, and the hosts the daemon sends it to. */
 export interface SecretOptions {
   value: string;
@@ -77,6 +96,7 @@ export interface SecretOptions {
 export class Shard {
   readonly policies: Policies;
   readonly secrets: Secrets;
+  readonly sandboxSecrets: SandboxSecrets;
   readonly snapshots: Snapshots;
   private readonly transport: Transport;
 
@@ -89,6 +109,7 @@ export class Shard {
     this.transport = new Transport(settings);
     this.policies = new Policies(this.transport);
     this.secrets = new Secrets(this.transport);
+    this.sandboxSecrets = new SandboxSecrets(this.transport);
     this.snapshots = new Snapshots(this.transport);
   }
 
@@ -217,6 +238,36 @@ export class Secrets {
   }
 }
 
+/** SandboxSecrets are the secrets one sandbox owns: another sandbox may use the same name and placeholder, and each goes with its sandbox. */
+export class SandboxSecrets {
+  constructor(private readonly transport: Transport) {}
+
+  /** set stores or rotates the secret; a new value or destinations take effect at once in any state, and the SDK never reads the value back. */
+  async set(sandbox: SandboxRef, name: string, options: SandboxSecretOptions): Promise<SandboxSecretInfo> {
+    const { data } = await this.transport.api.PUT("/v0/sandboxes/{id}/secrets/{name}", { params: { path: { id: idOf(sandbox), name } }, body: sandboxSecretBody(options) });
+
+    return records.sandboxSecretInfo(data);
+  }
+
+  /** list answers the sandbox's own secrets and its grants, never a value. */
+  async list(sandbox: SandboxRef): Promise<SandboxSecretInfo[]> {
+    const { data } = await this.transport.api.GET("/v0/sandboxes/{id}/secrets", { params: { path: { id: idOf(sandbox) } } });
+
+    return (data?.secrets ?? []).map(records.sandboxSecretInfo);
+  }
+
+  /** remove deletes the sandbox's own secret, or ungrants a host one; a name the sandbox does not hold changes nothing. */
+  remove(sandbox: SandboxRef, name: string): Promise<SandboxInfo> {
+    return changed(sandbox, (id) => this.transport.api.DELETE("/v0/sandboxes/{id}/secrets/{name}", { params: { path: { id, name } } }));
+  }
+}
+
+function sandboxSecretBody(options: SandboxSecretOptions): components["schemas"]["SandboxSecretRequest"] {
+  const { value, destinations, placeholder, env, noEnv } = options;
+
+  return { value, destinations: destinations?.length ? [...destinations] : undefined, placeholder: placeholder || undefined, env: env || undefined, no_env: noEnv || undefined };
+}
+
 /** Snapshots are the snapshots of stopped sandboxes, which create({ snapshot }) makes new sandboxes from. */
 export class Snapshots {
   constructor(private readonly transport: Transport) {}
@@ -247,7 +298,7 @@ export class Snapshots {
 }
 
 function createBody(options: CreateOptions): CreateRequest {
-  const { image, snapshot, name, env, workdir, user, secrets, secretEnv, policy, memoryMiB, vcpus, diskMiB, ports, swapMiB, stopGraceSeconds } = options;
+  const { image, snapshot, name, env, workdir, user, secrets, secretEnv, sandboxSecrets, policy, memoryMiB, vcpus, diskMiB, ports, swapMiB, stopGraceSeconds } = options;
   if ((image === undefined) === (snapshot === undefined)) {
     throw new TypeError("a sandbox is made from an image or a snapshot, exactly one of them");
   }
@@ -261,6 +312,7 @@ function createBody(options: CreateOptions): CreateRequest {
     user: user || undefined,
     secrets: secrets?.length ? [...secrets] : undefined,
     secret_env: secretEnv && Object.keys(secretEnv).length ? { ...secretEnv } : undefined,
+    sandbox_secrets: sandboxSecrets?.length ? sandboxSecrets.map((spec) => ({ name: spec.name, ...sandboxSecretBody(spec) })) : undefined,
     policy: policy || undefined,
     resources: { memory_mib: memoryMiB, vcpus: vcpus ?? 0, disk_mib: diskMiB ?? 0, swap_mib: swapMiB },
     ports: ports?.length ? ports.map((each) => ({ host_port: each.hostPort, guest_port: each.guestPort, public: each.public || undefined })) : undefined,

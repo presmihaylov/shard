@@ -64,6 +64,8 @@ type Sandbox struct {
 	Secrets []string `json:"secrets,omitempty"`
 	// SecretEnv names the variable a granted secret's placeholder is in when that is not the secret's name; "" is a grant with no variable.
 	SecretEnv map[string]string `json:"secret_env,omitempty"`
+	// SandboxSecrets names the secrets this sandbox owns; their values live in the host's sandbox secret store and go with the sandbox.
+	SandboxSecrets []string `json:"sandbox_secrets,omitempty"`
 
 	// Policy names the egress policy the host enforces for this sandbox, empty for none: then it may reach
 	// the internet and nothing private.

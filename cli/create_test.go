@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,7 +18,7 @@ import (
 
 func TestParseCreateRefusesACommand(t *testing.T) {
 	for _, args := range [][]string{{"alpine:3.20", "sleep", "600"}, {"alpine:3.20", "--", "sleep", "600"}} {
-		_, err := parseCreate(args)
+		_, err := parseCreate(args, nil)
 		if want := "create takes no command; start one in the sandbox with shard run SANDBOX [OPTIONS] [--] COMMAND [ARGS...]"; err == nil || err.Error() != want {
 			t.Errorf("parseCreate(%v) = %v, want %q", args, err, want)
 		}
@@ -25,7 +27,7 @@ func TestParseCreateRefusesACommand(t *testing.T) {
 
 // A snapshot names its own image, so create takes one or the other, and a refusal of neither names both ways.
 func TestParseCreateTakesAnImageOrASnapshot(t *testing.T) {
-	req, err := parseCreate([]string{"--snapshot", "web-base", "--memory", "512MiB"})
+	req, err := parseCreate([]string{"--snapshot", "web-base", "--memory", "512MiB"}, nil)
 	if err != nil {
 		t.Fatalf("parseCreate --snapshot: %v", err)
 	}
@@ -37,7 +39,7 @@ func TestParseCreateTakesAnImageOrASnapshot(t *testing.T) {
 		"--snapshot web-base alpine:3.20": "create takes an image or --snapshot, never both: snapshot web-base already names its image",
 		"":                                "create takes one image reference or --snapshot SNAPSHOT, got none",
 	} {
-		if _, err := parseCreate(strings.Fields(args)); err == nil || err.Error() != want {
+		if _, err := parseCreate(strings.Fields(args), nil); err == nil || err.Error() != want {
 			t.Errorf("parseCreate(%q) = %v, want %q", args, err, want)
 		}
 	}
@@ -51,7 +53,7 @@ func TestParseCreateFlags(t *testing.T) {
 		"alpine:3.20",
 	}
 
-	req, err := parseCreate(args)
+	req, err := parseCreate(args, nil)
 	if err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
@@ -71,7 +73,7 @@ func TestParseCreateFlags(t *testing.T) {
 }
 
 func TestParseCreateTakesAStopGrace(t *testing.T) {
-	req, err := parseCreate([]string{"--stop-grace", "10m", "alpine:3.20"})
+	req, err := parseCreate([]string{"--stop-grace", "10m", "alpine:3.20"}, nil)
 	if err != nil {
 		t.Fatalf("parseCreate --stop-grace: %v", err)
 	}
@@ -79,21 +81,21 @@ func TestParseCreateTakesAStopGrace(t *testing.T) {
 		t.Errorf("--stop-grace 10m gave %v, want 600 seconds", req.StopGraceSeconds)
 	}
 
-	if req, err := parseCreate([]string{"alpine:3.20"}); err != nil || req.StopGraceSeconds != nil {
+	if req, err := parseCreate([]string{"alpine:3.20"}, nil); err != nil || req.StopGraceSeconds != nil {
 		t.Errorf("no --stop-grace gave %v, %v; want none, so the daemon's 30s applies", req.StopGraceSeconds, err)
 	}
 	for value, want := range map[string]string{
 		"16m":  `invalid value "16m" for --stop-grace: want 0s to 15m`,
 		"2.5s": `invalid value "2.5s" for --stop-grace: want whole seconds`,
 	} {
-		if _, err := parseCreate([]string{"--stop-grace", value, "alpine:3.20"}); err == nil || err.Error() != want {
+		if _, err := parseCreate([]string{"--stop-grace", value, "alpine:3.20"}, nil); err == nil || err.Error() != want {
 			t.Errorf("parseCreate --stop-grace %s = %v, want %q", value, err, want)
 		}
 	}
 }
 
 func TestParseCreateTakesASizeWithAUnit(t *testing.T) {
-	req, err := parseCreate([]string{"--memory", "512MiB", "--disk", "2GiB", "alpine:3.20"})
+	req, err := parseCreate([]string{"--memory", "512MiB", "--disk", "2GiB", "alpine:3.20"}, nil)
 	if err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
@@ -101,7 +103,7 @@ func TestParseCreateTakesASizeWithAUnit(t *testing.T) {
 		t.Errorf("resources = %+v, want 512 MiB of memory and a 2048 MiB disk", req.Resources)
 	}
 
-	if req, err = parseCreate([]string{"--memory", "16384GiB", "--disk", "1KB", "alpine:3.20"}); err != nil {
+	if req, err = parseCreate([]string{"--memory", "16384GiB", "--disk", "1KB", "alpine:3.20"}, nil); err != nil {
 		t.Fatalf("parseCreate at the memory bound: %v", err)
 	}
 	if memoryOf(req) != 1<<24 || req.Resources.DiskMiB != 1 {
@@ -111,7 +113,7 @@ func TestParseCreateTakesASizeWithAUnit(t *testing.T) {
 
 // An omitted --memory stays absent for a snapshot to fill, and --memory 0 is an explicit request for no bound.
 func TestParseCreateTellsAnOmittedMemoryFromZero(t *testing.T) {
-	req, err := parseCreate([]string{"--snapshot", "base"})
+	req, err := parseCreate([]string{"--snapshot", "base"}, nil)
 	if err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
@@ -119,7 +121,7 @@ func TestParseCreateTellsAnOmittedMemoryFromZero(t *testing.T) {
 		t.Errorf("memory = %d with no --memory, want it absent", *req.Resources.MemoryMiB)
 	}
 
-	if req, err = parseCreate([]string{"--snapshot", "base", "--memory", "0"}); err != nil {
+	if req, err = parseCreate([]string{"--snapshot", "base", "--memory", "0"}, nil); err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
 	if req.Resources.MemoryMiB == nil || *req.Resources.MemoryMiB != 0 {
@@ -129,7 +131,7 @@ func TestParseCreateTellsAnOmittedMemoryFromZero(t *testing.T) {
 
 // An omitted --swap stays absent for the daemon's default, and --swap 0 is an explicit request for none.
 func TestParseCreateTellsAnOmittedSwapFromZero(t *testing.T) {
-	req, err := parseCreate([]string{"alpine:3.20"})
+	req, err := parseCreate([]string{"alpine:3.20"}, nil)
 	if err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
@@ -137,21 +139,21 @@ func TestParseCreateTellsAnOmittedSwapFromZero(t *testing.T) {
 		t.Errorf("swap = %d with no --swap, want it absent", *req.Resources.SwapMiB)
 	}
 
-	if req, err = parseCreate([]string{"--swap", "0", "alpine:3.20"}); err != nil {
+	if req, err = parseCreate([]string{"--swap", "0", "alpine:3.20"}, nil); err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
 	if req.Resources.SwapMiB == nil || *req.Resources.SwapMiB != 0 {
 		t.Errorf("swap = %v with --swap 0, want an explicit 0", req.Resources.SwapMiB)
 	}
 
-	if req, err = parseCreate([]string{"--swap", "1GiB", "alpine:3.20"}); err != nil {
+	if req, err = parseCreate([]string{"--swap", "1GiB", "alpine:3.20"}, nil); err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
 	if req.Resources.SwapMiB == nil || *req.Resources.SwapMiB != 1024 {
 		t.Errorf("swap = %v with --swap 1GiB, want 1024 MiB", req.Resources.SwapMiB)
 	}
 
-	if _, err = parseCreate([]string{"--swap", "16384GiB", "alpine:3.20"}); err == nil || !strings.Contains(err.Error(), "--swap") {
+	if _, err = parseCreate([]string{"--swap", "16384GiB", "alpine:3.20"}, nil); err == nil || !strings.Contains(err.Error(), "--swap") {
 		t.Errorf("parseCreate --swap 16384GiB = %v, want a refusal that names --swap", err)
 	}
 }
@@ -280,7 +282,7 @@ func TestParseCreateRejections(t *testing.T) {
 	}
 
 	for name, args := range cases {
-		if _, err := parseCreate(args); err == nil {
+		if _, err := parseCreate(args, nil); err == nil {
 			t.Errorf("parseCreate(%s) returned no error", name)
 		}
 	}
@@ -288,7 +290,7 @@ func TestParseCreateRejections(t *testing.T) {
 
 func TestParseCreateNamesAFractionalCPUBound(t *testing.T) {
 	for _, value := range []string{"0.5", "1.0"} {
-		_, err := parseCreate([]string{"--vcpus", value, "alpine:3.20"})
+		_, err := parseCreate([]string{"--vcpus", value, "alpine:3.20"}, nil)
 		if err == nil {
 			t.Fatalf("parseCreate(--vcpus %s) returned no error", value)
 		}
@@ -309,7 +311,7 @@ func TestParseCreateRefusesABadOrDoubledSecret(t *testing.T) {
 		{"--secret", "1BAD=KEY", "alpine"},
 		{"--secret", "GITHUB_TOKEN=", "alpine"},
 	} {
-		if _, err := parseCreate(args); err == nil {
+		if _, err := parseCreate(args, nil); err == nil {
 			t.Errorf("parseCreate(%v) accepted", args)
 		}
 	}
@@ -317,7 +319,7 @@ func TestParseCreateRefusesABadOrDoubledSecret(t *testing.T) {
 
 // --secret VAR=NAME grants NAME with its placeholder in $VAR; VAR=VAR is the plain form.
 func TestParseCreateTakesASecretUnderAnotherVariable(t *testing.T) {
-	req, err := parseCreate([]string{"--secret", "GITHUB_TOKEN=TENANT_A_GITHUB", "--secret", "API_KEY=API_KEY", "alpine"})
+	req, err := parseCreate([]string{"--secret", "GITHUB_TOKEN=TENANT_A_GITHUB", "--secret", "API_KEY=API_KEY", "alpine"}, nil)
 	if err != nil {
 		t.Fatalf("parseCreate: %v", err)
 	}
@@ -327,7 +329,45 @@ func TestParseCreateTakesASecretUnderAnotherVariable(t *testing.T) {
 }
 
 func TestParseCreateRefusesABadPolicyName(t *testing.T) {
-	if _, err := parseCreate([]string{"--policy", "Bad Name", "alpine"}); err == nil {
+	if _, err := parseCreate([]string{"--policy", "Bad Name", "alpine"}, nil); err == nil {
 		t.Error("parseCreate accepted a bad policy name")
+	}
+}
+
+// --sandbox-secrets reads a JSON array from a file or from stdin, and a refusal never quotes what it read.
+func TestParseCreateReadsTheSandboxSecretsFromAFileOrStdin(t *testing.T) {
+	const specs = `[{"name":"AGENT_KEY","value":"sk_synthetic_0001","destinations":["api.example.com"],"env":"EKSEC_API_KEY"},{"name":"VAULT_KEY","value":"sk_synthetic_0002","destinations":["*.example.com"],"placeholder":"CCASECRET_VAULT_KEY","no_env":true}]`
+	path := filepath.Join(t.TempDir(), "secrets.json")
+	if err := os.WriteFile(path, []byte(specs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, from := range []struct {
+		arg string
+		in  io.Reader
+	}{{path, nil}, {"-", strings.NewReader(specs)}} {
+		req, err := parseCreate([]string{"--sandbox-secrets", from.arg, "alpine"}, from.in)
+		if err != nil {
+			t.Fatalf("parseCreate(--sandbox-secrets %s): %v", from.arg, err)
+		}
+		if len(req.SandboxSecrets) != 2 || req.SandboxSecrets[0].Env != "EKSEC_API_KEY" || req.SandboxSecrets[1].Value != "sk_synthetic_0002" || !req.SandboxSecrets[1].NoEnv {
+			t.Errorf("parseCreate(--sandbox-secrets %s) read %+v", from.arg, req.SandboxSecrets)
+		}
+	}
+
+	for name, from := range map[string]struct {
+		arg string
+		in  io.Reader
+	}{
+		"broken":   {"-", strings.NewReader(`[{"name":"AGENT_KEY","value":"sk_synthetic_0001",`)},
+		"a typo":   {"-", strings.NewReader(`[{"name":"AGENT_KEY","valeu":"sk_synthetic_0001"}]`)},
+		"no array": {"-", strings.NewReader(`{"name":"AGENT_KEY","value":"sk_synthetic_0001"}`)},
+		"no stdin": {"-", nil},
+		"no file":  {filepath.Join(t.TempDir(), "missing.json"), nil},
+	} {
+		_, err := parseCreate([]string{"--sandbox-secrets", from.arg, "alpine"}, from.in)
+		if err == nil || !strings.Contains(err.Error(), "--sandbox-secrets") || strings.Contains(err.Error(), "sk_synthetic") {
+			t.Errorf("%s: parseCreate = %v, want a refusal that names the flag and no value", name, err)
+		}
 	}
 }

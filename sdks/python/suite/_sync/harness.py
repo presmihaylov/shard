@@ -15,6 +15,7 @@ from useshards import (
     Policy,
     PolicyRule,
     Sandbox,
+    SandboxSecret,
     Shard,
     Snapshot,
 )
@@ -99,6 +100,7 @@ class Context:
         policy: str | None = None,
         secrets: Sequence[str] | None = None,
         secret_env: Mapping[str, str] | None = None,
+        sandbox_secrets: Sequence[SandboxSecret] | None = None,
     ) -> Sandbox:
         sandbox = self.shard.create(
             None if snapshot is not None else self.image,
@@ -109,6 +111,7 @@ class Context:
             policy=policy,
             secrets=secrets,
             secret_env=secret_env,
+            sandbox_secrets=sandbox_secrets,
         )
         self.defer(f"remove sandbox {sandbox.id}", lambda: sandbox.remove(force=True))
         return sandbox

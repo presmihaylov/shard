@@ -14,6 +14,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/netstack"
 	"github.com/presmihaylov/shard/pkg/vzshim"
 	"github.com/presmihaylov/shard/services/network"
+	"github.com/presmihaylov/shard/services/secret"
 )
 
 // The daemon supervises its tasks at once over one deps, so two of them can ask for the same layer at
@@ -310,5 +311,28 @@ func TestTheRedactorWithholdsALineItCannotCheck(t *testing.T) {
 
 	if got := d.redact("start failed: BROKEN=sk_live_synthetic_0003"); got != withheld {
 		t.Errorf("redact over an unreadable record = %q, want the line withheld", got)
+	}
+}
+
+func TestTheRedactorHidesTheValuesASandboxOwns(t *testing.T) {
+	root := t.TempDir()
+	d := &deps{cfg: Config{Root: root}}
+	owned, err := d.owned()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := owned.Put("calm-sea-0001", secret.Owning{Name: "AGENT_KEY", Value: "sk_live_synthetic_0004", Destinations: []string{"api.example.com"}, Placeholder: "sys_shardph_agent_key"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.redact("start failed: KEY=sk_live_synthetic_0004"); got != "start failed: KEY=<secret AGENT_KEY>" {
+		t.Errorf("redact of a sandbox's own value = %q, want the name in its place", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "sandbox-secrets", "dark-oak-0002"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.redact("start failed: KEY=sk_live_synthetic_0004"); got != withheld {
+		t.Errorf("redact over an unreadable sandbox secret file = %q, want the line withheld", got)
 	}
 }

@@ -1027,6 +1027,7 @@ type layers struct {
 	substrate *fakeSubstrate
 	ports     *fakePorts
 	secrets   *secret.Store
+	owned     *secret.Owned
 	policies  *egress.Store
 	snapshots *sandboxstate.Snapshots
 }
@@ -1041,6 +1042,11 @@ func newService(t *testing.T, r *recorder, sb models.Sandbox, tune ...func(*sand
 	secrets, err := secret.New(filepath.Join(root, "secrets"), nil)
 	if err != nil {
 		t.Fatalf("secret.New: %v", err)
+	}
+
+	owned, err := secret.NewOwned(filepath.Join(root, "sandbox-secrets"))
+	if err != nil {
+		t.Fatalf("secret.NewOwned: %v", err)
 	}
 
 	policies, err := egress.NewStore(filepath.Join(root, "policies"))
@@ -1066,6 +1072,7 @@ func newService(t *testing.T, r *recorder, sb models.Sandbox, tune ...func(*sand
 		substrate: &fakeSubstrate{r: r},
 		ports:     newFakePorts(),
 		secrets:   secrets,
+		owned:     owned,
 		policies:  policies,
 		snapshots: snapshots,
 	}
@@ -1077,6 +1084,7 @@ func newService(t *testing.T, r *recorder, sb models.Sandbox, tune ...func(*sand
 		Network:   l.net,
 		Provider:  l.provider,
 		Secrets:   secrets,
+		Owned:     owned,
 		Policies:  policies,
 		Substrate: l.substrate,
 		Ports:     l.ports,

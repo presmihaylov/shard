@@ -30,6 +30,7 @@ from useshards import (
     ProtocolError,
     Restart,
     SandboxList,
+    SandboxSecret,
     SecretList,
     ServerError,
     Shard,
@@ -500,6 +501,78 @@ def test_a_create_names_the_variable_of_a_secret(daemon: FakeDaemon, shard: Shar
     shard.create("alpine:3", secrets=["TENANT_A_TOKEN"], secret_env={"TENANT_A_TOKEN": "GITHUB_TOKEN"})
     body = sent(daemon, "POST", "/v0/sandboxes")
     assert (body["secrets"], body["secret_env"]) == (["TENANT_A_TOKEN"], {"TENANT_A_TOKEN": "GITHUB_TOKEN"})
+
+
+def test_a_create_sends_the_secrets_the_sandbox_owns(daemon: FakeDaemon, shard: Shard) -> None:
+    daemon.routes[("POST", "/v0/sandboxes")] = (201, {**SANDBOX, "sandbox_secrets": ["AGENT_KEY", "VAULT_KEY"]})
+    owned = [
+        SandboxSecret("AGENT_KEY", "sk_synthetic_0001", destinations=["api.example.com"], env="EKSEC_API_KEY"),
+        SandboxSecret(
+            "VAULT_KEY", "sk_synthetic_0002", destinations=["*.example.com"], placeholder="ph_vault", no_env=True
+        ),
+    ]
+    sandbox = shard.create("alpine:3", sandbox_secrets=owned)
+    assert sent(daemon, "POST", "/v0/sandboxes")["sandbox_secrets"] == [
+        {
+            "name": "AGENT_KEY",
+            "value": "sk_synthetic_0001",
+            "destinations": ["api.example.com"],
+            "env": "EKSEC_API_KEY",
+        },
+        {
+            "name": "VAULT_KEY",
+            "value": "sk_synthetic_0002",
+            "destinations": ["*.example.com"],
+            "placeholder": "ph_vault",
+            "no_env": True,
+        },
+    ]
+    assert sandbox.info.sandbox_secrets == ("AGENT_KEY", "VAULT_KEY")
+    assert "sk_synthetic" not in repr(owned), "a spec never prints its value"
+
+
+def test_a_sandbox_secret_is_set_listed_without_a_value_and_removed(daemon: FakeDaemon, shard: Shard) -> None:
+    entry = {
+        "name": "AGENT_KEY",
+        "owner": "sandbox",
+        "placeholder": "sys_shardph_agent_key",
+        "destinations": ["api.example.com"],
+        "env": "EKSEC_API_KEY",
+        "updated_at": "2026-12-19T10:00:00Z",
+    }
+    granted = {
+        "name": "TOKEN",
+        "owner": "host",
+        "placeholder": "mock-TOKEN",
+        "destinations": [],
+        "no_env": True,
+        "updated_at": "0001-01-01T00:00:00Z",
+    }
+    daemon.routes[("PUT", "/v0/sandboxes/web/secrets/AGENT_KEY")] = (200, entry)
+    daemon.routes[("GET", "/v0/sandboxes/web/secrets")] = (200, {"secrets": [entry, granted]})
+    daemon.routes[("DELETE", "/v0/sandboxes/web/secrets/AGENT_KEY")] = (200, SANDBOX)
+
+    info = shard.sandbox_secrets.set(
+        "web", "AGENT_KEY", value="sk_synthetic_0001", destinations=["api.example.com"], env="EKSEC_API_KEY"
+    )
+    assert sent(daemon, "PUT", "/v0/sandboxes/web/secrets/AGENT_KEY") == {
+        "value": "sk_synthetic_0001",
+        "destinations": ["api.example.com"],
+        "env": "EKSEC_API_KEY",
+    }
+    assert (info.owner, info.env, info.no_env) == ("sandbox", "EKSEC_API_KEY", False)
+    shard.sandbox_secrets.set("web", "AGENT_KEY", value="sk_synthetic_0002")
+    puts = [
+        json.loads(body) for m, p, body in daemon.requests if (m, p) == ("PUT", "/v0/sandboxes/web/secrets/AGENT_KEY")
+    ]
+    assert puts[1] == {"value": "sk_synthetic_0002"}, "a rotation sends the value alone"
+
+    listed = shard.sandbox_secrets.list("web")
+    assert [(each.name, each.owner, each.env, each.no_env) for each in listed] == [
+        ("AGENT_KEY", "sandbox", "EKSEC_API_KEY", False),
+        ("TOKEN", "host", None, True),
+    ]
+    assert shard.sandbox_secrets.remove("web", "AGENT_KEY").sandbox_secrets == ()
 
 
 def test_logs_and_egress_log(daemon: FakeDaemon, shard: Shard) -> None:

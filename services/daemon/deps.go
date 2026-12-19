@@ -60,6 +60,7 @@ type deps struct {
 	stackSvc     *netstack.Stack
 	providerSvc  models.Provider
 	secretSvc    *secret.Store
+	ownedSvc     *secret.Owned
 	policySvc    *egress.Store
 	// logSvc is one for every writer and reader, so its lock orders each rotation against them all.
 	logSvc    *egress.Log
@@ -139,10 +140,13 @@ func (d *deps) logger() *log.Logger {
 // withheld stands in for a line the secret store could not check, since that line may carry a value.
 const withheld = "the line is withheld: the secret store could not be read to redact it"
 
-// redactor puts each secret's name in place of its value in a line the daemon keeps; one the store cannot check is withheld, never kept.
-func redactor(secrets *secret.Store, logger *log.Logger) func(string) string {
+// redactor puts each secret's name in place of its value in a line the daemon keeps, the host's and every sandbox's own; one a store cannot check is withheld, never kept.
+func redactor(secrets *secret.Store, owned *secret.Owned, logger *log.Logger) func(string) string {
 	return func(text string) string {
 		redacted, err := secrets.Redact(text)
+		if err == nil {
+			redacted, err = owned.Redact(redacted)
+		}
 		if err != nil {
 			logger.Printf("redact a line: %v", err)
 
@@ -162,8 +166,14 @@ func (d *deps) redact(text string) string {
 
 		return withheld
 	}
+	owned, err := d.owned()
+	if err != nil {
+		logger.Printf("redact a line: %v", err)
 
-	return redactor(secrets, logger)(text)
+		return withheld
+	}
+
+	return redactor(secrets, owned, logger)(text)
 }
 
 // unreadableLog is the shared dedup for the "record cannot be read" line, so one bad record logs once per daemon life across every task (SHARD-403).
@@ -623,6 +633,20 @@ func (d *deps) secretsLocked() (*secret.Store, error) {
 	return d.secretSvc, nil
 }
 
+func (d *deps) ownedLocked() (*secret.Owned, error) {
+	if d.ownedSvc != nil {
+		return d.ownedSvc, nil
+	}
+
+	owned, err := secret.NewOwned(filepath.Join(d.cfg.Root, "sandbox-secrets"))
+	if err != nil {
+		return nil, err
+	}
+	d.ownedSvc = owned
+
+	return d.ownedSvc, nil
+}
+
 // holders names the sandboxes whose record grants the secret, so the store can refuse to move a placeholder under them.
 // It takes no lock of its own: it calls the locking d.repo(), and d.mu taken twice by one goroutine deadlocks.
 func (d *deps) holders(name string) ([]string, error) {
@@ -794,6 +818,11 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		return nil, err
 	}
 
+	owned, err := d.ownedLocked()
+	if err != nil {
+		return nil, err
+	}
+
 	policies, err := d.policiesLocked()
 	if err != nil {
 		return nil, err
@@ -831,6 +860,7 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		Network:       net,
 		Provider:      provider,
 		Secrets:       secrets,
+		Owned:         owned,
 		Policies:      policies,
 		Substrate:     sub,
 		Environments:  envs,
@@ -839,7 +869,7 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		HostMemoryMiB: hostMemory >> 20,
 		HostCPUs:      runtime.NumCPU(),
 		Report:        func(line string) { logger.Print(line) },
-		Redact:        redactor(secrets, logger),
+		Redact:        redactor(secrets, owned, logger),
 		Ports:         d.forwardSvc,
 	}), nil
 }
@@ -939,6 +969,13 @@ func (d *deps) secrets() (*secret.Store, error) {
 	defer d.mu.Unlock()
 
 	return d.secretsLocked()
+}
+
+func (d *deps) owned() (*secret.Owned, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.ownedLocked()
 }
 
 func (d *deps) egress() (*egress.Service, error) {

@@ -180,6 +180,13 @@ func newBroker(t *testing.T, records Records, secrets Secrets, policies ...model
 func newBrokerLog(t *testing.T, records Records, secrets Secrets, policies ...models.Policy) (*Broker, *fakeLog) {
 	t.Helper()
 
+	return newOwnedBrokerLog(t, records, secrets, &fakeOwned{}, policies...)
+}
+
+// newOwnedBrokerLog is newBrokerLog over a store of the secrets each sandbox owns.
+func newOwnedBrokerLog(t *testing.T, records Records, secrets Secrets, owned Owned, policies ...models.Policy) (*Broker, *fakeLog) {
+	t.Helper()
+
 	store, err := egress.NewStore(filepath.Join(t.TempDir(), "policies"))
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +202,7 @@ func newBrokerLog(t *testing.T, records Records, secrets Secrets, policies ...mo
 
 	log := &fakeLog{}
 
-	return New(records, svc, secrets, log), log
+	return New(records, svc, secrets, owned, log), log
 }
 
 func request(t *testing.T, method, url string) *http.Request {
@@ -287,7 +294,7 @@ func TestDecideRefusesADenyAllHostWithoutResolving(t *testing.T) {
 	resolver := &tripResolver{t: t}
 	svc := egress.New(store, records, gateway, []netip.Addr{netip.MustParseAddr("1.1.1.1")}, resolver)
 	log := &fakeLog{}
-	b := New(records, svc, fakeSecrets{}, log)
+	b := New(records, svc, fakeSecrets{}, &fakeOwned{}, log)
 
 	got, err := b.Decide(t.Context(), proxy.Request{Source: source, Host: "0a1402.t.attacker.test", Port: 80})
 	if err != nil {

@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from ..models.create_request_secret_env import CreateRequestSecretEnv
     from ..models.port_forward import PortForward
     from ..models.resource_request import ResourceRequest
+    from ..models.sandbox_secret_spec import SandboxSecretSpec
 
 
 T = TypeVar("T", bound="CreateRequest")
@@ -25,6 +26,7 @@ class CreateRequest:
     policy: str | Unset = UNSET
     ports: list[PortForward] | Unset = UNSET
     resources: ResourceRequest | Unset = UNSET
+    sandbox_secrets: list[SandboxSecretSpec] | Unset = UNSET
     secret_env: CreateRequestSecretEnv | Unset = UNSET
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
@@ -38,6 +40,7 @@ class CreateRequest:
         )
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.resource_request import ResourceRequest  # noqa: PLC0415
+        from ..models.sandbox_secret_spec import SandboxSecretSpec  # noqa: PLC0415
 
         env: list[str] | Unset = UNSET
         if not isinstance(self.env, Unset):
@@ -59,6 +62,13 @@ class CreateRequest:
         resources: dict[str, Any] | Unset = UNSET
         if not isinstance(self.resources, Unset):
             resources = self.resources.to_dict()
+
+        sandbox_secrets: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.sandbox_secrets, Unset):
+            sandbox_secrets = []
+            for sandbox_secrets_item_data in self.sandbox_secrets:
+                sandbox_secrets_item = sandbox_secrets_item_data.to_dict()
+                sandbox_secrets.append(sandbox_secrets_item)
 
         secret_env: dict[str, Any] | Unset = UNSET
         if not isinstance(self.secret_env, Unset):
@@ -91,6 +101,8 @@ class CreateRequest:
             field_dict["ports"] = ports
         if resources is not UNSET:
             field_dict["resources"] = resources
+        if sandbox_secrets is not UNSET:
+            field_dict["sandbox_secrets"] = sandbox_secrets
         if secret_env is not UNSET:
             field_dict["secret_env"] = secret_env
         if secrets is not UNSET:
@@ -113,6 +125,7 @@ class CreateRequest:
         )
         from ..models.port_forward import PortForward  # noqa: PLC0415
         from ..models.resource_request import ResourceRequest  # noqa: PLC0415
+        from ..models.sandbox_secret_spec import SandboxSecretSpec  # noqa: PLC0415
 
         d = dict(src_dict)
         env = cast(list[str], d.pop("env", UNSET))
@@ -139,6 +152,17 @@ class CreateRequest:
         else:
             resources = ResourceRequest.from_dict(_resources)
 
+        _sandbox_secrets = d.pop("sandbox_secrets", UNSET)
+        sandbox_secrets: list[SandboxSecretSpec] | Unset = UNSET
+        if _sandbox_secrets is not UNSET:
+            sandbox_secrets = []
+            for sandbox_secrets_item_data in _sandbox_secrets:
+                sandbox_secrets_item = SandboxSecretSpec.from_dict(
+                    sandbox_secrets_item_data
+                )
+
+                sandbox_secrets.append(sandbox_secrets_item)
+
         _secret_env = d.pop("secret_env", UNSET)
         secret_env: CreateRequestSecretEnv | Unset
         if isinstance(_secret_env, Unset):
@@ -163,6 +187,7 @@ class CreateRequest:
             policy=policy,
             ports=ports,
             resources=resources,
+            sandbox_secrets=sandbox_secrets,
             secret_env=secret_env,
             secrets=secrets,
             snapshot=snapshot,

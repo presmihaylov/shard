@@ -69,11 +69,16 @@ from .rule_text_action import RuleTextAction
 from .run_request import RunRequest
 from .sandbox import Sandbox
 from .sandbox_secret_env import SandboxSecretEnv
+from .sandbox_secret_request import SandboxSecretRequest
+from .sandbox_secret_spec import SandboxSecretSpec
+from .sandbox_secrets_response import SandboxSecretsResponse
 from .sandbox_state import SandboxState
 from .sandboxes_response import SandboxesResponse
 from .scope import Scope
 from .scopes_response import ScopesResponse
 from .secret import Secret
+from .secret_info import SecretInfo
+from .secret_info_owner import SecretInfoOwner
 from .secret_request import SecretRequest
 from .secrets_response import SecretsResponse
 from .snapshot import Snapshot
@@ -154,10 +159,15 @@ __all__ = (
     "Sandbox",
     "SandboxesResponse",
     "SandboxSecretEnv",
+    "SandboxSecretRequest",
+    "SandboxSecretSpec",
+    "SandboxSecretsResponse",
     "SandboxState",
     "Scope",
     "ScopesResponse",
     "Secret",
+    "SecretInfo",
+    "SecretInfoOwner",
     "SecretRequest",
     "SecretsResponse",
     "Snapshot",

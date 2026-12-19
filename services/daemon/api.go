@@ -478,6 +478,24 @@ func (l *lifecycle) UngrantSecret(ctx context.Context, ref, name string) (models
 	return svc.UngrantSecret(ctx, ref, name)
 }
 
+func (l *lifecycle) SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (sandbox.SecretInfo, error) {
+	svc, err := l.service()
+	if err != nil {
+		return sandbox.SecretInfo{}, err
+	}
+
+	return svc.SetSandboxSecret(ctx, ref, name, req)
+}
+
+func (l *lifecycle) SandboxSecrets(ctx context.Context, ref string) ([]sandbox.SecretInfo, error) {
+	svc, err := l.service()
+	if err != nil {
+		return nil, err
+	}
+
+	return svc.SandboxSecrets(ctx, ref)
+}
+
 func (l *lifecycle) AttachPolicy(ctx context.Context, ref, name string) (models.Sandbox, error) {
 	svc, err := l.service()
 	if err != nil {
@@ -850,6 +868,11 @@ func (t proxyTask) Run(ctx context.Context) error {
 		return err
 	}
 
+	owned, err := t.deps.owned()
+	if err != nil {
+		return err
+	}
+
 	source, err := t.deps.egress()
 	if err != nil {
 		return err
@@ -878,7 +901,7 @@ func (t proxyTask) Run(ctx context.Context) error {
 	server, err := proxy.New(proxy.Config{
 		Address:  hostNet.Gateway(),
 		CA:       ca,
-		Director: broker.New(repo, source, secrets, decisions),
+		Director: broker.New(repo, source, secrets, owned, decisions),
 		Log:      logger,
 	})
 	if err != nil {
@@ -925,6 +948,11 @@ func (t dnsTask) Run(ctx context.Context) error {
 		return err
 	}
 
+	owned, err := t.deps.owned()
+	if err != nil {
+		return err
+	}
+
 	source, err := t.deps.egress()
 	if err != nil {
 		return err
@@ -953,7 +981,7 @@ func (t dnsTask) Run(ctx context.Context) error {
 	server, err := dns.New(dns.Config{
 		Address:   hostNet.Gateway(),
 		Upstreams: upstreams,
-		Director:  broker.New(repo, source, secrets, decisions),
+		Director:  broker.New(repo, source, secrets, owned, decisions),
 		Log:       logger,
 	})
 	if err != nil {
