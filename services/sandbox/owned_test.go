@@ -540,3 +540,95 @@ func TestASetWhoseStoreWriteFailsTakesItsVariableBackAndARetryLands(t *testing.T
 		t.Errorf("$EKSEC_API_KEY = %q after the retry, want the placeholder", value)
 	}
 }
+
+func TestARemoveWhoseStoreWriteFailsKeepsTheGuestBinding(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	dir := filepath.Join(t.TempDir(), "sandbox-secrets")
+	owned, err := secret.NewOwned(dir)
+	if err != nil {
+		t.Fatalf("secret.NewOwned: %v", err)
+	}
+	svc, _, b := grantedWith(t, &recorder{}, stopped(), []func(*sandbox.Config){func(c *sandbox.Config) { c.Owned = owned }})
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", agentKey("agent-value-1")); err != nil {
+		t.Fatalf("SetSandboxSecret: %v", err)
+	}
+
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := svc.UngrantSecret(t.Context(), "web", "AGENT_KEY"); err == nil {
+		t.Fatal("a remove whose store write failed returned no error")
+	}
+	if value, _ := guestEnv(t, b, "EKSEC_API_KEY"); value != agentPlaceholder {
+		t.Fatalf("$EKSEC_API_KEY = %q after the failed remove, want the placeholder back", value)
+	}
+
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", sandbox.SandboxSecretRequest{Value: "agent-value-2"}); err != nil {
+		t.Fatalf("rotate after the failed remove: %v", err)
+	}
+	if value, _ := guestEnv(t, b, "EKSEC_API_KEY"); value != agentPlaceholder {
+		t.Errorf("$EKSEC_API_KEY = %q after the rotation, want the placeholder", value)
+	}
+}
+
+// syncFailing is an environment whose next SetEnv writes the variable and then fails, as a write that lands and misses its sync.
+type syncFailing struct {
+	models.Environment
+	fail *bool
+}
+
+func (e syncFailing) SetEnv(name, value string) error {
+	if err := e.Environment.SetEnv(name, value); err != nil {
+		return err
+	}
+	if *e.fail {
+		*e.fail = false
+		return errors.New("sync the bundle directory: input/output error")
+	}
+
+	return nil
+}
+
+type syncFailingOpener struct {
+	sandbox.Environments
+	fail *bool
+}
+
+func (o syncFailingOpener) Environment(id string) (models.Environment, error) {
+	env, err := o.Environments.Environment(id)
+	if err != nil {
+		return nil, err
+	}
+
+	return syncFailing{Environment: env, fail: o.fail}, nil
+}
+
+func TestASetWhoseVariableWriteLandsAndFailsTakesItBackAndARetryLands(t *testing.T) {
+	fail := true
+	svc, l, b := grantedWith(t, &recorder{}, stopped(), []func(*sandbox.Config){func(c *sandbox.Config) {
+		c.Environments = syncFailingOpener{Environments: c.Environments, fail: &fail}
+	}})
+
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", agentKey("agent-value-1")); err == nil {
+		t.Fatal("a set whose variable write failed returned no error")
+	}
+	if value, held := guestEnv(t, b, "EKSEC_API_KEY"); held {
+		t.Fatalf("the failed set left $EKSEC_API_KEY=%q in the guest", value)
+	}
+	if values := ownedValues(t, l, "sandbox1"); len(values) != 0 {
+		t.Fatalf("the failed set stored %v", values)
+	}
+
+	if _, err := svc.SetSandboxSecret(t.Context(), "web", "AGENT_KEY", agentKey("agent-value-1")); err != nil {
+		t.Fatalf("retry the set: %v", err)
+	}
+	if value, _ := guestEnv(t, b, "EKSEC_API_KEY"); value != agentPlaceholder {
+		t.Errorf("$EKSEC_API_KEY = %q after the retry, want the placeholder", value)
+	}
+}

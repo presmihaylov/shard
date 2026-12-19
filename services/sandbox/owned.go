@@ -198,16 +198,21 @@ func (s *Service) plantOwned(id string, sb models.Sandbox, current secret.Sandbo
 		return undo, s.replantOwned(id, current, settledSecret.Placeholder)
 	}
 
+	b, err := s.environment(id)
+	if err != nil {
+		return nil, err
+	}
+	// A write can land and then fail its sync, and only a variable that was free can be one this set wrote.
+	free := settledSecret.Variable != "" && b.CanSetEnv(settledSecret.Variable) == nil
 	if err := s.plant(id, sb, settledSecret.Name, settledSecret.Variable, settledSecret.Placeholder); err != nil {
+		if free {
+			return nil, errors.Join(err, b.RemoveEnv(settledSecret.Variable))
+		}
+
 		return nil, err
 	}
 	if !found || current.Variable == "" || current.Variable == settledSecret.Variable {
 		return undo, nil
-	}
-
-	b, err := s.environment(id)
-	if err != nil {
-		return nil, errors.Join(err, undo())
 	}
 	if err := b.RemoveEnv(current.Variable); err != nil {
 		return nil, errors.Join(err, undo())
@@ -231,7 +236,16 @@ func (s *Service) unplantOwned(id string, current secret.SandboxSecret, found bo
 		return nil
 	}
 
-	return b.SetEnv(current.Variable, current.Placeholder)
+	return rebind(b, current.Variable, current.Placeholder)
+}
+
+// rebind sets variable to placeholder whether or not the guest holds it, so a restore after a write that half landed still lands.
+func rebind(b models.Environment, variable, placeholder string) error {
+	if err := b.RemoveEnv(variable); err != nil {
+		return err
+	}
+
+	return b.SetEnv(variable, placeholder)
 }
 
 // replantOwned moves the variable the secret already holds to its new placeholder, and puts the old one back if that fails.
@@ -240,11 +254,8 @@ func (s *Service) replantOwned(id string, current secret.SandboxSecret, placehol
 	if err != nil {
 		return err
 	}
-	if err := b.RemoveEnv(current.Variable); err != nil {
-		return err
-	}
-	if err := b.SetEnv(current.Variable, placeholder); err != nil {
-		return errors.Join(err, b.SetEnv(current.Variable, current.Placeholder))
+	if err := rebind(b, current.Variable, placeholder); err != nil {
+		return errors.Join(err, rebind(b, current.Variable, current.Placeholder))
 	}
 
 	return nil
@@ -346,17 +357,32 @@ func (s *Service) dropOwned(id string, sb models.Sandbox, current secret.Sandbox
 	if err := envMayChange(id, sb, "remove", current.Variable); err != nil {
 		return err
 	}
-	if current.Variable != "" {
-		b, err := s.environment(id)
-		if err != nil {
-			return err
-		}
-		if err := b.RemoveEnv(current.Variable); err != nil {
-			return err
-		}
+	if current.Variable == "" {
+		return s.cfg.Owned.Remove(id, current.Name)
 	}
 
-	return s.cfg.Owned.Remove(id, current.Name)
+	b, err := s.environment(id)
+	if err != nil {
+		return err
+	}
+	if err := b.RemoveEnv(current.Variable); err != nil {
+		return errors.Join(err, s.rebindHeld(b, id, current))
+	}
+	if err := s.cfg.Owned.Remove(id, current.Name); err != nil {
+		return errors.Join(err, s.rebindHeld(b, id, current))
+	}
+
+	return nil
+}
+
+// rebindHeld puts the secret's binding back in the guest after a failed remove, while the file still holds the secret.
+func (s *Service) rebindHeld(b models.Environment, id string, current secret.SandboxSecret) error {
+	_, held, err := s.ownedSecret(id, current.Name)
+	if err != nil || !held {
+		return err
+	}
+
+	return rebind(b, current.Variable, current.Placeholder)
 }
 
 // SandboxSecrets lists every secret the sandbox holds, its own and its grants, by name and never with a value.
