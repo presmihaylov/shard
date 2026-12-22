@@ -223,6 +223,10 @@ func (s *Store) Pull(ctx context.Context, ref string, progress Progress) (Image,
 		return Image{}, &FetchError{Ref: parsed.Name(), Err: err}
 	}
 
+	if err := sha256Named(parsed.Name(), img); err != nil {
+		return Image{}, err
+	}
+
 	if err := announce(parsed.Name(), img, progress); err != nil {
 		return Image{}, &FetchError{Ref: parsed.Name(), Err: err}
 	}
@@ -533,6 +537,30 @@ func (s *Store) write(ref string, img v1.Image, progress Progress) error {
 	return s.writeIndex(append(kept, *desc))
 }
 
+// sha256Named refuses an image whose manifest or config is named by another algorithm: write files both under their sha256, so the index would name blobs it never wrote.
+func sha256Named(ref string, img v1.Image) error {
+	desc, err := partial.Descriptor(img)
+	if err != nil {
+		return &FetchError{Ref: ref, Err: err}
+	}
+
+	manifest, err := img.Manifest()
+	if err != nil {
+		return &FetchError{Ref: ref, Err: err}
+	}
+
+	for _, named := range []struct {
+		what   string
+		digest v1.Hash
+	}{{"manifest", desc.Digest}, {"config", manifest.Config.Digest}} {
+		if named.digest.Algorithm != "sha256" {
+			return fmt.Errorf("%w: %s resolves to a %s named by %s, and the store keeps sha256 only", ErrBadReference, ref, named.what, named.digest.Algorithm)
+		}
+	}
+
+	return nil
+}
+
 func (s *Store) writeJSONBlob(hash func() (v1.Hash, error), raw func() ([]byte, error)) error {
 	h, err := hash()
 	if err != nil {
@@ -673,6 +701,11 @@ func parseRef(ref string) (name.Reference, error) {
 		if segment == "." || segment == ".." {
 			return nil, fmt.Errorf("%w: the reference %q has a %q path segment", ErrBadReference, ref, segment)
 		}
+	}
+
+	// The store files a manifest under its sha256 whatever the reference names, so another algorithm would index a blob it never wrote.
+	if digest, ok := parsed.(name.Digest); ok && !strings.HasPrefix(digest.DigestStr(), "sha256:") {
+		return nil, fmt.Errorf("%w: the reference %q names a digest that is not sha256", ErrBadReference, ref)
 	}
 
 	return parsed, nil
