@@ -50,9 +50,7 @@ func (a *Addresses) Judge(f netstack.Flow) netstack.Verdict { return a.judge.Jud
 
 // Resolved keeps a sandbox's answers, which the judge reads per flow, so nothing else needs to change.
 func (a *Addresses) Resolved(_ context.Context, id, name string, answers []dns.Answer) error {
-	a.names.Record(id, name, answers, a.judge.Floor)
-
-	return nil
+	return a.names.Record(id, name, answers, a.judge.Floor)
 }
 
 // Names is every unexpired name sandbox id resolved addr from.

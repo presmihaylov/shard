@@ -203,7 +203,7 @@ func (s *Service) Ensure(ctx context.Context) error {
 		return err
 	}
 
-	sets := s.namedSets(chains)
+	sets := s.namedSets(chains, s.names.snapshot(), s.names.clock())
 	ruleset := s.ruleset(chains, leases, sets)
 	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
 		return refused(err, ruleset)

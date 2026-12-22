@@ -29,16 +29,16 @@ type fakeDirector struct {
 	asked []Question
 }
 
-func (d *fakeDirector) Resolve(_ context.Context, q Question) (bool, error) {
+func (d *fakeDirector) Resolve(_ context.Context, q Question) (Ruling, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.asked = append(d.asked, q)
 	if d.err != nil {
-		return false, d.err
+		return Ruling{}, d.err
 	}
 
-	return slices.Contains(d.allowed, q.Name), nil
+	return Ruling{Allowed: slices.Contains(d.allowed, q.Name), Asker: "asker-" + q.Source.String()}, nil
 }
 
 func (d *fakeDirector) questions() []Question {
@@ -367,16 +367,16 @@ type stallingDirector struct {
 	release chan struct{}
 }
 
-func (d *stallingDirector) Resolve(ctx context.Context, q Question) (bool, error) {
+func (d *stallingDirector) Resolve(ctx context.Context, q Question) (Ruling, error) {
 	if q.Source != d.stalled {
-		return true, nil
+		return Ruling{Allowed: true}, nil
 	}
 
 	select {
 	case <-d.release:
-		return true, nil
+		return Ruling{Allowed: true}, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return Ruling{}, ctx.Err()
 	}
 }
 
@@ -782,16 +782,18 @@ func TestNewRefusesAConfigWithAPieceMissing(t *testing.T) {
 
 // fakeObserver keeps what it was told, and fails when told to.
 type fakeObserver struct {
-	mu    sync.Mutex
-	err   error
-	heard []Question
-	addrs [][]Answer
+	mu     sync.Mutex
+	err    error
+	heard  []Question
+	askers []string
+	addrs  [][]Answer
 }
 
-func (o *fakeObserver) Answered(_ context.Context, q Question, answers []Answer) error {
+func (o *fakeObserver) Answered(_ context.Context, asker string, q Question, answers []Answer) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.heard = append(o.heard, q)
+	o.askers = append(o.askers, asker)
 	o.addrs = append(o.addrs, answers)
 
 	return o.err
@@ -825,6 +827,10 @@ func TestAnObserverHearsEachAllowedAnswer(t *testing.T) {
 	want := []Question{{Source: netip.MustParseAddr("127.0.0.1"), Name: "api.example.com"}}
 	if !slices.Equal(observer.heard, want) {
 		t.Errorf("the observer heard %v, want only the allowed %v", observer.heard, want)
+	}
+	// The observer keys the answer on whom the director judged, not on whoever holds the source when the answer lands.
+	if !slices.Equal(observer.askers, []string{"asker-127.0.0.1"}) {
+		t.Errorf("the observer heard askers %v, want the director's", observer.askers)
 	}
 	if len(observer.addrs) != 1 || !slices.Equal(observer.addrs[0], []Answer{{Addr: netip.AddrFrom4(answerAddr), TTL: time.Minute}}) {
 		t.Errorf("the observer got %v", observer.addrs)
@@ -880,5 +886,36 @@ func TestAnAnswersAddressesFollowItsCNAMEs(t *testing.T) {
 	failed := message(t, dnsmessage.Header{Response: true, RCode: dnsmessage.RCodeNameError}, "db.example.com.")
 	if got, err := addresses(failed, name); err != nil || got != nil {
 		t.Errorf("an NXDOMAIN gave %v, %v, want nothing", got, err)
+	}
+}
+
+// An address lives no longer than the shortest CNAME on its path, which is when the guest's cache asks again.
+func TestAnAnswersAddressesKeepTheShortestTTLOnTheirPath(t *testing.T) {
+	name := dnsmessage.MustNewName("db.example.com.")
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{Response: true})
+	inet := func(owner string, ttl uint32, kind dnsmessage.Type) dnsmessage.ResourceHeader {
+		return dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Type: kind, Class: dnsmessage.ClassINET, TTL: ttl}
+	}
+	if err := errors.Join(
+		b.StartQuestions(),
+		b.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}),
+		b.StartAnswers(),
+		b.CNAMEResource(inet("db.example.com.", 3600, dnsmessage.TypeCNAME), dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("pool.example.net.")}),
+		b.CNAMEResource(inet("pool.example.net.", 60, dnsmessage.TypeCNAME), dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("edge.example.org.")}),
+		b.AResource(inet("edge.example.org.", 3600, dnsmessage.TypeA), dnsmessage.AResource{A: [4]byte{203, 0, 113, 10}}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := b.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := addresses(msg, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Answer{{Addr: netip.MustParseAddr("203.0.113.10"), TTL: time.Minute}}; !slices.Equal(got, want) {
+		t.Errorf("addresses = %v, want %v", got, want)
 	}
 }

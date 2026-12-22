@@ -146,15 +146,15 @@ func (b *Broker) denied(id string, req proxy.Request, decision egress.Decision) 
 }
 
 // Resolve judges one DNS question by its name alone, before any resolver is asked, and logs it under source dns.
-func (b *Broker) Resolve(_ context.Context, q dns.Question) (bool, error) {
+func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) {
 	sb, err := b.sandbox(q.Source)
 	if err != nil {
-		return false, err
+		return dns.Ruling{}, err
 	}
 
 	decision, err := b.egress.DecideName(sb, q.Name)
 	if err != nil {
-		return false, err
+		return dns.Ruling{}, err
 	}
 
 	rule := ""
@@ -172,20 +172,24 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (bool, error) {
 		Reason:   decision.Reason,
 	}
 	if err := b.log.Append(sb.ID, record); err != nil {
-		return false, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
+		return dns.Ruling{}, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
 	}
 
-	return decision.Action == models.ActionAllow, nil
+	return dns.Ruling{Allowed: decision.Action == models.ActionAllow, Asker: sb.ID}, nil
 }
 
 // Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port reads them, so any other sandbox keeps none.
-func (b *Broker) Answered(ctx context.Context, q dns.Question, answers []dns.Answer) error {
+func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, answers []dns.Answer) error {
 	if b.names == nil || len(answers) == 0 {
 		return nil
 	}
 	sb, err := b.sandbox(q.Source)
 	if err != nil {
 		return err
+	}
+	// A lease that changed hands while the upstream answered would key the asker's lookup on the new holder.
+	if sb.ID != asker {
+		return fmt.Errorf("%s passed from sandbox %s to %s while its lookup of %s ran", q.Source, asker, sb.ID, q.Name)
 	}
 	effective, err := b.egress.Effective(sb)
 	if err != nil {

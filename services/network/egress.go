@@ -132,7 +132,7 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets) s
 
 	fmt.Fprintf(&b, "table %s %s {\n", tableFamily, tableName)
 
-	s.writeSets(&b, sets)
+	writeSets(&b, sets, s.names.clock())
 
 	fmt.Fprintf(&b, "\tchain postrouting {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
 	fmt.Fprintf(&b, "\t\tip saddr %s oifname != %q masquerade\n\t}\n\n", s.cfg.Subnet, s.cfg.Bridge)
@@ -278,7 +278,7 @@ func prefixList(prefixes []netip.Prefix) string {
 func (s *Service) writePolicyChain(b *strings.Builder, chain Chain) {
 	fmt.Fprintf(b, "\n\tchain %s {\n", chainName(s.hostInterface(chain.Address)))
 	for _, rule := range chain.Rules {
-		for _, line := range render(rule, setName(s.hostInterface(chain.Address), rule)) {
+		for _, line := range render(rule, s.hostInterface(chain.Address)) {
 			fmt.Fprintf(b, "\t\t%s\n", line)
 		}
 	}
@@ -303,7 +303,7 @@ func (s *Service) writePrivateJumps(b *strings.Builder, chains []Chain) {
 func (s *Service) writePrivateChain(b *strings.Builder, chain Chain) {
 	fmt.Fprintf(b, "\n\tchain %s {\n", privateChainName(s.hostInterface(chain.Address)))
 	for _, rule := range chain.Rules {
-		for _, line := range render(rule.reachingPrivate(), setName(s.hostInterface(chain.Address), rule)) {
+		for _, line := range render(rule.reachingPrivate(), s.hostInterface(chain.Address)) {
 			fmt.Fprintf(b, "\t\t%s\n", line)
 		}
 	}
@@ -324,9 +324,9 @@ func (rule Compiled) reachingPrivate() Compiled {
 // render is one nft rule, and two when it drops: the verdict ends the packet, so the log goes on its own
 // rule before it. A rule that resolved to no prefix matches nothing, and nft refuses an empty set, so it
 // is left out and the chain's own drop says what happens to what it named.
-func render(rule Compiled, set string) []string {
+func render(rule Compiled, host string) []string {
 	if rule.Host != "" {
-		return renderNamed(rule, set)
+		return renderNamed(rule, setName(host, rule), sharedName(host, rule))
 	}
 	if len(rule.Prefixes) == 0 {
 		return []string{"# no address"}

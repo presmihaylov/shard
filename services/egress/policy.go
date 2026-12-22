@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/secret"
@@ -267,6 +268,10 @@ func validDestination(rule models.Rule) error {
 		}
 		if len(rule.Ports) == 0 {
 			return fmt.Errorf("a %s rule names its tcp ports, got none: without one it would open every tcp port", dest.Kind)
+		}
+		// The host sends every tcp 53 a policy sandbox opens to its own resolver, so no name rule could reach it.
+		if slices.Contains(rule.Ports, dns.Port) {
+			return fmt.Errorf("a %s rule cannot name tcp %d, which goes to shard's resolver", dest.Kind, dns.Port)
 		}
 
 		return nil

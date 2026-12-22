@@ -109,11 +109,10 @@ func (s *Service) DecideName(sb models.Sandbox, name string) (Decision, error) {
 	for _, rule := range effective.Rules {
 		rules = append(rules, rule.Rule)
 	}
-	ports := namedPorts(rules)
-	for _, rule := range effective.Rules {
-		if matchesName(rule.Rule, name, ports) {
-			return Decision{Action: rule.Action, Rule: rule, ID: rule.ID, Reason: "the first matching rule of policy " + sb.Policy}, nil
-		}
+	if i, _ := decideName(rules, name); i >= 0 {
+		rule := effective.Rules[i]
+
+		return Decision{Action: rule.Action, Rule: rule, ID: rule.ID, Reason: "the first matching rule of policy " + sb.Policy}, nil
 	}
 
 	return Decision{Action: models.ActionDeny, ID: network.RuleDefault, Reason: "no rule of policy " + sb.Policy + " matches " + name}, nil
@@ -160,14 +159,9 @@ func anyLeavesDNS(rule models.Rule) bool {
 
 // resolves is DecideName's walk over the stored rules: the implied rules are addresses, which never match a name.
 func resolves(rules []models.Rule, name string) bool {
-	ports := namedPorts(rules)
-	for _, rule := range rules {
-		if matchesName(rule, name, ports) {
-			return rule.Action == models.ActionAllow
-		}
-	}
+	_, allowed := decideName(rules, name)
 
-	return false
+	return allowed
 }
 
 // samples are names a rule matches, built on a label no rule spells, so only a deny as wide as the rule shadows them all.
@@ -193,15 +187,60 @@ func freshLabel(rules []models.Rule) string {
 	return label
 }
 
-// matchesName says whether a rule speaks for a name alone: an address rule cannot, and only a deny that closes every port a name is used on refuses a lookup.
-func matchesName(rule models.Rule, name string, ports []int) bool {
-	if rule.Action == models.ActionDeny && !closesName(rule, ports) {
+// decideName settles a lookup port by port, each by its first deciding rule, and allows it when any port the name is used on is allowed; the index is the rule it reports, or -1 for the default.
+func decideName(rules []models.Rule, name string) (int, bool) {
+	allow, deny := -1, -1
+	for _, port := range namePorts(rules, name) {
+		i := slices.IndexFunc(rules, func(rule models.Rule) bool { return decidesName(rule, name, port) })
+		if i < 0 {
+			continue
+		}
+		if rules[i].Action == models.ActionAllow {
+			allow = earliest(allow, i)
+
+			continue
+		}
+		deny = earliest(deny, i)
+	}
+	if allow >= 0 {
+		return allow, true
+	}
+
+	return deny, false
+}
+
+func earliest(held, i int) int {
+	if held < 0 {
+		return i
+	}
+
+	return min(held, i)
+}
+
+// decidesName says whether a rule settles a name on one port; an address rule cannot, and a group that lets the guest resolve around the resolver allows every port.
+func decidesName(rule models.Rule, name string, port int) bool {
+	if rule.Destination.Kind == models.DestinationGroup {
+		if rule.Destination.Value != GroupDNS && !anyLeavesDNS(rule) {
+			return false
+		}
+
+		return rule.Action == models.ActionAllow || covers(rule, port)
+	}
+
+	return covers(rule, port) && namesHost(rule, name)
+}
+
+// covers says a rule's protocol and ports take in a tcp port, the only protocol a name rule carries.
+func covers(rule models.Rule, port int) bool {
+	if rule.Protocol != "" && rule.Protocol != "tcp" {
 		return false
 	}
 
+	return len(rule.Ports) == 0 || slices.Contains(rule.Ports, port)
+}
+
+func namesHost(rule models.Rule, name string) bool {
 	switch rule.Destination.Kind {
-	case models.DestinationGroup:
-		return rule.Destination.Value == GroupDNS || anyLeavesDNS(rule)
 	case models.DestinationDomain:
 		return MatchHost(rule.Destination.Value, name)
 	case models.DestinationDomainSuffix:
@@ -211,18 +250,6 @@ func matchesName(rule models.Rule, name string, ports []int) bool {
 	return false
 }
 
-// closesName is a deny no name rule survives: a name rule is tcp, so a deny that leaves open one of its ports leaves the name in use.
-func closesName(rule models.Rule, ports []int) bool {
-	if rule.Protocol != "" && rule.Protocol != "tcp" {
-		return false
-	}
-	if len(rule.Ports) == 0 {
-		return true
-	}
-
-	return !slices.ContainsFunc(ports, func(port int) bool { return !slices.Contains(rule.Ports, port) })
-}
-
 // NamesRawPorts says whether a name rule names a port off the web, which only the sandbox's own lookups can match.
 func (e Effective) NamesRawPorts() bool {
 	return slices.ContainsFunc(e.Rules, func(rule EffectiveRule) bool {
@@ -230,11 +257,11 @@ func (e Effective) NamesRawPorts() bool {
 	})
 }
 
-// namedPorts is every port a name is used on: the web ports, and each raw port an allow name rule names.
-func namedPorts(rules []models.Rule) []int {
+// namePorts is every port a name is used on: the web ports, and each raw port an allow rule naming it opens.
+func namePorts(rules []models.Rule, name string) []int {
 	ports := slices.Clone(network.WebPorts)
 	for _, rule := range rules {
-		if rule.Action != models.ActionAllow || !named(rule.Destination.Kind) {
+		if rule.Action != models.ActionAllow || !namesHost(rule, name) {
 			continue
 		}
 		for _, port := range rule.Ports {

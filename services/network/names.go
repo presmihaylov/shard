@@ -1,6 +1,7 @@
 package network
 
 import (
+	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -29,47 +30,103 @@ type Names struct {
 	// now is the clock, which a test sets.
 	now func() time.Time
 
-	mu   sync.Mutex
-	byID map[string]map[netip.Addr]map[string]time.Time
+	mu sync.Mutex
+	// byID holds each sandbox's table; a committed table is never changed in place, so a snapshot may share it.
+	byID map[string]table
 }
 
-// Record keeps each answer's address under name until its clamped TTL runs out; one the floor blocks is never kept, so no name stands for private space.
-func (n *Names) Record(id, name string, answers []dns.Answer, floor Floor) {
+// table is, by address, each name a sandbox resolved it from and when that answer runs out.
+type table map[netip.Addr]map[string]time.Time
+
+// Record keeps each answer's address under name until its clamped TTL runs out, or keeps none of them.
+func (n *Names) Record(id, name string, answers []dns.Answer, floor Floor) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	next, err := n.stageLocked(id, name, answers, floor)
+	if err != nil {
+		return err
+	}
+	n.commitLocked(id, next)
+
+	return nil
+}
+
+// Stage is sandbox id's table with the answers in it, and changes nothing until Commit; the caller serializes the two.
+func (n *Names) Stage(id, name string, answers []dns.Answer, floor Floor) (table, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.stageLocked(id, name, answers, floor)
+}
+
+// Commit makes a staged table sandbox id's.
+func (n *Names) Commit(id string, next table) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.commitLocked(id, next)
+}
+
+// stageLocked refuses an answer past the bound whole, since a pair dropped silently would hide a second name from the shared-address check.
+func (n *Names) stageLocked(id, name string, answers []dns.Answer, floor Floor) (table, error) {
 	now := n.clock()
-	if n.byID == nil {
-		n.byID = map[string]map[netip.Addr]map[string]time.Time{}
+	next := table{}
+	size := 0
+	for addr, names := range n.byID[id] {
+		live := maps.Clone(names)
+		maps.DeleteFunc(live, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
+		if len(live) == 0 {
+			continue
+		}
+		next[addr] = live
+		size += len(live)
 	}
-	table := n.byID[id]
-	if table == nil {
-		table = map[netip.Addr]map[string]time.Time{}
-		n.byID[id] = table
-	}
-	size := sweep(table, now)
 
 	for _, answer := range answers {
 		addr := answer.Addr.Unmap()
+		// The floor blocks it whatever its name, so no name stands for private space.
 		if !addr.Is4() || floor.Blocks(addr) {
 			continue
 		}
 		expiry := now.Add(min(max(answer.TTL, MinNameTTL), MaxNameTTL))
-		held, found := table[addr][name]
-		if found {
-			table[addr][name] = later(held, expiry)
+		if held, found := next[addr][name]; found {
+			next[addr][name] = later(held, expiry)
 
 			continue
 		}
 		if size >= maxNamed {
-			continue
+			return nil, fmt.Errorf("sandbox %s holds %d resolved names, and the answer for %s would pass that bound", id, maxNamed, name)
 		}
-		if table[addr] == nil {
-			table[addr] = map[string]time.Time{}
+		if next[addr] == nil {
+			next[addr] = map[string]time.Time{}
 		}
-		table[addr][name] = expiry
+		next[addr][name] = expiry
 		size++
 	}
+
+	return next, nil
+}
+
+func (n *Names) commitLocked(id string, next table) {
+	if n.byID == nil {
+		n.byID = map[string]table{}
+	}
+	n.byID[id] = next
+}
+
+// snapshot is every sandbox's table as it stands, which the caller may read without the lock.
+func (n *Names) snapshot() map[string]table {
+	if n == nil {
+		return map[string]table{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	tables := make(map[string]table, len(n.byID))
+	maps.Copy(tables, n.byID)
+
+	return tables
 }
 
 // Lookup is every name addr was resolved from by sandbox id that has not expired, sorted.
@@ -104,33 +161,32 @@ func (n *Names) Retain(chains []Chain) {
 	for _, chain := range chains {
 		keep[chain.ID] = true
 	}
-	maps.DeleteFunc(n.byID, func(id string, _ map[netip.Addr]map[string]time.Time) bool { return !keep[id] })
+	maps.DeleteFunc(n.byID, func(id string, _ table) bool { return !keep[id] })
 }
 
-// members is the addresses a name rule matches for sandbox id, each until the last of its matching names expires.
-func (n *Names) members(id string, rule Compiled) map[netip.Addr]time.Time {
-	if n == nil {
-		return nil
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	now := n.clock()
+// matched is the addresses a name rule names, each until the last of its matching names expires.
+func (t table) matched(rule Compiled, now time.Time) map[netip.Addr]time.Time {
 	out := map[netip.Addr]time.Time{}
-	for addr, names := range n.byID[id] {
-		var live []string
-		var until time.Time
+	for addr, names := range t {
 		for name, expiry := range names {
-			if !expiry.After(now) {
-				continue
-			}
-			live = append(live, name)
-			if rule.namedBy([]string{name}) {
-				until = later(until, expiry)
+			if expiry.After(now) && rule.matchesName(name) {
+				out[addr] = later(out[addr], expiry)
 			}
 		}
-		if rule.namedBy(live) {
-			out[addr] = until
+	}
+
+	return out
+}
+
+// shared is the addresses an allow names that another name holds too, each until the last such name expires and the allow takes it back by itself.
+func (t table) shared(rule Compiled, now time.Time) map[netip.Addr]time.Time {
+	matched := t.matched(rule, now)
+	out := map[netip.Addr]time.Time{}
+	for addr := range matched {
+		for name, expiry := range t[addr] {
+			if expiry.After(now) && !rule.matchesName(name) {
+				out[addr] = later(out[addr], expiry)
+			}
 		}
 	}
 
@@ -143,20 +199,6 @@ func (n *Names) clock() time.Time {
 	}
 
 	return n.now()
-}
-
-// sweep drops what expired and answers how many pairs are left.
-func sweep(table map[netip.Addr]map[string]time.Time, now time.Time) int {
-	size := 0
-	for addr, names := range table {
-		maps.DeleteFunc(names, func(_ string, expiry time.Time) bool { return !expiry.After(now) })
-		if len(names) == 0 {
-			delete(table, addr)
-		}
-		size += len(names)
-	}
-
-	return size
 }
 
 func later(a, b time.Time) time.Time {

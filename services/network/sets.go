@@ -23,18 +23,27 @@ func setName(host string, rule Compiled) string {
 	return "names_" + host + "_" + rule.ID
 }
 
-// namedSets computes every name rule's set from what each sandbox resolved, for the chains about to be or already loaded.
-func (s *Service) namedSets(chains []Chain) namedSets {
+// sharedName is the set of what an allow's set holds that a name it does not match holds too, which keeps the allow closed there until that name expires.
+func sharedName(host string, rule Compiled) string {
+	return "shared_" + host + "_" + rule.ID
+}
+
+// namedSets computes every name rule's sets from one snapshot of what each sandbox resolved, for the chains about to be or already loaded.
+func (s *Service) namedSets(chains []Chain, tables map[string]table, now time.Time) namedSets {
 	sets := namedSets{}
 	for _, chain := range chains {
 		if !chain.Policy {
 			continue
 		}
+		host := s.hostInterface(chain.Address)
 		for _, rule := range chain.Rules {
 			if rule.Host == "" || len(rule.rawPorts()) == 0 {
 				continue
 			}
-			sets[setName(s.hostInterface(chain.Address), rule)] = s.names.members(chain.ID, rule)
+			sets[setName(host, rule)] = tables[chain.ID].matched(rule, now)
+			if rule.Action == models.ActionAllow {
+				sets[sharedName(host, rule)] = tables[chain.ID].shared(rule, now)
+			}
 		}
 	}
 
@@ -42,8 +51,7 @@ func (s *Service) namedSets(chains []Chain) namedSets {
 }
 
 // writeSets declares each set with its elements, each timing out in the kernel when its last name does.
-func (s *Service) writeSets(b *strings.Builder, sets namedSets) {
-	now := s.names.clock()
+func writeSets(b *strings.Builder, sets namedSets, now time.Time) {
 	for _, name := range slices.Sorted(maps.Keys(sets)) {
 		fmt.Fprintf(b, "\tset %s {\n\t\ttype ipv4_addr\n\t\tflags timeout\n", name)
 		if elements := elementList(sets[name], now); elements != "" {
@@ -53,22 +61,26 @@ func (s *Service) writeSets(b *strings.Builder, sets namedSets) {
 	}
 }
 
-// Resolved keeps a sandbox's answers and loads what its name rules now match before the guest hears the answer, so its connect finds the address in the set.
+// Resolved loads what a sandbox's name rules match with its answers in, and keeps the answers only once the kernel holds them, so its connect finds the address in the set.
 func (s *Service) Resolved(ctx context.Context, id, name string, answers []dns.Answer) error {
-	s.names.Record(id, name, answers, s.cfg.Floor)
-
 	s.ensure.Lock()
 	defer s.ensure.Unlock()
 
-	sets := s.namedSets(s.applied)
-	update := setUpdate(s.sets, sets, s.names.clock())
-	if update == "" {
-		return nil
+	next, err := s.names.Stage(id, name, answers, s.cfg.Floor)
+	if err != nil {
+		return err
 	}
-	if err := s.manager.ApplyRuleset(ctx, update); err != nil {
-		return fmt.Errorf("load the addresses sandbox %s resolved: %w", id, err)
+	tables := s.names.snapshot()
+	tables[id] = next
+	now := s.names.clock()
+	update, loaded := setUpdate(s.sets, s.namedSets(s.applied, tables, now), now)
+	if update != "" {
+		if err := s.manager.ApplyRuleset(ctx, update); err != nil {
+			return fmt.Errorf("load the addresses sandbox %s resolved: %w", id, err)
+		}
 	}
-	s.sets = sets
+	s.names.Commit(id, next)
+	s.sets = loaded
 
 	return nil
 }
@@ -78,9 +90,11 @@ func (s *Service) Names(id string, addr netip.Addr) []string {
 	return s.names.Lookup(id, addr)
 }
 
-// setUpdate rewrites, in one transaction, each set that gained or lost an address or must outlive what the kernel holds; a set only the kernel's timeouts shrank is left alone.
-func setUpdate(loaded, sets namedSets, now time.Time) string {
+// setUpdate rewrites, in one transaction, each set that gained or lost an address or must outlive what the kernel holds, and answers what the kernel then holds; a set it leaves alone keeps the timeouts the kernel has.
+func setUpdate(loaded, sets namedSets, now time.Time) (string, namedSets) {
 	var b strings.Builder
+	next := make(namedSets, len(loaded))
+	maps.Copy(next, loaded)
 	for _, name := range slices.Sorted(maps.Keys(sets)) {
 		if !grew(loaded[name], sets[name], now) {
 			continue
@@ -89,9 +103,10 @@ func setUpdate(loaded, sets namedSets, now time.Time) string {
 		if elements := elementList(sets[name], now); elements != "" {
 			fmt.Fprintf(&b, "add element %s %s %s { %s }\n", tableFamily, tableName, name, elements)
 		}
+		next[name] = sets[name]
 	}
 
-	return b.String()
+	return b.String(), next
 }
 
 // grew says the set differs from what the kernel still holds by more than its own expiry: a new address, one gone, or a later timeout.
@@ -130,7 +145,7 @@ func elementList(members map[netip.Addr]time.Time, now time.Time) string {
 }
 
 // renderNamed matches a name rule's raw ports against its set, and logs an allow too, so the egress log can name what opened the flow.
-func renderNamed(rule Compiled, set string) []string {
+func renderNamed(rule Compiled, set, shared string) []string {
 	ports := rule.rawPorts()
 	if len(ports) == 0 {
 		return []string{"# a name on the web ports, which the proxy judges"}
@@ -139,6 +154,8 @@ func renderNamed(rule Compiled, set string) []string {
 	match := fmt.Sprintf("ip daddr @%s meta l4proto %s %s dport { %s }", set, rule.Protocol, rule.Protocol, portList(ports))
 	fields := "rule=" + rule.ID + " sum=" + rule.Sum
 	if rule.Action == models.ActionAllow {
+		match = fmt.Sprintf("ip daddr @%s ip daddr != @%s meta l4proto %s %s dport { %s }", set, shared, rule.Protocol, rule.Protocol, portList(ports))
+
 		return []string{match + " " + logLine(fields+" verdict=allow"), match + " accept"}
 	}
 

@@ -383,7 +383,8 @@ func TestALookupFillsTheSetOfANameRule(t *testing.T) {
 	if got := run(t, "nft", "list", "set", "inet", "shard", set); strings.Contains(got, "203.0.113.7") {
 		t.Fatalf("the set holds an address before any lookup:\n%s", got)
 	}
-	if got := run(t, "nft", "list", "chain", "inet", "shard", "egress_"+spec.HostInterface); !strings.Contains(got, "ip daddr @"+set) || !strings.Contains(got, "dport 5432") {
+	shared := "shared_" + spec.HostInterface + "_1"
+	if got := run(t, "nft", "list", "chain", "inet", "shard", "egress_"+spec.HostInterface); !strings.Contains(got, "ip daddr @"+set) || !strings.Contains(got, "ip daddr != @"+shared) || !strings.Contains(got, "dport 5432") {
 		t.Errorf("the policy chain does not match the set on 5432:\n%s", got)
 	}
 
@@ -397,6 +398,14 @@ func TestALookupFillsTheSetOfANameRule(t *testing.T) {
 	got := run(t, "nft", "list", "set", "inet", "shard", set)
 	if !strings.Contains(got, "203.0.113.7") || strings.Contains(got, "198.51.100.9") {
 		t.Errorf("the set holds the wrong addresses after the lookups:\n%s", got)
+	}
+
+	// A name the allow does not match on the same address closes it through the shared set.
+	if err := s.Resolved(t.Context(), "quiet-wren", "evil.example", answers); err != nil {
+		t.Fatalf("Resolved: %v", err)
+	}
+	if got := run(t, "nft", "list", "set", "inet", "shard", shared); !strings.Contains(got, "203.0.113.7") {
+		t.Errorf("the shared set does not hold the address a second name holds:\n%s", got)
 	}
 
 	// A second Ensure rewrites the table, and the set keeps what the sandbox resolved.

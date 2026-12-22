@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -46,7 +47,14 @@ type Question struct {
 
 // Director says whether a question may be resolved; the resolver itself knows no policy.
 type Director interface {
-	Resolve(ctx context.Context, q Question) (bool, error)
+	Resolve(ctx context.Context, q Question) (Ruling, error)
+}
+
+// Ruling is a Director's answer to one question.
+type Ruling struct {
+	Allowed bool
+	// Asker is who the Director judged the question for, which the Observer is told so an address that changes hands mid-lookup is caught.
+	Asker string
 }
 
 // Answer is one IPv4 address an upstream answered a question with, and how long the answer holds.
@@ -57,7 +65,7 @@ type Answer struct {
 
 // Observer hears the addresses of each answer before the guest does, so whatever keys on them is ready when the guest connects.
 type Observer interface {
-	Answered(ctx context.Context, q Question, answers []Answer) error
+	Answered(ctx context.Context, asker string, q Question, answers []Answer) error
 }
 
 // Config is what a Server is built from.
@@ -341,11 +349,11 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 	}
 
 	question := Question{Source: source, Name: canonical(q.Name.String())}
-	allowed, err := s.cfg.Director.Resolve(ctx, question)
+	ruling, err := s.cfg.Director.Resolve(ctx, question)
 	if err != nil {
 		return servfail(header, &q, fmt.Errorf("judge a question: %w", err))
 	}
-	if !allowed {
+	if !ruling.Allowed {
 		return reply(header, &q, dnsmessage.RCodeNameError)
 	}
 
@@ -362,7 +370,7 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 	if err != nil {
 		return servfail(header, &q, fmt.Errorf("read the answer's addresses: %w", err))
 	}
-	if err := s.cfg.Observer.Answered(ctx, question, addrs); err != nil {
+	if err := s.cfg.Observer.Answered(ctx, ruling.Asker, question, addrs); err != nil {
 		return servfail(header, &q, fmt.Errorf("keep the answer: %w", err))
 	}
 
@@ -390,15 +398,25 @@ func addresses(answer []byte, name dnsmessage.Name) ([]Answer, error) {
 		return nil, err
 	}
 
-	owners := map[string]bool{canonical(name.String()): true}
+	// An owner maps to the shortest TTL on its path from the question, since the guest's cache drops the address when any link expires.
+	owners := map[string]uint32{canonical(name.String()): math.MaxUint32}
 	for range maxChain {
 		grew := false
 		for _, r := range resources {
 			cname, ok := r.Body.(*dnsmessage.CNAMEResource)
-			if !ok || r.Header.Class != dnsmessage.ClassINET || !owners[canonical(r.Header.Name.String())] || owners[canonical(cname.CNAME.String())] {
+			if !ok || r.Header.Class != dnsmessage.ClassINET {
 				continue
 			}
-			owners[canonical(cname.CNAME.String())] = true
+			path, found := owners[canonical(r.Header.Name.String())]
+			if !found {
+				continue
+			}
+			target := canonical(cname.CNAME.String())
+			ttl := min(path, r.Header.TTL)
+			if held, found := owners[target]; found && held <= ttl {
+				continue
+			}
+			owners[target] = ttl
 			grew = true
 		}
 		if !grew {
@@ -409,10 +427,14 @@ func addresses(answer []byte, name dnsmessage.Name) ([]Answer, error) {
 	var out []Answer
 	for _, r := range resources {
 		a, ok := r.Body.(*dnsmessage.AResource)
-		if !ok || r.Header.Class != dnsmessage.ClassINET || !owners[canonical(r.Header.Name.String())] {
+		if !ok || r.Header.Class != dnsmessage.ClassINET {
 			continue
 		}
-		out = append(out, Answer{Addr: netip.AddrFrom4(a.A), TTL: time.Duration(r.Header.TTL) * time.Second})
+		path, found := owners[canonical(r.Header.Name.String())]
+		if !found {
+			continue
+		}
+		out = append(out, Answer{Addr: netip.AddrFrom4(a.A), TTL: time.Duration(min(path, r.Header.TTL)) * time.Second})
 	}
 
 	return out, nil

@@ -24,6 +24,14 @@ func clockAt(now *time.Time) *Names {
 	return &Names{now: func() time.Time { return *now }}
 }
 
+// record keeps an answer a test means to be kept.
+func record(t *testing.T, names *Names, id, name string, answers []dns.Answer, floor Floor) {
+	t.Helper()
+	if err := names.Record(id, name, answers, floor); err != nil {
+		t.Fatalf("record %s for %s: %v", name, id, err)
+	}
+}
+
 func nameRule(id string, action models.Action, host string, suffix bool, ports ...int) Compiled {
 	return Compiled{ID: id, Sum: "sum" + id, Action: action, Protocol: "tcp", Ports: ports, Host: host, Suffix: suffix}
 }
@@ -42,7 +50,7 @@ func TestTheJudgeMatchesANameRuleThroughTheSandboxsOwnLookups(t *testing.T) {
 		t.Errorf("an address nobody resolved got %+v, want the default drop", got)
 	}
 
-	names.Record("sandbox1", "db.abc.supabase.co", dbAnswers, Floor{})
+	record(t, names, "sandbox1", "db.abc.supabase.co", dbAnswers, Floor{})
 
 	for _, tc := range []struct {
 		name string
@@ -67,7 +75,7 @@ func TestANameRuleLeavesTheWebPortsToTheProxy(t *testing.T) {
 	names := &Names{}
 	j := Judge{Names: names}
 	j.Apply([]Chain{{ID: "sandbox1", Address: judgedGuest, Policy: true, Rules: []Compiled{nameRule("3", models.ActionAllow, "api.example.com", false, 80, 443, 8443)}}})
-	names.Record("sandbox1", "api.example.com", dbAnswers, Floor{})
+	record(t, names, "sandbox1", "api.example.com", dbAnswers, Floor{})
 
 	if got := j.Judge(flow(judgedGuest, "tcp", "203.0.113.10:443")); got.Allow {
 		t.Errorf("443 by an address got %+v, want the proxy to judge it", got)
@@ -89,7 +97,7 @@ func TestANameThatResolvesPrivateOpensNothing(t *testing.T) {
 
 	private := []string{"10.0.0.5", "172.16.1.1", "192.168.1.1", "169.254.169.254", "127.0.0.1", "100.64.0.1"}
 	for _, text := range private {
-		names.Record("sandbox1", "rebind.example.com", []dns.Answer{{Addr: netip.MustParseAddr(text), TTL: time.Hour}}, Floor{})
+		record(t, names, "sandbox1", "rebind.example.com", []dns.Answer{{Addr: netip.MustParseAddr(text), TTL: time.Hour}}, Floor{})
 	}
 
 	for _, text := range private {
@@ -112,8 +120,8 @@ func TestANameNeverReachesARangeTheHostOpened(t *testing.T) {
 		nameRule("3", models.ActionDeny, "blocked.internal", false, 5432),
 		nameRule("4", models.ActionAllow, "db.internal", false, 5432),
 	}}})
-	names.Record("sandbox1", "db.internal", []dns.Answer{{Addr: netip.MustParseAddr("10.20.0.5"), TTL: time.Hour}}, opened)
-	names.Record("sandbox1", "blocked.internal", []dns.Answer{{Addr: netip.MustParseAddr("10.20.0.6"), TTL: time.Hour}}, opened)
+	record(t, names, "sandbox1", "db.internal", []dns.Answer{{Addr: netip.MustParseAddr("10.20.0.5"), TTL: time.Hour}}, opened)
+	record(t, names, "sandbox1", "blocked.internal", []dns.Answer{{Addr: netip.MustParseAddr("10.20.0.6"), TTL: time.Hour}}, opened)
 
 	if got := j.Judge(flow(judgedGuest, "tcp", "10.20.0.5:5432")); got != (netstack.Verdict{Rule: RulePrivate}) {
 		t.Errorf("an opened address by name got %+v, want the private drop", got)
@@ -129,7 +137,7 @@ func TestOneSandboxsLookupsOpenNothingForAnother(t *testing.T) {
 	j := Judge{Names: names}
 	rules := []Compiled{nameRule("3", models.ActionAllow, "supabase.co", true, 5432)}
 	j.Apply([]Chain{{ID: "sandbox1", Address: judgedGuest, Policy: true, Rules: rules}, {ID: "sandbox2", Address: otherGuest, Policy: true, Rules: rules}})
-	names.Record("sandbox1", "db.supabase.co", dbAnswers, Floor{})
+	record(t, names, "sandbox1", "db.supabase.co", dbAnswers, Floor{})
 
 	if got := names.Lookup("sandbox2", dbAddr); got != nil {
 		t.Errorf("sandbox2 read %v", got)
@@ -165,7 +173,7 @@ func TestAnAnswerExpiresWithinItsClampedTTL(t *testing.T) {
 		{24 * time.Hour, MaxNameTTL},
 	} {
 		now = epoch
-		names.Record("sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: tc.ttl}}, Floor{})
+		record(t, names, "sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: tc.ttl}}, Floor{})
 
 		now = epoch.Add(tc.lives - time.Second)
 		if got := j.Judge(flow(judgedGuest, "tcp", "203.0.113.10:5432")); !got.Allow {
@@ -180,8 +188,8 @@ func TestAnAnswerExpiresWithinItsClampedTTL(t *testing.T) {
 
 	// A later answer extends an entry, and an earlier one never shortens it.
 	now = epoch
-	names.Record("sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: 30 * time.Minute}}, Floor{})
-	names.Record("sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: 0}}, Floor{})
+	record(t, names, "sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: 30 * time.Minute}}, Floor{})
+	record(t, names, "sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: 0}}, Floor{})
 	now = epoch.Add(29 * time.Minute)
 	if got := names.Lookup("sandbox1", dbAddr); !slices.Equal(got, []string{"db.supabase.co"}) {
 		t.Errorf("a shorter answer cut the entry: %v", got)
@@ -200,8 +208,8 @@ func TestASharedAddressIsJudgedByEveryNameOnIt(t *testing.T) {
 		}},
 	})
 	for _, id := range []string{"allows", "denies"} {
-		names.Record(id, "db.supabase.co", dbAnswers, Floor{})
-		names.Record(id, "evil.example", dbAnswers, Floor{})
+		record(t, names, id, "db.supabase.co", dbAnswers, Floor{})
+		record(t, names, id, "evil.example", dbAnswers, Floor{})
 	}
 
 	if got := j.Judge(flow(judgedGuest, "tcp", "203.0.113.10:5432")); got.Allow {
@@ -220,8 +228,8 @@ func TestADenyBeforeAnAllowStillWins(t *testing.T) {
 		nameRule("3", models.ActionDeny, "admin.supabase.co", false, 5432),
 		nameRule("4", models.ActionAllow, "supabase.co", true, 5432),
 	}}})
-	names.Record("sandbox1", "admin.supabase.co", []dns.Answer{{Addr: netip.MustParseAddr("203.0.113.20"), TTL: time.Hour}}, Floor{})
-	names.Record("sandbox1", "db.supabase.co", dbAnswers, Floor{})
+	record(t, names, "sandbox1", "admin.supabase.co", []dns.Answer{{Addr: netip.MustParseAddr("203.0.113.20"), TTL: time.Hour}}, Floor{})
+	record(t, names, "sandbox1", "db.supabase.co", dbAnswers, Floor{})
 
 	if got := j.Judge(flow(judgedGuest, "tcp", "203.0.113.20:5432")); got != (netstack.Verdict{Rule: "3", Name: "admin.supabase.co"}) {
 		t.Errorf("the denied name got %+v, want rule 3", got)
@@ -231,20 +239,30 @@ func TestADenyBeforeAnAllowStillWins(t *testing.T) {
 	}
 }
 
-// A table stops growing at its bound, and an address past it stays unnamed, so closed.
-func TestATableStopsAtItsBound(t *testing.T) {
+// An answer that would pass a table's bound is refused whole, so no second name on an address goes missing from the shared-address check.
+func TestATableRefusesAnAnswerPastItsBound(t *testing.T) {
 	names := &Names{}
 	answers := make([]dns.Answer, 0, maxNamed+1)
 	for i := range maxNamed + 1 {
 		answers = append(answers, dns.Answer{Addr: netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}), TTL: time.Hour})
 	}
-	names.Record("sandbox1", "many.example.com", answers, Floor{})
+	record(t, names, "sandbox1", "many.example.com", answers[:maxNamed], Floor{})
 
-	if got := names.Lookup("sandbox1", answers[maxNamed-1].Addr); got == nil {
-		t.Error("the last address within the bound was not kept")
+	// evil.example shares an address the allow names, and a table that dropped it would open that address to the allow.
+	if err := names.Record("sandbox1", "evil.example", answers[:1], Floor{}); err == nil {
+		t.Fatal("an answer past the bound was accepted")
 	}
-	if got := names.Lookup("sandbox1", answers[maxNamed].Addr); got != nil {
-		t.Errorf("the address past the bound was kept under %v", got)
+	if got := names.Lookup("sandbox1", answers[0].Addr); !slices.Equal(got, []string{"many.example.com"}) {
+		t.Errorf("the refused answer changed the table: %v", got)
+	}
+	if err := names.Record("sandbox1", "many.example.com", answers[:maxNamed], Floor{}); err != nil {
+		t.Errorf("extending pairs already held was refused: %v", err)
+	}
+	if err := names.Record("sandbox2", "many.example.com", answers, Floor{}); err == nil {
+		t.Error("one answer past the bound was accepted in part")
+	}
+	if got := names.Lookup("sandbox2", answers[0].Addr); got != nil {
+		t.Errorf("a refused answer kept %v", got)
 	}
 }
 
@@ -258,22 +276,26 @@ func TestTheRulesetLoadsANameRuleThroughItsSet(t *testing.T) {
 		nameRule("4", models.ActionAllow, "supabase.co", true, 443, 5432, 6543),
 		nameRule("5", models.ActionAllow, "api.example.com", false, 80, 443),
 	}}}
-	s.names.Record("sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: 90 * time.Second}}, Floor{})
-	s.names.Record("sandbox1", "admin.supabase.co", []dns.Answer{{Addr: netip.MustParseAddr("203.0.113.20"), TTL: time.Hour}}, Floor{})
+	record(t, s.names, "sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: 90 * time.Second}}, Floor{})
+	record(t, s.names, "sandbox1", "admin.supabase.co", []dns.Answer{{Addr: netip.MustParseAddr("203.0.113.20"), TTL: time.Hour}}, Floor{})
 
-	got := s.ruleset(chains, []netip.Addr{netip.MustParseAddr("10.87.0.2")}, s.namedSets(chains))
+	got := s.ruleset(chains, []netip.Addr{netip.MustParseAddr("10.87.0.2")}, s.namedSets(chains, s.names.snapshot(), now))
 
 	for _, want := range []string{
 		"\tset names_shardv2_3 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\telements = { 203.0.113.20 timeout 3600s }\n\t}",
 		// The suffix allow holds both addresses; the deny before it is what keeps admin.supabase.co closed.
 		"\tset names_shardv2_4 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\telements = { 203.0.113.10 timeout 90s, 203.0.113.20 timeout 3600s }\n\t}",
 		"ip daddr @names_shardv2_3 meta l4proto tcp tcp dport { 5432 } limit rate 2/second burst 10 packets log prefix \"shard-egress rule=3 sum=sum3 \"\n\t\tip daddr @names_shardv2_3 meta l4proto tcp tcp dport { 5432 } drop",
-		"ip daddr @names_shardv2_4 meta l4proto tcp tcp dport { 5432, 6543 } limit rate 2/second burst 10 packets log prefix \"shard-egress rule=4 sum=sum4 verdict=allow \"\n\t\tip daddr @names_shardv2_4 meta l4proto tcp tcp dport { 5432, 6543 } accept",
+		"\tset shared_shardv2_4 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t}",
+		"ip daddr @names_shardv2_4 ip daddr != @shared_shardv2_4 meta l4proto tcp tcp dport { 5432, 6543 } limit rate 2/second burst 10 packets log prefix \"shard-egress rule=4 sum=sum4 verdict=allow \"\n\t\tip daddr @names_shardv2_4 ip daddr != @shared_shardv2_4 meta l4proto tcp tcp dport { 5432, 6543 } accept",
 		"# a name on the web ports, which the proxy judges",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the ruleset has no %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "shared_shardv2_3") {
+		t.Errorf("a deny got a shared set:\n%s", got)
 	}
 	if strings.Contains(got, "names_shardv2_5") {
 		t.Errorf("a name rule on the web ports alone got a set:\n%s", got)
@@ -303,21 +325,93 @@ func TestALookupRewritesOnlyTheSetsItChanged(t *testing.T) {
 		{"an address a second name closed", namedSets{"names_shardv2_4": {}, "names_shardv2_5": {dbAddr: soon}},
 			"flush set inet shard names_shardv2_4\n"},
 	} {
-		if got := setUpdate(loaded, tc.sets, now); got != tc.want {
+		if got, _ := setUpdate(loaded, tc.sets, now); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
 
 	// What the kernel already timed out is gone there too, so its absence changes nothing.
-	if got := setUpdate(loaded, namedSets{"names_shardv2_4": {}, "names_shardv2_5": {}}, soon); got != "" {
+	if got, _ := setUpdate(loaded, namedSets{"names_shardv2_4": {}, "names_shardv2_5": {}}, soon); got != "" {
 		t.Errorf("an expiry the kernel did rewrote %q", got)
+	}
+}
+
+// A set left alone keeps what the kernel holds, so extensions under a second each still add up to a rewrite.
+func TestALookupKeepsTheKernelsTimeoutsOfTheSetsItLeftAlone(t *testing.T) {
+	now := epoch
+	soon := now.Add(time.Minute)
+	other := netip.MustParseAddr("203.0.113.11")
+	loaded := namedSets{"names_shardv2_4": {dbAddr: soon}, "names_shardv2_5": {}}
+
+	update, loaded := setUpdate(loaded, namedSets{"names_shardv2_4": {dbAddr: soon.Add(600 * time.Millisecond)}, "names_shardv2_5": {other: soon}}, now)
+	if update != "flush set inet shard names_shardv2_5\nadd element inet shard names_shardv2_5 { 203.0.113.11 timeout 60s }\n" {
+		t.Fatalf("the first lookup wrote %q", update)
+	}
+	if got := loaded["names_shardv2_4"][dbAddr]; !got.Equal(soon) {
+		t.Errorf("a set left alone moved to %s, past what the kernel holds", got)
+	}
+
+	update, _ = setUpdate(loaded, namedSets{"names_shardv2_4": {dbAddr: soon.Add(1200 * time.Millisecond)}, "names_shardv2_5": {other: soon}}, now)
+	if update != "flush set inet shard names_shardv2_4\nadd element inet shard names_shardv2_4 { 203.0.113.10 timeout 62s }\n" {
+		t.Errorf("an extension past a second in all wrote %q", update)
+	}
+}
+
+// An address a name the allow does not match holds stays closed until that name expires, and then opens by itself while the allowed name lives.
+func TestASharedAddressReopensWhenTheOtherNameExpires(t *testing.T) {
+	now := epoch
+	s := newService(t, Config{})
+	s.names = clockAt(&now)
+	chains := []Chain{{ID: "sandbox1", Address: netip.MustParseAddr("10.87.0.2"), Policy: true, Rules: []Compiled{
+		nameRule("4", models.ActionAllow, "supabase.co", true, 5432),
+	}}}
+	record(t, s.names, "sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: time.Hour}}, Floor{})
+	record(t, s.names, "sandbox1", "evil.example", []dns.Answer{{Addr: dbAddr, TTL: time.Minute}}, Floor{})
+
+	sets := s.namedSets(chains, s.names.snapshot(), now)
+	if got := sets["names_shardv2_4"][dbAddr]; !got.Equal(now.Add(time.Hour)) {
+		t.Errorf("the allow's set holds the address until %s, want the allowed name's hour", got)
+	}
+	if got := sets["shared_shardv2_4"][dbAddr]; !got.Equal(now.Add(time.Minute)) {
+		t.Errorf("the shared set holds the address until %s, want the other name's minute", got)
+	}
+}
+
+// A refresh the kernel refused keeps nothing, so a later one never loads an answer the guest was told failed.
+func TestARefusedRefreshKeepsNothing(t *testing.T) {
+	s := newService(t, Config{})
+	s.applied = []Chain{{ID: "sandbox1", Address: netip.MustParseAddr("10.87.0.2"), Policy: true, Rules: []Compiled{
+		nameRule("4", models.ActionAllow, "supabase.co", true, 5432),
+	}}}
+	s.sets = s.namedSets(s.applied, s.names.snapshot(), epoch)
+
+	// The zero manager runs no nft, so every refresh that writes a set fails.
+	if err := s.Resolved(t.Context(), "sandbox1", "db.supabase.co", dbAnswers); err == nil {
+		t.Fatal("a refused refresh reported success")
+	}
+	if got := s.Names("sandbox1", dbAddr); got != nil {
+		t.Errorf("a refused refresh kept %v", got)
+	}
+	if got := s.sets["names_shardv2_4"]; len(got) != 0 {
+		t.Errorf("a refused refresh moved the loaded sets to %v", got)
+	}
+
+	// An answer no set needs writes nothing, so it is kept.
+	if err := s.Resolved(t.Context(), "sandbox1", "api.example.com", dbAnswers); err != nil {
+		t.Fatalf("an answer no rule names failed: %v", err)
+	}
+	if got := s.Names("sandbox1", dbAddr); !slices.Equal(got, []string{"api.example.com"}) {
+		t.Errorf("the kept answer reads %v", got)
 	}
 }
 
 func TestSetNamesStayValidIdentifiers(t *testing.T) {
 	s := newService(t, Config{})
-	name := setName(s.hostInterface(netip.MustParseAddr("10.87.255.254")), Compiled{ID: fmt.Sprint(256)})
-	if name != "names_shardv65534_256" {
+	host := s.hostInterface(netip.MustParseAddr("10.87.255.254"))
+	if name := setName(host, Compiled{ID: fmt.Sprint(256)}); name != "names_shardv65534_256" {
 		t.Errorf("setName = %q", name)
+	}
+	if name := sharedName(host, Compiled{ID: fmt.Sprint(256)}); name != "shared_shardv65534_256" {
+		t.Errorf("sharedName = %q", name)
 	}
 }

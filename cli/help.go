@@ -705,7 +705,7 @@ var helps = map[string]verbHelp{
 				"'suffix:example.com' matches example.com and every name under it.",
 				"Ports can be numbers or ranges, separated by commas.",
 				"Domain rules default to TCP ports 80 and 443.",
-				"Other TCP ports are matched through the sandbox's own DNS lookups.",
+				"Other TCP ports, except 53, are matched through the sandbox's own DNS lookups.",
 				"Domain rules also allow the DNS access needed to resolve their names.",
 				"Use '--allow dns' to allow DNS explicitly. '--deny dns' is not supported.",
 			}},

@@ -15,10 +15,10 @@ import (
 
 type denyAll struct{ asked chan dns.Question }
 
-func (d denyAll) Resolve(_ context.Context, q dns.Question) (bool, error) {
+func (d denyAll) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) {
 	d.asked <- q
 
-	return false, nil
+	return dns.Ruling{}, nil
 }
 
 // The resolver serves over the stack as it does over the bridge, and judges the question by the guest's address.

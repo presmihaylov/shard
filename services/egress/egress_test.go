@@ -148,6 +148,30 @@ func TestValidateRefusesADomainRuleWithNoPort(t *testing.T) {
 	}
 }
 
+// The host redirects tcp 53 to its resolver before a name's set is read, so a name rule naming it, alone, in a list or in a range, is refused.
+func TestANameRuleOnTCP53IsRefused(t *testing.T) {
+	for _, text := range []string{"api.example.com tcp:53", "api.example.com tcp:53,5432", "suffix:example.com tcp:5432,53", "suffix:example.com tcp:50-60"} {
+		for _, action := range []models.Action{models.ActionAllow, models.ActionDeny} {
+			if _, err := ParseRule(action, text); err == nil || !strings.Contains(err.Error(), "tcp 53") {
+				t.Errorf("ParseRule(%s %s) = %v, want tcp 53 refused", action, text, err)
+			}
+		}
+	}
+
+	stored := models.Policy{Name: "web", Rules: []models.Rule{{
+		Action:      models.ActionAllow,
+		Destination: models.Destination{Kind: models.DestinationDomainSuffix, Value: "example.com"},
+		Protocol:    "tcp",
+		Ports:       []int{5432, 53},
+	}}}
+	if err := Validate(stored); err == nil || !strings.Contains(err.Error(), "tcp 53") {
+		t.Errorf("Validate of a stored name rule on tcp 53 = %v", err)
+	}
+	if _, err := ParseRule(models.ActionAllow, "suffix:example.com tcp:5432,6543"); err != nil {
+		t.Errorf("raw ports off 53 were refused: %v", err)
+	}
+}
+
 func TestParseDestinationReadsTheKindFromTheShape(t *testing.T) {
 	for _, tc := range []struct {
 		text string
@@ -441,6 +465,11 @@ func TestDecideNameJudgesAQuestionByTheNameAlone(t *testing.T) {
 			mustRule(t, models.ActionDeny, "admin.supabase.co"),
 			mustRule(t, models.ActionAllow, "suffix:supabase.co tcp:5432"),
 		}},
+		{Name: "elsewhere", Rules: []models.Rule{
+			mustRule(t, models.ActionDeny, "admin.example.com"),
+			mustRule(t, models.ActionAllow, "suffix:example.com"),
+			mustRule(t, models.ActionAllow, "db.example.net tcp:5432"),
+		}},
 	} {
 		if err := s.Set(policy); err != nil {
 			t.Fatal(err)
@@ -469,6 +498,10 @@ func TestDecideNameJudgesAQuestionByTheNameAlone(t *testing.T) {
 		{"postgres", "db.supabase.co", models.ActionAllow, "allow suffix:supabase.co tcp:5432"},
 		{"postgres", "admin.supabase.co", models.ActionAllow, "allow suffix:supabase.co tcp:5432"},
 		{"postgres", "secret.supabase.co", models.ActionDeny, "deny secret.supabase.co tcp:80,443,5432"},
+		// A raw port another name opens is no port this name is used on, so the deny still closes it.
+		{"elsewhere", "admin.example.com", models.ActionDeny, "deny admin.example.com tcp:80,443"},
+		{"elsewhere", "api.example.com", models.ActionAllow, "allow suffix:example.com tcp:80,443"},
+		{"elsewhere", "db.example.net", models.ActionAllow, "allow db.example.net tcp:5432"},
 	} {
 		got, err := svc.DecideName(models.Sandbox{ID: "sandbox1", Policy: tc.policy}, tc.name)
 		if err != nil {
