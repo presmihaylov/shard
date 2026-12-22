@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +19,31 @@ func oldRunsc(ctx context.Context, h Host) (string, bool) {
 	}
 	if out, err := h.Run(ctx, rooted(h, binary), "--allow-suid", "--version"); err != nil {
 		return binary + " does not take --allow-suid" + outputTail(out) + ", so it predates runsc " + runsc.AllowSUIDRelease + ".", true
+	}
+
+	return "", false
+}
+
+// sysboxFixed is the first Sysbox release whose volume sync cannot reach host files (CVE-2026-138002).
+const sysboxFixed = "0.7.2"
+
+var sysboxVersionLine = regexp.MustCompile(`(?m)^\s*version:\s*(\S+)`)
+
+// oldSysbox says why the sysbox-runc already on this host is unsafe to keep, since setup installs Sysbox only where none is.
+func oldSysbox(ctx context.Context, h Host) (string, bool) {
+	binary, ok := lookPath(h, "sysbox-runc")
+	if !ok {
+		return "", false
+	}
+	out, err := h.Run(ctx, rooted(h, binary), "--version")
+	m := sysboxVersionLine.FindSubmatch(out)
+	if err != nil || m == nil {
+		return "Setup could not read the version of " + binary + outputTail(out) + ".", true
+	}
+	installed, ok := stableVersion("v" + string(m[1]))
+	fixed, _ := stableVersion("v" + sysboxFixed)
+	if !ok || newer(fixed, installed) {
+		return binary + " is Sysbox " + string(m[1]) + ", and shard needs " + sysboxFixed + " or newer, which fixes a sandbox escape to the host (CVE-2026-138002).", true
 	}
 
 	return "", false
@@ -56,8 +82,8 @@ var (
 		"arm64": firecrackerDownload("aarch64", "e351ebe4f7a16b5873bbd51005d2e6767103cff4d5ebc829df2d3f95a93e2256"),
 	}
 	sysboxRelease = map[string]*download{
-		"amd64": sysboxDownload("amd64", "9d6d5484f980d0a17f86c492c1262015c2afb66280bdb97215b79fde6a0261c5"),
-		"arm64": sysboxDownload("arm64", "04ca894ae0b53f0fa54eaacc173ce40363c9a95ea5450f773716a84ef650a69b"),
+		"amd64": sysboxDownload("amd64", "50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9"),
+		"arm64": sysboxDownload("arm64", "b565c1ae4fbd4df4892e771edf121e4308db5b4699402b45768d00cda52ea2e9"),
 	}
 )
 
@@ -94,7 +120,7 @@ func firecrackerDownload(arch, sha256 string) *download {
 func sysboxDownload(arch, sha256 string) *download {
 	return &download{
 		Title:  "sysbox",
-		URL:    "https://github.com/nestybox/sysbox/releases/download/v0.7.1/sysbox-ce_0.7.1.linux_" + arch + ".deb",
+		URL:    "https://github.com/nestybox/sysbox/releases/download/v" + sysboxFixed + "/sysbox-ce_" + sysboxFixed + ".linux_" + arch + ".deb",
 		SHA256: sha256,
 	}
 }
