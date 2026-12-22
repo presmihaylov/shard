@@ -189,7 +189,7 @@ func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, ans
 	}
 	// A lease that changed hands while the upstream answered would key the asker's lookup on the new holder.
 	if sb.ID != asker {
-		return fmt.Errorf("%s passed from sandbox %s to %s while its lookup of %s ran", q.Source, asker, sb.ID, q.Name)
+		return fmt.Errorf("%s passed from sandbox %s to %s while its lookup ran", q.Source, asker, sb.ID)
 	}
 	effective, err := b.egress.Effective(sb)
 	if err != nil {

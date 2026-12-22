@@ -103,13 +103,13 @@ func setUpdate(loaded, sets namedSets, now time.Time) (string, namedSets) {
 		if elements := elementList(sets[name], now); elements != "" {
 			fmt.Fprintf(&b, "add element %s %s %s { %s }\n", tableFamily, tableName, name, elements)
 		}
-		next[name] = sets[name]
+		next[name] = deadlines(sets[name], now)
 	}
 
 	return b.String(), next
 }
 
-// grew says the set differs from what the kernel still holds by more than its own expiry: a new address, one gone, or a later timeout.
+// grew says the set differs from what the kernel still holds: a new address, one gone, or a timeout past the deadline the kernel holds.
 func grew(loaded, want map[netip.Addr]time.Time, now time.Time) bool {
 	held := 0
 	for addr, until := range loaded {
@@ -121,8 +121,7 @@ func grew(loaded, want map[netip.Addr]time.Time, now time.Time) bool {
 		if !found {
 			return true
 		}
-		// A timeout is whole seconds, so a later one within that is no change.
-		if next.Sub(until) > time.Second {
+		if next.After(until) {
 			return true
 		}
 	}
@@ -131,17 +130,38 @@ func grew(loaded, want map[netip.Addr]time.Time, now time.Time) bool {
 }
 
 func elementList(members map[netip.Addr]time.Time, now time.Time) string {
-	addrs := slices.SortedFunc(maps.Keys(members), func(a, b netip.Addr) int { return a.Compare(b) })
+	held := deadlines(members, now)
+	addrs := slices.SortedFunc(maps.Keys(held), func(a, b netip.Addr) int { return a.Compare(b) })
 	elements := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
-		seconds := math.Ceil(members[addr].Sub(now).Seconds())
-		if seconds < 1 {
-			continue
-		}
-		elements = append(elements, fmt.Sprintf("%s timeout %ds", addr, int(seconds)))
+		elements = append(elements, fmt.Sprintf("%s timeout %ds", addr, held[addr].Sub(now)/time.Second))
 	}
 
 	return strings.Join(elements, ", ")
+}
+
+// deadlines is when the kernel times out each member loaded now: a timeout is whole seconds, rounded up, and one under a second is not loaded.
+func deadlines(members map[netip.Addr]time.Time, now time.Time) map[netip.Addr]time.Time {
+	held := make(map[netip.Addr]time.Time, len(members))
+	for addr, until := range members {
+		seconds := math.Ceil(until.Sub(now).Seconds())
+		if seconds < 1 {
+			continue
+		}
+		held[addr] = now.Add(time.Duration(seconds) * time.Second)
+	}
+
+	return held
+}
+
+// loaded is what the kernel holds of sets loaded now, which a later lookup measures against.
+func (sets namedSets) loaded(now time.Time) namedSets {
+	held := make(namedSets, len(sets))
+	for name, members := range sets {
+		held[name] = deadlines(members, now)
+	}
+
+	return held
 }
 
 // renderNamed matches a name rule's raw ports against its set, and logs an allow too, so the egress log can name what opened the flow.

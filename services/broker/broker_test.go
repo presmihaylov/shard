@@ -1196,8 +1196,13 @@ func TestAnsweredRefusesALookupWhoseAddressChangedHands(t *testing.T) {
 	}
 
 	records.bump([]models.Sandbox{{ID: "second", Policy: "postgres", Address: netip.MustParsePrefix("10.87.0.2/16")}})
-	if err := b.Answered(t.Context(), ruling.Asker, dns.Question{Source: source, Name: "db.supabase.co"}, []dns.Answer{{Addr: upstream}}); err == nil {
+	err = b.Answered(t.Context(), ruling.Asker, dns.Question{Source: source, Name: "db.supabase.co"}, []dns.Answer{{Addr: upstream}})
+	if err == nil {
 		t.Error("Answered kept a lookup for an address that changed hands")
+	}
+	// The resolver logs this error, and the egress log is where a question is recorded.
+	if err != nil && strings.Contains(err.Error(), "supabase") {
+		t.Errorf("the error names the question: %v", err)
 	}
 	if len(names.ids) != 0 {
 		t.Errorf("the names got %v for %v, want nothing", names.names, names.ids)

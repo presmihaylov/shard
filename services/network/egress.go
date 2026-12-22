@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/dns"
@@ -124,7 +125,7 @@ func mustPrefixes(cidrs []string) []netip.Prefix {
 }
 
 // ruleset is the whole host policy in two tables replaced in one transaction: inet judges routed traffic, bridge judges frames between sandbox ports.
-func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets) string {
+func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, now time.Time) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "table %[1]s %[2]s\ndelete table %[1]s %[2]s\n", tableFamily, tableName)
@@ -132,7 +133,7 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets) s
 
 	fmt.Fprintf(&b, "table %s %s {\n", tableFamily, tableName)
 
-	writeSets(&b, sets, s.names.clock())
+	writeSets(&b, sets, now)
 
 	fmt.Fprintf(&b, "\tchain postrouting {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
 	fmt.Fprintf(&b, "\t\tip saddr %s oifname != %q masquerade\n\t}\n\n", s.cfg.Subnet, s.cfg.Bridge)

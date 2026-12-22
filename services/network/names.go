@@ -96,7 +96,7 @@ func (n *Names) stageLocked(id, name string, answers []dns.Answer, floor Floor) 
 			continue
 		}
 		if size >= maxNamed {
-			return nil, fmt.Errorf("sandbox %s holds %d resolved names, and the answer for %s would pass that bound", id, maxNamed, name)
+			return nil, fmt.Errorf("sandbox %s holds %d resolved names, and the answer would pass that bound", id, maxNamed)
 		}
 		if next[addr] == nil {
 			next[addr] = map[string]time.Time{}

@@ -217,14 +217,14 @@ func earliest(held, i int) int {
 	return min(held, i)
 }
 
-// decidesName says whether a rule settles a name on one port; an address rule cannot, and a group that lets the guest resolve around the resolver allows every port.
+// decidesName says whether a rule settles a name on one port; an address rule cannot, a deny any closes the ports it covers, and a group that lets the guest resolve around the resolver allows every port.
 func decidesName(rule models.Rule, name string, port int) bool {
 	if rule.Destination.Kind == models.DestinationGroup {
-		if rule.Destination.Value != GroupDNS && !anyLeavesDNS(rule) {
-			return false
+		if rule.Action == models.ActionDeny {
+			return rule.Destination.Value == GroupAny && covers(rule, port)
 		}
 
-		return rule.Action == models.ActionAllow || covers(rule, port)
+		return rule.Destination.Value == GroupDNS || anyLeavesDNS(rule)
 	}
 
 	return covers(rule, port) && namesHost(rule, name)

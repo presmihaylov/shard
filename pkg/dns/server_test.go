@@ -846,7 +846,7 @@ func TestAnObserverFaultIsAServerFailure(t *testing.T) {
 	if got.header.RCode != dnsmessage.RCodeServerFailure || len(got.answers) != 0 {
 		t.Errorf("answer = %+v, want SERVFAIL and no address", got)
 	}
-	if logged := r.log.String(); !strings.Contains(logged, "nft is gone") {
+	if logged := r.log.String(); !strings.Contains(logged, "nft is gone") || strings.Contains(logged, "api.example.com") {
 		t.Errorf("the log says %q", logged)
 	}
 }

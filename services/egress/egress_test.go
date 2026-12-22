@@ -470,6 +470,10 @@ func TestDecideNameJudgesAQuestionByTheNameAlone(t *testing.T) {
 			mustRule(t, models.ActionAllow, "suffix:example.com"),
 			mustRule(t, models.ActionAllow, "db.example.net tcp:5432"),
 		}},
+		{Name: "portdeny", Rules: []models.Rule{
+			mustRule(t, models.ActionDeny, "any tcp:5432"),
+			mustRule(t, models.ActionAllow, "db.example.com tcp:5432"),
+		}},
 	} {
 		if err := s.Set(policy); err != nil {
 			t.Fatal(err)
@@ -502,6 +506,8 @@ func TestDecideNameJudgesAQuestionByTheNameAlone(t *testing.T) {
 		{"elsewhere", "admin.example.com", models.ActionDeny, "deny admin.example.com tcp:80,443"},
 		{"elsewhere", "api.example.com", models.ActionAllow, "allow suffix:example.com tcp:80,443"},
 		{"elsewhere", "db.example.net", models.ActionAllow, "allow db.example.net tcp:5432"},
+		// A deny any on the name's only port closes it, though it leaves dns open.
+		{"portdeny", "db.example.com", models.ActionDeny, "deny any tcp:5432"},
 	} {
 		got, err := svc.DecideName(models.Sandbox{ID: "sandbox1", Policy: tc.policy}, tc.name)
 		if err != nil {
@@ -1078,6 +1084,7 @@ func TestResolvesAgreesWithTheFirstMatchingRule(t *testing.T) {
 		{"pattern", []models.Rule{mustRule(t, models.ActionDeny, "api.example.com"), mustRule(t, models.ActionAllow, "*.example.com")}, true},
 		{"apex", []models.Rule{mustRule(t, models.ActionDeny, "*.example.com"), mustRule(t, models.ActionAllow, "suffix:example.com")}, true},
 		{"spelled", []models.Rule{mustRule(t, models.ActionDeny, "x.example.com"), mustRule(t, models.ActionAllow, "*.example.com")}, true},
+		{"port", []models.Rule{mustRule(t, models.ActionDeny, "any tcp:5432"), mustRule(t, models.ActionAllow, "db.example.com tcp:5432")}, false},
 		{"closed", []models.Rule{mustRule(t, models.ActionDeny, "example.com"), mustRule(t, models.ActionDeny, "*.example.com"), mustRule(t, models.ActionAllow, "suffix:example.com")}, false},
 	} {
 		policy := models.Policy{Name: tc.name, Rules: tc.rules}

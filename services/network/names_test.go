@@ -249,8 +249,13 @@ func TestATableRefusesAnAnswerPastItsBound(t *testing.T) {
 	record(t, names, "sandbox1", "many.example.com", answers[:maxNamed], Floor{})
 
 	// evil.example shares an address the allow names, and a table that dropped it would open that address to the allow.
-	if err := names.Record("sandbox1", "evil.example", answers[:1], Floor{}); err == nil {
+	err := names.Record("sandbox1", "evil.example", answers[:1], Floor{})
+	if err == nil {
 		t.Fatal("an answer past the bound was accepted")
+	}
+	// The resolver logs this error, and the egress log is where a question is recorded.
+	if strings.Contains(err.Error(), "evil.example") {
+		t.Errorf("the error names the question: %v", err)
 	}
 	if got := names.Lookup("sandbox1", answers[0].Addr); !slices.Equal(got, []string{"many.example.com"}) {
 		t.Errorf("the refused answer changed the table: %v", got)
@@ -279,7 +284,7 @@ func TestTheRulesetLoadsANameRuleThroughItsSet(t *testing.T) {
 	record(t, s.names, "sandbox1", "db.supabase.co", []dns.Answer{{Addr: dbAddr, TTL: 90 * time.Second}}, Floor{})
 	record(t, s.names, "sandbox1", "admin.supabase.co", []dns.Answer{{Addr: netip.MustParseAddr("203.0.113.20"), TTL: time.Hour}}, Floor{})
 
-	got := s.ruleset(chains, []netip.Addr{netip.MustParseAddr("10.87.0.2")}, s.namedSets(chains, s.names.snapshot(), now))
+	got := s.ruleset(chains, []netip.Addr{netip.MustParseAddr("10.87.0.2")}, s.namedSets(chains, s.names.snapshot(), now), now)
 
 	for _, want := range []string{
 		"\tset names_shardv2_3 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\telements = { 203.0.113.20 timeout 3600s }\n\t}",
@@ -317,7 +322,7 @@ func TestALookupRewritesOnlyTheSetsItChanged(t *testing.T) {
 		want string
 	}{
 		{"nothing changed", namedSets{"names_shardv2_4": {dbAddr: soon}, "names_shardv2_5": {dbAddr: soon}}, ""},
-		{"within the second a timeout rounds to", namedSets{"names_shardv2_4": {dbAddr: soon.Add(500 * time.Millisecond)}, "names_shardv2_5": {dbAddr: soon}}, ""},
+		{"an earlier timeout the kernel outlasts", namedSets{"names_shardv2_4": {dbAddr: soon.Add(-500 * time.Millisecond)}, "names_shardv2_5": {dbAddr: soon}}, ""},
 		{"a new address", namedSets{"names_shardv2_4": {dbAddr: soon, netip.MustParseAddr("203.0.113.11"): soon}, "names_shardv2_5": {dbAddr: soon}},
 			"flush set inet shard names_shardv2_4\nadd element inet shard names_shardv2_4 { 203.0.113.10 timeout 60s, 203.0.113.11 timeout 60s }\n"},
 		{"a later timeout", namedSets{"names_shardv2_4": {dbAddr: soon}, "names_shardv2_5": {dbAddr: soon.Add(time.Hour)}},
@@ -336,14 +341,14 @@ func TestALookupRewritesOnlyTheSetsItChanged(t *testing.T) {
 	}
 }
 
-// A set left alone keeps what the kernel holds, so extensions under a second each still add up to a rewrite.
+// A set left alone keeps what the kernel holds, and one extended by under a second is rewritten, so the kernel never times it out before the table.
 func TestALookupKeepsTheKernelsTimeoutsOfTheSetsItLeftAlone(t *testing.T) {
 	now := epoch
 	soon := now.Add(time.Minute)
 	other := netip.MustParseAddr("203.0.113.11")
 	loaded := namedSets{"names_shardv2_4": {dbAddr: soon}, "names_shardv2_5": {}}
 
-	update, loaded := setUpdate(loaded, namedSets{"names_shardv2_4": {dbAddr: soon.Add(600 * time.Millisecond)}, "names_shardv2_5": {other: soon}}, now)
+	update, loaded := setUpdate(loaded, namedSets{"names_shardv2_4": {dbAddr: soon}, "names_shardv2_5": {other: soon}}, now)
 	if update != "flush set inet shard names_shardv2_5\nadd element inet shard names_shardv2_5 { 203.0.113.11 timeout 60s }\n" {
 		t.Fatalf("the first lookup wrote %q", update)
 	}
@@ -351,9 +356,14 @@ func TestALookupKeepsTheKernelsTimeoutsOfTheSetsItLeftAlone(t *testing.T) {
 		t.Errorf("a set left alone moved to %s, past what the kernel holds", got)
 	}
 
-	update, _ = setUpdate(loaded, namedSets{"names_shardv2_4": {dbAddr: soon.Add(1200 * time.Millisecond)}, "names_shardv2_5": {other: soon}}, now)
-	if update != "flush set inet shard names_shardv2_4\nadd element inet shard names_shardv2_4 { 203.0.113.10 timeout 62s }\n" {
-		t.Errorf("an extension past a second in all wrote %q", update)
+	// A same-TTL refresh 600ms on, with no lookup after it, must not leave the kernel 600ms short.
+	now = now.Add(600 * time.Millisecond)
+	update, loaded = setUpdate(loaded, namedSets{"names_shardv2_4": {dbAddr: soon.Add(600 * time.Millisecond)}, "names_shardv2_5": {other: soon}}, now)
+	if update != "flush set inet shard names_shardv2_4\nadd element inet shard names_shardv2_4 { 203.0.113.10 timeout 60s }\n" {
+		t.Errorf("an extension under a second wrote %q", update)
+	}
+	if got := loaded["names_shardv2_4"][dbAddr]; !got.Equal(soon.Add(600 * time.Millisecond)) {
+		t.Errorf("the kernel holds the address until %s, want the rounded deadline it was given", got)
 	}
 }
 
