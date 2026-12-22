@@ -223,6 +223,10 @@ func (s *Store) Pull(ctx context.Context, ref string, progress Progress) (Image,
 		return Image{}, &FetchError{Ref: parsed.Name(), Err: err}
 	}
 
+	if err := sha256Named(parsed.Name(), img); err != nil {
+		return Image{}, err
+	}
+
 	if err := announce(parsed.Name(), img, progress); err != nil {
 		return Image{}, &FetchError{Ref: parsed.Name(), Err: err}
 	}
@@ -531,6 +535,30 @@ func (s *Store) write(ref string, img v1.Image, progress Progress) error {
 	})
 
 	return s.writeIndex(append(kept, *desc))
+}
+
+// sha256Named refuses an image whose manifest or config is named by another algorithm: write files both under their sha256, so the index would name blobs it never wrote.
+func sha256Named(ref string, img v1.Image) error {
+	desc, err := partial.Descriptor(img)
+	if err != nil {
+		return &FetchError{Ref: ref, Err: err}
+	}
+
+	manifest, err := img.Manifest()
+	if err != nil {
+		return &FetchError{Ref: ref, Err: err}
+	}
+
+	for _, named := range []struct {
+		what   string
+		digest v1.Hash
+	}{{"manifest", desc.Digest}, {"config", manifest.Config.Digest}} {
+		if named.digest.Algorithm != "sha256" {
+			return fmt.Errorf("%w: %s resolves to a %s named by %s, and the store keeps sha256 only", ErrBadReference, ref, named.what, named.digest.Algorithm)
+		}
+	}
+
+	return nil
 }
 
 func (s *Store) writeJSONBlob(hash func() (v1.Hash, error), raw func() ([]byte, error)) error {
