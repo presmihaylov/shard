@@ -151,7 +151,8 @@ the process table it last wrote is lost with it. Firecracker verifies the exit c
 the way gVisor does behind the sentry.
 
 **Sysbox runs where `sysbox-runc` runs.** It needs root, the Sysbox package installed on the host,
-and a kernel that Sysbox supports. There is no fallback to gVisor. On a host without `sysbox-runc`,
+and a kernel that Sysbox supports. Setup, its check or repair and its upgrade refuse a `sysbox-runc` older than 0.7.2, whose volume sync
+lets a sandbox write host files (CVE-2026-138002). There is no fallback to gVisor. On a host without `sysbox-runc`,
 the daemon answers the reads and refuses every sandbox verb, as it does on a gVisor host without
 `runsc`.
 

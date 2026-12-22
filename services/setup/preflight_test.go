@@ -14,6 +14,11 @@ import (
 // oldRunscScript is runsc 20250331.0 as the daemon would meet it: it refuses --allow-suid, which it does not define.
 const oldRunscScript = "#!/bin/sh\nfor a; do [ \"$a\" = --allow-suid ] && { echo 'flag provided but not defined: -allow-suid' >&2; exit 2; }; done\necho 'runsc version release-20250331.0'\n"
 
+// sysboxScript is sysbox-runc --version as Sysbox CE prints it.
+func sysboxScript(version string) string {
+	return "#!/bin/sh\nprintf 'sysbox-runc\\n\\tedition: \\tCommunity Edition (CE)\\n\\tversion: \\t" + version + "\\n\\tcommit: \\t583e8008\\n'\n"
+}
+
 // preflightOn runs the checks for l on h and returns the finding and the checklist it drew.
 func preflightOn(t *testing.T, h Host, l Local) (*finding, *fakeChecklist) {
 	t.Helper()
@@ -109,6 +114,22 @@ func TestPreflightProviderRequirements(t *testing.T) {
 			},
 		},
 		{
+			name: "a sysbox from before the SyncJack fix", provider: Sysbox,
+			setup: func(l *localHost) { l.write("/usr/bin/sysbox-runc", sysboxScript("0.7.1")) },
+			lines: []string{
+				"/usr/bin/sysbox-runc is Sysbox 0.7.1, and shard needs 0.7.2 or newer, which fixes a sandbox escape to the host (CVE-2026-138002).",
+				"Upgrade it to Sysbox 0.7.2 or newer, or remove the sysbox-ce package so setup installs one.",
+			},
+		},
+		{
+			name: "a sysbox whose version is unreadable", provider: Sysbox,
+			setup: func(l *localHost) { l.write("/usr/bin/sysbox-runc", "#!/bin/sh\necho 'sysbox-runc'\n") },
+			lines: []string{
+				"Setup could not read the version of /usr/bin/sysbox-runc: sysbox-runc.",
+				"Upgrade it to Sysbox 0.7.2 or newer, or remove the sysbox-ce package so setup installs one.",
+			},
+		},
+		{
 			name: "no apt-get for a missing package", provider: GVisor,
 			setup: func(l *localHost) {
 				l.remove("/usr/sbin/ip")
@@ -140,6 +161,17 @@ func TestPreflightProviderRequirements(t *testing.T) {
 
 			wantFinding(t, f, "Provider requirements", true, tc.lines...)
 		})
+	}
+}
+
+func TestPreflightKeepsAFixedSysbox(t *testing.T) {
+	for _, version := range []string{"0.7.2", "0.8.0"} {
+		l := newLocalHost(t)
+		l.write("/usr/bin/sysbox-runc", sysboxScript(version))
+
+		if f, _ := preflightOn(t, l.host(), Local{Provider: Sysbox}); f != nil {
+			t.Fatalf("Sysbox %s fails %q: %q", version, f.check, f.lines)
+		}
 	}
 }
 

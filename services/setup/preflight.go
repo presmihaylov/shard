@@ -151,6 +151,11 @@ func providerRequirements(ctx context.Context, h Host, l Local) *finding {
 			return providerFailed(why, "Replace it with runsc "+runsc.AllowSUIDRelease+" or newer, or remove it so setup installs one.")
 		}
 	}
+	if l.Provider == Sysbox {
+		if why, old := oldSysbox(ctx, h); old {
+			return providerFailed(why, sysboxWayOut)
+		}
+	}
 	if l.Provider != Firecracker {
 		return nil
 	}
