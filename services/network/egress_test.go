@@ -34,7 +34,7 @@ func TestTheRulesetGivesEveryPolicyItsOwnChain(t *testing.T) {
 		},
 	}, {
 		Address: netip.MustParseAddr("10.87.0.3"),
-	}}, []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")})
+	}}, []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")}, nil)
 
 	for _, want := range []string{
 		"type filter hook forward priority filter; policy accept;",
@@ -72,7 +72,7 @@ func TestTheRulesetGivesEveryPolicyItsOwnChain(t *testing.T) {
 // A VLAN tag must not carry a frame past the per-port source pins.
 func TestEachPortDropsEveryEtherTypeButIPv4AndARP(t *testing.T) {
 	leases := []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")}
-	got := newService(t, Config{}).ruleset(nil, leases)
+	got := newService(t, Config{}).ruleset(nil, leases, nil)
 
 	for _, port := range []string{"shardv2", "shardv3"} {
 		if want := fmt.Sprintf("iifname %q ether type != { ip, arp } drop", port); !strings.Contains(got, want) {
@@ -87,7 +87,7 @@ func TestEachPortDropsEveryEtherTypeButIPv4AndARP(t *testing.T) {
 // SHARD-628: a shared limit let one sandbox probing the floor spend every other sandbox's drop records.
 func TestEverySandboxLogsTheFloorUnderItsOwnLimit(t *testing.T) {
 	leases := []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")}
-	got := newService(t, Config{}).ruleset(nil, leases)
+	got := newService(t, Config{}).ruleset(nil, leases, nil)
 
 	for _, rule := range []string{RuleLocal, RulePrivate} {
 		checkFloorLog(t, got, rule, leases)
@@ -178,7 +178,7 @@ func TestHeldReportedSwallowsOnlyAHeldCompile(t *testing.T) {
 
 // AL2023 kernels build nf_tables bridge without NFT_BRIDGE_META, so a bridge meta key fails the whole load.
 func TestTheBridgeTableNeedsNoBridgeMeta(t *testing.T) {
-	got := newService(t, Config{}).ruleset(nil, []netip.Addr{netip.MustParseAddr("10.87.0.2")})
+	got := newService(t, Config{}).ruleset(nil, []netip.Addr{netip.MustParseAddr("10.87.0.2")}, nil)
 
 	for _, key := range []string{"ibrname", "obrname", "ibrvproto", "ibrpvid", "ibridgename", "obridgename"} {
 		if strings.Contains(got, key) {
@@ -188,7 +188,7 @@ func TestTheBridgeTableNeedsNoBridgeMeta(t *testing.T) {
 }
 
 func TestARefusedBridgeLineNamesTheMissingSupport(t *testing.T) {
-	ruleset := newService(t, Config{}).ruleset(nil, []netip.Addr{netip.MustParseAddr("10.87.0.2")})
+	ruleset := newService(t, Config{}).ruleset(nil, []netip.Addr{netip.MustParseAddr("10.87.0.2")}, nil)
 	lines := strings.Split(ruleset, "\n")
 	bridge := 0
 	for i, line := range lines {

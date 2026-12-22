@@ -40,6 +40,7 @@ shard policy create [OPTIONS] NAME
 ```sh
 shard policy create --allow api.example.com api-only
 shard policy create --allow "203.0.113.0/24 tcp:22" ssh-only
+shard policy create --allow "suffix:supabase.co tcp:5432,6543" postgres
 ```
 
 **Arguments**
@@ -67,7 +68,7 @@ Use a destination with an optional protocol and ports:
 DESTINATION [tcp|udp[:PORTS]]
 ```
 
-Destinations can be domains, IP addresses, network ranges, `any` or `dns`. `*.example.com` matches the names under example.com, not example.com itself. `suffix:example.com` matches example.com and every name under it. Ports can be numbers or ranges, separated by commas. Domain rules default to TCP ports 80 and 443. Domain rules also allow the DNS access needed to resolve their names. Use `--allow dns` to allow DNS explicitly. `--deny dns` is not supported.
+Destinations can be domains, IP addresses, network ranges, `any` or `dns`. `*.example.com` matches the names under example.com, not example.com itself. `suffix:example.com` matches example.com and every name under it. Ports can be numbers or ranges, separated by commas. Domain rules default to TCP ports 80 and 443. Other TCP ports are matched through the sandbox's own DNS lookups. Domain rules also allow the DNS access needed to resolve their names. Use `--allow dns` to allow DNS explicitly. `--deny dns` is not supported.
 
 ### shard policy show
 

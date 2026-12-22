@@ -46,6 +46,12 @@ func TestStackDropReadsLikeAHostDrop(t *testing.T) {
 		}
 	}
 
+	// A name rule's verdict carries the name the guest resolved, an allow included.
+	named := netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Destination: netip.MustParseAddr("203.0.113.7"), Protocol: "tcp", Port: 5432, Rule: "3", Name: "db.supabase.co", Allowed: true}
+	if got, want := StackDrop(stackGateway, network.Floor{}, named), (Record{Time: now, Source: SourceHost, Verdict: string(models.ActionAllow), Host: "db.supabase.co", Port: 5432, Address: "203.0.113.7", Rule: "3", Reason: "the stack allowed a tcp connection to an address the sandbox resolved from a name"}); got != want {
+		t.Errorf("a named allow: got %+v, want %+v", got, want)
+	}
+
 	// A frame the stack could not read names no destination, and the record carries none rather than an invalid one.
 	got := StackDrop(stackGateway, network.Floor{}, netstack.Drop{Time: now, Guest: netip.MustParseAddr("10.87.0.2"), Protocol: "runt"})
 	want := Record{Time: now, Source: SourceHost, Verdict: string(models.ActionDeny), Rule: network.RuleStack, Reason: "the stack dropped a runt packet: the stack forwards no such frame off the gateway"}

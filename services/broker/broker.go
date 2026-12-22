@@ -45,6 +45,11 @@ type Log interface {
 	Append(id string, record egress.Record) error
 }
 
+// Names keeps what a sandbox's lookups answered, so a name rule can match the address on a raw port.
+type Names interface {
+	Resolved(ctx context.Context, id, name string, answers []dns.Answer) error
+}
+
 // Broker implements proxy.Director over the stores.
 type Broker struct {
 	records Records
@@ -52,6 +57,7 @@ type Broker struct {
 	secrets Secrets
 	owned   Owned
 	log     Log
+	names   Names
 
 	mu        sync.Mutex
 	cachedGen uint64
@@ -60,6 +66,13 @@ type Broker struct {
 
 func New(records Records, egress *egress.Service, secrets Secrets, owned Owned, log Log) *Broker {
 	return &Broker{records: records, egress: egress, secrets: secrets, owned: owned, log: log}
+}
+
+// WithNames hands every allowed lookup's addresses to names, for the sandboxes whose policy matches a raw port by name.
+func (b *Broker) WithNames(names Names) *Broker {
+	b.names = names
+
+	return b
 }
 
 // Decide names the sandbox by its address, judges the host by name first so a host the policy never allows is
@@ -163,6 +176,26 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (bool, error) {
 	}
 
 	return decision.Action == models.ActionAllow, nil
+}
+
+// Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port reads them, so any other sandbox keeps none.
+func (b *Broker) Answered(ctx context.Context, q dns.Question, answers []dns.Answer) error {
+	if b.names == nil || len(answers) == 0 {
+		return nil
+	}
+	sb, err := b.sandbox(q.Source)
+	if err != nil {
+		return err
+	}
+	effective, err := b.egress.Effective(sb)
+	if err != nil {
+		return fmt.Errorf("read the rules of sandbox %s: %w", sb.ID, err)
+	}
+	if !effective.NamesRawPorts() {
+		return nil
+	}
+
+	return b.names.Resolved(ctx, sb.ID, q.Name, answers)
 }
 
 // record fills in what every line shares and appends it. Its error is returned, never swallowed: an

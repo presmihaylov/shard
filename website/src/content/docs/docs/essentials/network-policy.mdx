@@ -141,7 +141,7 @@ A rule is a destination, then an optional protocol and ports: `<destination> [tc
 
 | Destination | Example | What it matches |
 | --- | --- | --- |
-| A name | `api.example.com` | that host, on `tcp` 80 and 443 |
+| A name | `api.example.com` | that host, on `tcp` 80 and 443 unless the rule names its ports |
 | Every name under a domain | `*.example.com` | each host under `example.com`, but not `example.com` |
 | A domain and every name under it | `suffix:example.com` | `example.com`, and each host under it |
 | An address or a range | `203.0.113.7`, `203.0.113.0/24` | the address, or the range, on every port |
@@ -161,7 +161,7 @@ shard policy create \
 - **Wildcards.** A leading `*.` matches any depth below the name, but not the name itself. Any other `*` stands for one whole label, so `www.*.com` matches any one label there. `*` alone matches every host, and a `*` inside a label, such as `api*.example.com`, is refused.
 - **Letter case.** Names match in any letter case, with or without a trailing dot.
 - **Ports.** Numbers and ranges from 1 to 65535, separated by commas, such as `tcp:22,8000-8100`, with at most 1024 ports in a rule. A rule with no protocol matches every protocol, including ping. An address rule with no ports opens every TCP and UDP port.
-- **A name rule covers only HTTP and HTTPS.** The proxy matches the name in each request on ports 80 and 443. `policy create` refuses a name rule on any other port: use an address, such as `--allow "203.0.113.7 tcp:5432"`.
+- **A name rule on other ports.** On ports 80 and 443 the proxy matches the name in each request. On any other TCP port, such as `--allow "suffix:supabase.co tcp:5432,6543"`, the host matches the addresses the sandbox itself resolved for that name through shard's resolver, for the answer's TTL held between 1 minute and 1 hour. A name rule on UDP is refused. See [egress](/docs/security/egress/#how-the-host-enforces-a-policy).
 - **A secret grant opens no host.** Allow a granted host in the policy like any other. See [Credential brokering](/docs/essentials/credential-brokering/#with-a-network-policy).
 
 ## Names need DNS

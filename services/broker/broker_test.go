@@ -1127,3 +1127,54 @@ func TestAPolicyStillDecidesForAStarSecret(t *testing.T) {
 		}
 	}
 }
+
+// fakeNames keeps what the broker handed on, by sandbox.
+type fakeNames struct {
+	ids   []string
+	names []string
+	err   error
+}
+
+func (f *fakeNames) Resolved(_ context.Context, id, name string, _ []dns.Answer) error {
+	f.ids = append(f.ids, id)
+	f.names = append(f.names, name)
+
+	return f.err
+}
+
+// Only a sandbox whose policy matches a raw port by name hands its answers on, under its own id; any other keeps none.
+func TestAnsweredKeepsTheLookupsOfASandboxWhoseNameRuleNamesARawPort(t *testing.T) {
+	records := fakeRecords{sandboxes: []models.Sandbox{
+		{ID: "postgres", Policy: "postgres", Address: netip.MustParsePrefix("10.87.0.2/16")},
+		{ID: "web", Policy: "web", Address: netip.MustParsePrefix("10.87.0.3/16")},
+		{ID: "open", Address: netip.MustParsePrefix("10.87.0.4/16")},
+	}}
+	postgres := models.Policy{Name: "postgres", Rules: []models.Rule{
+		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomainSuffix, Value: "supabase.co"}, Protocol: "tcp", Ports: []int{5432, 6543}},
+	}}
+	web := models.Policy{Name: "web", Rules: []models.Rule{
+		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: "api.example.com"}, Protocol: "tcp", Ports: []int{80, 443}},
+	}}
+	b := newBroker(t, records, fakeSecrets{}, postgres, web)
+	names := &fakeNames{}
+	b.WithNames(names)
+
+	answers := []dns.Answer{{Addr: upstream}}
+	for _, from := range []string{"10.87.0.2", "10.87.0.3", "10.87.0.4"} {
+		if err := b.Answered(t.Context(), dns.Question{Source: netip.MustParseAddr(from), Name: "db.supabase.co"}, answers); err != nil {
+			t.Fatalf("Answered from %s: %v", from, err)
+		}
+	}
+	if len(names.ids) != 1 || names.ids[0] != "postgres" || names.names[0] != "db.supabase.co" {
+		t.Errorf("the names got %v for %v, want db.supabase.co for postgres alone", names.names, names.ids)
+	}
+
+	// A table that cannot keep the answer fails the lookup, and an address no sandbox holds is an error as it is for Resolve.
+	names.err = errors.New("nft is gone")
+	if err := b.Answered(t.Context(), dns.Question{Source: source, Name: "db.supabase.co"}, answers); err == nil {
+		t.Error("Answered swallowed the table's fault")
+	}
+	if err := b.Answered(t.Context(), dns.Question{Source: netip.MustParseAddr("10.87.0.9"), Name: "db.supabase.co"}, answers); err == nil {
+		t.Error("Answered kept a lookup from an address no sandbox holds")
+	}
+}

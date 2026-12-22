@@ -3,6 +3,7 @@ package network
 import (
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/presmihaylov/shard/models"
@@ -13,7 +14,9 @@ import (
 type Judge struct {
 	Local Local
 	// Floor is the host's opened ranges, set once before the first flow.
-	Floor   Floor
+	Floor Floor
+	// Names is what each guest resolved through shard's resolver, which a name rule matches; nil names nothing.
+	Names   *Names
 	mu      sync.RWMutex
 	applied bool
 	chains  map[netip.Addr]Chain
@@ -55,13 +58,20 @@ func (j *Judge) Judge(f netstack.Flow) netstack.Verdict {
 	if !ok || !chain.Policy {
 		return netstack.Verdict{Allow: true, Rule: RuleNone}
 	}
+	names := j.Names.Lookup(chain.ID, f.Destination.Addr())
 	for _, rule := range chain.Rules {
 		if opened {
 			rule = rule.reachingPrivate()
 		}
-		if matches(rule, f) {
-			return netstack.Verdict{Allow: rule.Action == models.ActionAllow, Rule: rule.ID}
+		if !matches(rule, f, names) {
+			continue
 		}
+		verdict := netstack.Verdict{Allow: rule.Action == models.ActionAllow, Rule: rule.ID}
+		if rule.Host != "" {
+			verdict.Name = strings.Join(names, ",")
+		}
+
+		return verdict
 	}
 	if opened {
 		return netstack.Verdict{Rule: RulePrivate}
@@ -79,12 +89,15 @@ func (j *Judge) Fronted(guest netip.Addr) bool {
 	return ok
 }
 
-// matches is the nft match of render: a prefix set, the protocol when one is named, and the port set when one is.
-func matches(rule Compiled, f netstack.Flow) bool {
-	if !contains(rule.Prefixes, f.Destination.Addr()) {
+// matches is the nft match of render: a prefix set or a name rule's set, the protocol when one is named, and the port set when one is.
+func matches(rule Compiled, f netstack.Flow, names []string) bool {
+	if rule.Protocol != "" && rule.Protocol != f.Protocol {
 		return false
 	}
-	if rule.Protocol != "" && rule.Protocol != f.Protocol {
+	if rule.Host != "" {
+		return slices.Contains(rule.rawPorts(), int(f.Destination.Port())) && rule.namedBy(names)
+	}
+	if !contains(rule.Prefixes, f.Destination.Addr()) {
 		return false
 	}
 

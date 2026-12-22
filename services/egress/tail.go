@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,6 +41,11 @@ type Rules interface {
 	Effective(sb models.Sandbox) (Effective, error)
 }
 
+// Names is what a sandbox resolved an address from, which the line of a name rule carries.
+type Names interface {
+	Names(id string, addr netip.Addr) []string
+}
+
 // Tailer makes a host drop as durable as a proxy decision. The ring is shared with the whole host and
 // short, so a drop that is only ever read at print time is gone within minutes on a busy box.
 type Tailer struct {
@@ -47,6 +53,7 @@ type Tailer struct {
 	log   *Log
 	repo  Sandboxes
 	rules Rules
+	names Names
 	out   *log.Logger
 	// ulog is the daemon-wide dedup, so a record this miss path cannot read logs once, not on every drop (SHARD-403).
 	ulog *sandboxstate.UnreadableLog
@@ -66,6 +73,13 @@ type Tailer struct {
 
 func NewTailer(root string, decisions *Log, repo Sandboxes, rules Rules, ulog *sandboxstate.UnreadableLog, out *log.Logger) *Tailer {
 	return &Tailer{root: root, log: decisions, repo: repo, rules: rules, out: out, ulog: ulog}
+}
+
+// WithNames has the line of a name rule carry the names the sandbox resolved its address from.
+func (t *Tailer) WithNames(names Names) *Tailer {
+	t.names = names
+
+	return t
 }
 
 // refreshEvery bounds how often a backlog miss rebuilds the address map, so its strays do not list the records once per drop.
@@ -210,11 +224,14 @@ func (t *Tailer) attribute(record drop) (bool, error) {
 			return false, nil
 		}
 
-		text, err := t.ruleText(sb, record.Rule, record.sum)
+		rule, found, err := t.rule(sb, record.Rule, record.sum)
 		if err != nil {
 			return false, err
 		}
-		record.RuleText = text
+		if found {
+			record.RuleText = FormatRule(rule)
+			record.Host = t.namesOf(sb.ID, rule, record.Address)
+		}
 
 		err = t.log.Append(sb.ID, record.Record)
 		if err == nil {
@@ -232,24 +249,38 @@ func (t *Tailer) attribute(record drop) (bool, error) {
 	return false, nil
 }
 
-// ruleText names the rule behind a drop's id (SHARD-773); the policy may have changed since, so only the same text under the id dropped it.
-func (t *Tailer) ruleText(sb models.Sandbox, id, sum string) (string, error) {
+// rule finds the rule behind a drop's id (SHARD-773); the policy may have changed since, so only the same text under the id dropped it.
+func (t *Tailer) rule(sb models.Sandbox, id, sum string) (models.Rule, bool, error) {
 	// Only a policy rule's line carries a sum, so a fixed id names no rule.
 	if sum == "" {
-		return "", nil
+		return models.Rule{}, false, nil
 	}
 
 	effective, err := t.rules.Effective(sb)
 	if err != nil {
-		return "", fmt.Errorf("read the rules of sandbox %s: %w", sb.ID, err)
+		return models.Rule{}, false, fmt.Errorf("read the rules of sandbox %s: %w", sb.ID, err)
 	}
 	for _, rule := range effective.Rules {
 		if rule.ID == id && RuleSum(rule.Rule) == sum {
-			return FormatRule(rule.Rule), nil
+			return rule.Rule, true, nil
 		}
 	}
 
-	return "", nil
+	return models.Rule{}, false, nil
+}
+
+// namesOf is the names a name rule's line matched its address by; an expired name is gone, so a late line may carry none.
+func (t *Tailer) namesOf(id string, rule models.Rule, address string) string {
+	if t.names == nil || !named(rule.Destination.Kind) {
+		return ""
+	}
+	addr, err := netip.ParseAddr(address)
+	// A line the kernel wrote with no address matched no set, so it has no name to carry.
+	if err != nil {
+		return ""
+	}
+
+	return strings.Join(t.names.Names(id, addr), ",")
 }
 
 // forget drops a sandbox the records no longer hold, so the next line rebuilds instead of hitting it.

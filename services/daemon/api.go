@@ -978,10 +978,12 @@ func (t dnsTask) Run(ctx context.Context) error {
 	}
 
 	logger := log.New(cfg.Out, "", log.LstdFlags)
+	director := broker.New(repo, source, secrets, owned, decisions).WithNames(hostNet)
 	server, err := dns.New(dns.Config{
 		Address:   hostNet.Gateway(),
 		Upstreams: upstreams,
-		Director:  broker.New(repo, source, secrets, owned, decisions),
+		Director:  director,
+		Observer:  director,
 		Log:       logger,
 	})
 	if err != nil {
@@ -1034,6 +1036,10 @@ func (t egressLogTailer) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	hostNet, err := t.deps.net()
+	if err != nil {
+		return err
+	}
 
 	ring, err := kmsg.Open()
 	if err != nil {
@@ -1043,7 +1049,7 @@ func (t egressLogTailer) Run(ctx context.Context) error {
 
 	logger := log.New(t.deps.cfg.Out, "", log.LstdFlags)
 
-	if err := egress.NewTailer(t.deps.cfg.Root, decisions, repo, rules, t.deps.unreadableLog(), logger).Run(ctx, ring); err != nil {
+	if err := egress.NewTailer(t.deps.cfg.Root, decisions, repo, rules, t.deps.unreadableLog(), logger).WithNames(hostNet).Run(ctx, ring); err != nil {
 		return err
 	}
 

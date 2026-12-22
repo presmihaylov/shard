@@ -21,6 +21,9 @@ type Drop struct {
 	Port     int
 	// Rule names the policy rule that refused a judged flow, and is empty for a frame the stack refused on its own.
 	Rule string
+	// Name is what the guest resolved the destination from, when a name rule decided; Allowed marks a flow such a rule let through, which the log names too.
+	Name    string
+	Allowed bool
 }
 
 // The host chains log two drops a second with a burst of ten, and a link reports at the same bound.
