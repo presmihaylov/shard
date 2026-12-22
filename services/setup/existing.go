@@ -138,6 +138,11 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 	if err := s.sameProvider(ctx, m); err != nil {
 		return err
 	}
+	if m.Provider == Sysbox {
+		if why, old := oldSysbox(ctx, s.Host); old {
+			return fmt.Errorf("repair shard: %s %s", why, sysboxWayOut)
+		}
+	}
 	var problems []string
 	gone := map[string]bool{}
 	for _, f := range m.Files {
@@ -344,6 +349,12 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 		return err
 	}
 	h := s.Host
+	// Refused even when shard is up to date, so no run of upgrade passes over a Sysbox that lets a sandbox escape.
+	if m.Provider == Sysbox {
+		if why, old := oldSysbox(ctx, h); old {
+			return fmt.Errorf("upgrade shard: %s Upgrade it to Sysbox %s or newer, then run shard setup again", why, sysboxFixed)
+		}
+	}
 	rel, err := LatestRelease(ctx, h)
 	if err != nil {
 		return err

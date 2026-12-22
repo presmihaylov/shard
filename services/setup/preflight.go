@@ -153,7 +153,7 @@ func providerRequirements(ctx context.Context, h Host, l Local) *finding {
 	}
 	if l.Provider == Sysbox {
 		if why, old := oldSysbox(ctx, h); old {
-			return providerFailed(why, "Upgrade it to Sysbox "+sysboxFixed+" or newer, or remove the sysbox-ce package so setup installs one.")
+			return providerFailed(why, sysboxWayOut)
 		}
 	}
 	if l.Provider != Firecracker {

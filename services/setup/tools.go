@@ -27,6 +27,9 @@ func oldRunsc(ctx context.Context, h Host) (string, bool) {
 // sysboxFixed is the first Sysbox release whose volume sync cannot reach host files (CVE-2026-138002).
 const sysboxFixed = "0.7.2"
 
+// sysboxWayOut ends the refusals a later setup run can clear, since it installs Sysbox wherever there is none.
+const sysboxWayOut = "Upgrade it to Sysbox " + sysboxFixed + " or newer, or remove the sysbox-ce package so setup installs one."
+
 var sysboxVersionLine = regexp.MustCompile(`(?m)^\s*version:\s*(\S+)`)
 
 // oldSysbox says why the sysbox-runc already on this host is unsafe to keep, since setup installs Sysbox only where none is.

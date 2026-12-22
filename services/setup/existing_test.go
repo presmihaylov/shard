@@ -178,9 +178,14 @@ func (f *fakeHost) installed(t *testing.T, m Manifest) {
 		}
 	}
 	for _, tl := range toolsFor(f.host(nil), m.Provider) {
-		if _, ok := lookPath(f.host(nil), tl.Name); !ok {
-			f.write(t, "/usr/bin/"+tl.Name, "#!/bin/sh\n")
+		if _, ok := lookPath(f.host(nil), tl.Name); ok {
+			continue
 		}
+		script := "#!/bin/sh\n"
+		if tl.Name == "sysbox-runc" {
+			script = sysboxScript(sysboxFixed)
+		}
+		f.write(t, "/usr/bin/"+tl.Name, script)
 	}
 	if err := saveManifest(t.Context(), f.host(nil), m); err != nil {
 		t.Fatalf("save manifest: %v", err)
@@ -827,6 +832,56 @@ func TestUpgradeRefusesARunscWithoutAllowSUID(t *testing.T) {
 	if rs.downloads.Load() != 0 || f.called("systemctl restart") {
 		t.Fatalf("the upgrade downloaded %d files and ran %v", rs.downloads.Load(), f.calls)
 	}
+}
+
+// Setup installs Sysbox only where there is none, so check or repair and upgrade refuse the one a host kept from before the SyncJack fix.
+func TestRepairAndUpgradeRefuseASysboxBeforeTheFix(t *testing.T) {
+	for _, c := range []struct {
+		verb, wayOut string
+		run          func(s *Setup, m Manifest) error
+	}{
+		{verb: "repair", wayOut: "remove the sysbox-ce package so setup installs one", run: func(s *Setup, m Manifest) error {
+			return s.repair(t.Context(), m, ServiceActive, "")
+		}},
+		{verb: "upgrade", wayOut: "Upgrade it to Sysbox 0.7.2 or newer, then run shard setup again", run: func(s *Setup, m Manifest) error {
+			return s.upgrade(t.Context(), m, ServiceActive, "")
+		}},
+	} {
+		t.Run(c.verb, func(t *testing.T) {
+			rs := newReleaseServer(t)
+			rs.add("v0.2.0", false, false, true, map[string]string{"shard-linux-amd64": "#!/bin/sh\necho client v0.2.0\n", "shard-init-linux-amd64": "new init"})
+			f := newFakeHost(t)
+			m := linuxInstall("v0.2.0")
+			m.Provider = Sysbox
+			f.installed(t, m)
+			f.write(t, "/usr/bin/sysbox-runc", sysboxScript("0.7.1"))
+			ui := confirming(true)
+
+			err := c.run(&Setup{Host: f.host(rs), UI: ui}, m)
+			if err == nil || !strings.Contains(err.Error(), "/usr/bin/sysbox-runc is Sysbox 0.7.1, and shard needs 0.7.2 or newer") || !strings.Contains(err.Error(), c.wayOut) {
+				t.Fatalf("%s = %v, want the refusal naming the sysbox-runc and the way out", c.verb, err)
+			}
+			if len(ui.asked) != 0 || slices.Contains(ui.printed, "✓ No problems found") {
+				t.Fatalf("%s asked %v and printed %q", c.verb, ui.asked, ui.printed)
+			}
+			if rs.downloads.Load() != 0 || f.called("systemctl restart") {
+				t.Fatalf("%s downloaded %d files and ran %v", c.verb, rs.downloads.Load(), f.calls)
+			}
+		})
+	}
+}
+
+func TestRepairKeepsAFixedSysbox(t *testing.T) {
+	f := newFakeHost(t)
+	m := linuxInstall("v0.1.0")
+	m.Provider = Sysbox
+	f.installed(t, m)
+	ui := &fakeUI{}
+
+	if err := (&Setup{Host: f.host(nil), UI: ui}).repair(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	said(t, ui, "No problems found")
 }
 
 func TestUpgradeStopsAtTheLatestRelease(t *testing.T) {
