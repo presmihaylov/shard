@@ -1235,8 +1235,8 @@ shard policy create --allow suffix:example.com --allow '*.example.com' e2e-web >
 shard policy remove e2e-web >/dev/null
 say "policy create accepts a suffix rule and a wildcard rule, which the proxy matches"
 CODE=0
-shard policy create --allow 'api.example.com tcp:22' e2e-bad >/dev/null 2>&1 || CODE=$?
-[ "${CODE}" != "0" ] || fail "policy create accepted a domain rule on a raw port"
+shard policy create --allow 'api.example.com udp:5432' e2e-bad >/dev/null 2>&1 || CODE=$?
+[ "${CODE}" != "0" ] || fail "policy create accepted a domain rule on udp"
 CODE=0
 shard policy create --allow 'api*.example.com' e2e-bad >/dev/null 2>&1 || CODE=$?
 [ "${CODE}" != "0" ] || fail "policy create accepted a wildcard inside a label"
@@ -1246,7 +1246,7 @@ shard policy create --allow 'domain:api.example.com' e2e-bad >/dev/null 2>&1 || 
 CODE=0
 shard policy create --allow private e2e-bad >/dev/null 2>&1 || CODE=$?
 [ "${CODE}" != "0" ] || fail "policy create accepted a rule naming the private ranges"
-say "policy create refuses a raw-port name rule, an in-label wildcard, the old spelling and private"
+say "policy create refuses a name rule on udp, an in-label wildcard, the old spelling and private"
 
 step "create a sandbox and run a process in it"
 ID=$(shard create --secret E2E_TOKEN --secret E2E_SHAPED --policy e2e-policy "${IMAGE}")

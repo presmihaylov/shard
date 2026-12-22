@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/dns"
@@ -79,12 +80,14 @@ func heldReported(err error, report func(format string, v ...any)) error {
 // Chain is the egress of one fronted sandbox, keyed by its address: its web ports go to the proxy, and when
 // Policy is set the rules run in order over the rest and what none matches is dropped.
 type Chain struct {
+	// ID is the sandbox's, which keys the names its own lookups resolved.
+	ID      string
 	Address netip.Addr
 	Policy  bool
 	Rules   []Compiled
 }
 
-// Compiled is one rule with every name already resolved to prefixes. Protocol empty is every protocol.
+// Compiled is one rule with its addresses as prefixes, or a name rule's name. Protocol empty is every protocol.
 type Compiled struct {
 	// ID names the rule in the log line the chain writes when it drops a packet.
 	ID string
@@ -94,6 +97,9 @@ type Compiled struct {
 	Protocol string
 	Ports    []int
 	Prefixes []netip.Prefix
+	// Host is a name rule's pattern, matched through the names the sandbox resolved; Suffix makes it the apex and every name under it.
+	Host   string
+	Suffix bool
 }
 
 // privateRanges is the floor under every policy: the host's networks and what a cloud puts one hop away.
@@ -119,13 +125,15 @@ func mustPrefixes(cidrs []string) []netip.Prefix {
 }
 
 // ruleset is the whole host policy in two tables replaced in one transaction: inet judges routed traffic, bridge judges frames between sandbox ports.
-func (s *Service) ruleset(chains []Chain, leases []netip.Addr) string {
+func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, now time.Time) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "table %[1]s %[2]s\ndelete table %[1]s %[2]s\n", tableFamily, tableName)
 	fmt.Fprintf(&b, "table %[1]s %[2]s\ndelete table %[1]s %[2]s\n\n", bridgeFamily, tableName)
 
 	fmt.Fprintf(&b, "table %s %s {\n", tableFamily, tableName)
+
+	writeSets(&b, sets, now)
 
 	fmt.Fprintf(&b, "\tchain postrouting {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
 	fmt.Fprintf(&b, "\t\tip saddr %s oifname != %q masquerade\n\t}\n\n", s.cfg.Subnet, s.cfg.Bridge)
@@ -271,7 +279,7 @@ func prefixList(prefixes []netip.Prefix) string {
 func (s *Service) writePolicyChain(b *strings.Builder, chain Chain) {
 	fmt.Fprintf(b, "\n\tchain %s {\n", chainName(s.hostInterface(chain.Address)))
 	for _, rule := range chain.Rules {
-		for _, line := range render(rule) {
+		for _, line := range render(rule, s.hostInterface(chain.Address)) {
 			fmt.Fprintf(b, "\t\t%s\n", line)
 		}
 	}
@@ -296,18 +304,19 @@ func (s *Service) writePrivateJumps(b *strings.Builder, chains []Chain) {
 func (s *Service) writePrivateChain(b *strings.Builder, chain Chain) {
 	fmt.Fprintf(b, "\n\tchain %s {\n", privateChainName(s.hostInterface(chain.Address)))
 	for _, rule := range chain.Rules {
-		for _, line := range render(rule.reachingPrivate()) {
+		for _, line := range render(rule.reachingPrivate(), s.hostInterface(chain.Address)) {
 			fmt.Fprintf(b, "\t\t%s\n", line)
 		}
 	}
 	fmt.Fprintf(b, "\t\t%s\n\t\tdrop\n\t}\n", logStatement(RulePrivate))
 }
 
-// reachingPrivate narrows an allow to the prefixes that name private space, so any or 0.0.0.0/0 never opens a range the host opened; a deny keeps all of its own.
+// reachingPrivate narrows an allow to the prefixes that name private space, so any, 0.0.0.0/0 or a name never opens a range the host opened; a deny keeps all of its own.
 func (rule Compiled) reachingPrivate() Compiled {
 	if rule.Action != models.ActionAllow {
 		return rule
 	}
+	rule.Host, rule.Suffix = "", false
 	rule.Prefixes = slices.DeleteFunc(slices.Clone(rule.Prefixes), func(p netip.Prefix) bool { return !NamesPrivate(p) })
 
 	return rule
@@ -316,28 +325,23 @@ func (rule Compiled) reachingPrivate() Compiled {
 // render is one nft rule, and two when it drops: the verdict ends the packet, so the log goes on its own
 // rule before it. A rule that resolved to no prefix matches nothing, and nft refuses an empty set, so it
 // is left out and the chain's own drop says what happens to what it named.
-func render(rule Compiled) []string {
+func render(rule Compiled, host string) []string {
+	if rule.Host != "" {
+		return renderNamed(rule, setName(host, rule), sharedName(host, rule))
+	}
 	if len(rule.Prefixes) == 0 {
 		return []string{"# no address"}
 	}
 
 	var parts []string
 
-	cidrs := make([]string, 0, len(rule.Prefixes))
-	for _, prefix := range rule.Prefixes {
-		cidrs = append(cidrs, prefix.String())
-	}
-	parts = append(parts, fmt.Sprintf("ip daddr { %s }", strings.Join(cidrs, ", ")))
+	parts = append(parts, fmt.Sprintf("ip daddr { %s }", prefixList(rule.Prefixes)))
 
 	if rule.Protocol != "" {
 		parts = append(parts, "meta l4proto "+rule.Protocol)
 	}
 	if len(rule.Ports) != 0 {
-		ports := make([]string, 0, len(rule.Ports))
-		for _, port := range rule.Ports {
-			ports = append(ports, strconv.Itoa(port))
-		}
-		parts = append(parts, fmt.Sprintf("%s dport { %s }", rule.Protocol, strings.Join(ports, ", ")))
+		parts = append(parts, fmt.Sprintf("%s dport { %s }", rule.Protocol, portList(rule.Ports)))
 	}
 
 	match := strings.Join(parts, " ")

@@ -223,7 +223,9 @@ served port on the gateway pass. A TCP or UDP flow to any other address goes to 
 forwarders, where the daemon's judge rules on it with the same compiled chains that the Linux
 ruleset is built from (SHARD-246). The judge answers as the `egress` chain does. The private floor
 drops first. A sandbox without a policy reaches everything else, and a sandbox with one gets its
-rules in order and the default drop after them. The daemon dials an allowed flow and splices it to
+rules in order and the default drop after them. A name rule on a port other than 80 and 443 matches
+an address the guest resolved through the daemon's resolver, which keeps each answer per sandbox for
+its TTL held between a minute and an hour, as the host's named sets do on Linux. The daemon dials an allowed flow and splices it to
 the guest. It carries a TCP half-close across and ages out a UDP flow after thirty idle seconds. A
 refused flow gets no answer, as a netfilter drop gives none.
 

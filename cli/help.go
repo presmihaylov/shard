@@ -705,6 +705,7 @@ var helps = map[string]verbHelp{
 				"'suffix:example.com' matches example.com and every name under it.",
 				"Ports can be numbers or ranges, separated by commas.",
 				"Domain rules default to TCP ports 80 and 443.",
+				"Other TCP ports, except 53, are matched through the sandbox's own DNS lookups.",
 				"Domain rules also allow the DNS access needed to resolve their names.",
 				"Use '--allow dns' to allow DNS explicitly. '--deny dns' is not supported.",
 			}},
@@ -712,6 +713,7 @@ var helps = map[string]verbHelp{
 		examples: []string{
 			"shard policy create --allow api.example.com api-only",
 			`shard policy create --allow "203.0.113.0/24 tcp:22" ssh-only`,
+			`shard policy create --allow "suffix:supabase.co tcp:5432,6543" postgres`,
 		},
 	},
 	"policy show": {

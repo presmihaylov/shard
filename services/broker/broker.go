@@ -45,6 +45,11 @@ type Log interface {
 	Append(id string, record egress.Record) error
 }
 
+// Names keeps what a sandbox's lookups answered, so a name rule can match the address on a raw port.
+type Names interface {
+	Resolved(ctx context.Context, id, name string, answers []dns.Answer) error
+}
+
 // Broker implements proxy.Director over the stores.
 type Broker struct {
 	records Records
@@ -52,6 +57,7 @@ type Broker struct {
 	secrets Secrets
 	owned   Owned
 	log     Log
+	names   Names
 
 	mu        sync.Mutex
 	cachedGen uint64
@@ -60,6 +66,13 @@ type Broker struct {
 
 func New(records Records, egress *egress.Service, secrets Secrets, owned Owned, log Log) *Broker {
 	return &Broker{records: records, egress: egress, secrets: secrets, owned: owned, log: log}
+}
+
+// WithNames hands every allowed lookup's addresses to names, for the sandboxes whose policy matches a raw port by name.
+func (b *Broker) WithNames(names Names) *Broker {
+	b.names = names
+
+	return b
 }
 
 // Decide names the sandbox by its address, judges the host by name first so a host the policy never allows is
@@ -133,15 +146,15 @@ func (b *Broker) denied(id string, req proxy.Request, decision egress.Decision) 
 }
 
 // Resolve judges one DNS question by its name alone, before any resolver is asked, and logs it under source dns.
-func (b *Broker) Resolve(_ context.Context, q dns.Question) (bool, error) {
+func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) {
 	sb, err := b.sandbox(q.Source)
 	if err != nil {
-		return false, err
+		return dns.Ruling{}, err
 	}
 
 	decision, err := b.egress.DecideName(sb, q.Name)
 	if err != nil {
-		return false, err
+		return dns.Ruling{}, err
 	}
 
 	rule := ""
@@ -159,10 +172,34 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (bool, error) {
 		Reason:   decision.Reason,
 	}
 	if err := b.log.Append(sb.ID, record); err != nil {
-		return false, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
+		return dns.Ruling{}, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
 	}
 
-	return decision.Action == models.ActionAllow, nil
+	return dns.Ruling{Allowed: decision.Action == models.ActionAllow, Asker: sb.ID}, nil
+}
+
+// Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port reads them, so any other sandbox keeps none.
+func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, answers []dns.Answer) error {
+	if b.names == nil || len(answers) == 0 {
+		return nil
+	}
+	sb, err := b.sandbox(q.Source)
+	if err != nil {
+		return err
+	}
+	// A lease that changed hands while the upstream answered would key the asker's lookup on the new holder.
+	if sb.ID != asker {
+		return fmt.Errorf("%s passed from sandbox %s to %s while its lookup ran", q.Source, asker, sb.ID)
+	}
+	effective, err := b.egress.Effective(sb)
+	if err != nil {
+		return fmt.Errorf("read the rules of sandbox %s: %w", sb.ID, err)
+	}
+	if !effective.NamesRawPorts() {
+		return nil
+	}
+
+	return b.names.Resolved(ctx, sb.ID, q.Name, answers)
 }
 
 // record fills in what every line shares and appends it. Its error is returned, never swallowed: an

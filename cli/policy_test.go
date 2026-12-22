@@ -91,8 +91,8 @@ func TestPolicyCreateRefusesWhatTheHostCannotEnforce(t *testing.T) {
 	app, _ := newLifecycleApp(t, &bytes.Buffer{}, &recorder{}, stopped())
 
 	for _, args := range [][]string{
-		{"policy", "create", "--allow", "suffix:example.com tcp:22", "web"},
-		{"policy", "create", "--allow", "api.example.com tcp:22", "web"},
+		{"policy", "create", "--allow", "suffix:example.com udp:53", "web"},
+		{"policy", "create", "--allow", "api.example.com udp:5432", "web"},
 		{"policy", "create", "--allow", "gone.invalid", "web"},
 		{"policy", "create", "--allow", "any", "Web"},
 		{"policy", "create", "web", "--allow", "any"},
@@ -103,8 +103,8 @@ func TestPolicyCreateRefusesWhatTheHostCannotEnforce(t *testing.T) {
 		}
 	}
 
-	// A suffix and a wildcard are matched by name in the proxy, which is where every web request goes.
-	for i, rule := range []string{"suffix:example.com", "*.example.com", "api.*.example.com tcp:443"} {
+	// A suffix and a wildcard are matched by name: in the proxy on the web ports, and through the sandbox's lookups on any other.
+	for i, rule := range []string{"suffix:example.com", "*.example.com", "api.*.example.com tcp:443", "suffix:example.com tcp:5432,6543"} {
 		if err := app.Run(t.Context(), []string{"policy", "create", "--allow", rule, fmt.Sprintf("web%d", i)}); err != nil {
 			t.Errorf("a %s rule got %v, want the proxy to take it", rule, err)
 		}

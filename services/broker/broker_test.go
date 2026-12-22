@@ -437,9 +437,9 @@ func TestTheBrokerSkipsAFailedSandboxOnTheSameAddress(t *testing.T) {
 	if err != nil || got.Allowed {
 		t.Errorf("Decide = %+v, %v, want the live sandbox's policy to refuse", got, err)
 	}
-	allowed, err := b.Resolve(t.Context(), dns.Question{Source: source, Name: "evil.example.net"})
-	if err != nil || allowed {
-		t.Errorf("Resolve = %v, %v, want the live sandbox's policy to refuse", allowed, err)
+	ruling, err := b.Resolve(t.Context(), dns.Question{Source: source, Name: "evil.example.net"})
+	if err != nil || ruling.Allowed {
+		t.Errorf("Resolve = %v, %v, want the live sandbox's policy to refuse", ruling.Allowed, err)
 	}
 	if len(log.ids) != 2 || log.ids[0] != "live" || log.ids[1] != "live" {
 		t.Errorf("the decisions went to %v, want the live sandbox's log", log.ids)
@@ -849,14 +849,14 @@ func TestResolveJudgesTheNameAloneAndLogsIt(t *testing.T) {
 	}}
 	b, log := newBrokerLog(t, records, fakeSecrets{}, web)
 
-	allowed, err := b.Resolve(t.Context(), dns.Question{Source: source, Name: "api.example.com"})
-	if err != nil || !allowed {
-		t.Fatalf("Resolve = %v, %v, want the name the policy allows", allowed, err)
+	ruling, err := b.Resolve(t.Context(), dns.Question{Source: source, Name: "api.example.com"})
+	if err != nil || !ruling.Allowed {
+		t.Fatalf("Resolve = %v, %v, want the name the policy allows", ruling.Allowed, err)
 	}
 	// The name is refused before any lookup, so the resolver never learns whether it exists.
-	allowed, err = b.Resolve(t.Context(), dns.Question{Source: source, Name: "evil.example.net"})
-	if err != nil || allowed {
-		t.Fatalf("Resolve = %v, %v, want a name the policy never allows refused", allowed, err)
+	ruling, err = b.Resolve(t.Context(), dns.Question{Source: source, Name: "evil.example.net"})
+	if err != nil || ruling.Allowed {
+		t.Fatalf("Resolve = %v, %v, want a name the policy never allows refused", ruling.Allowed, err)
 	}
 
 	if len(log.records) != 2 || log.ids[0] != "locked" || log.ids[1] != "locked" {
@@ -915,13 +915,13 @@ func TestResolveReadsThePolicyOfTheSandboxThatAsked(t *testing.T) {
 	}}
 	b, log := newBrokerLog(t, records, fakeSecrets{}, addresses)
 
-	allowed, err := b.Resolve(t.Context(), dns.Question{Source: source, Name: "api.example.com"})
-	if err != nil || allowed {
-		t.Errorf("Resolve = %v, %v under a policy of addresses only, want refused", allowed, err)
+	ruling, err := b.Resolve(t.Context(), dns.Question{Source: source, Name: "api.example.com"})
+	if err != nil || ruling.Allowed {
+		t.Errorf("Resolve = %v, %v under a policy of addresses only, want refused", ruling.Allowed, err)
 	}
-	allowed, err = b.Resolve(t.Context(), dns.Question{Source: netip.MustParseAddr("10.87.0.3"), Name: "api.example.com"})
-	if err != nil || !allowed {
-		t.Errorf("Resolve = %v, %v with no policy, want allowed", allowed, err)
+	ruling, err = b.Resolve(t.Context(), dns.Question{Source: netip.MustParseAddr("10.87.0.3"), Name: "api.example.com"})
+	if err != nil || !ruling.Allowed {
+		t.Errorf("Resolve = %v, %v with no policy, want allowed", ruling.Allowed, err)
 	}
 	if len(log.records) != 2 || log.records[0].Rule != network.RuleDefault || log.records[1].Rule != network.RuleNone {
 		t.Errorf("the log holds %+v", log.records)
@@ -1125,5 +1125,86 @@ func TestAPolicyStillDecidesForAStarSecret(t *testing.T) {
 		if err != nil || got.Allowed {
 			t.Errorf("a private address from %s got %+v, %v, want the floor to refuse it", from, got, err)
 		}
+	}
+}
+
+// fakeNames keeps what the broker handed on, by sandbox.
+type fakeNames struct {
+	ids   []string
+	names []string
+	err   error
+}
+
+func (f *fakeNames) Resolved(_ context.Context, id, name string, _ []dns.Answer) error {
+	f.ids = append(f.ids, id)
+	f.names = append(f.names, name)
+
+	return f.err
+}
+
+// Only a sandbox whose policy matches a raw port by name hands its answers on, under its own id; any other keeps none.
+func TestAnsweredKeepsTheLookupsOfASandboxWhoseNameRuleNamesARawPort(t *testing.T) {
+	records := fakeRecords{sandboxes: []models.Sandbox{
+		{ID: "postgres", Policy: "postgres", Address: netip.MustParsePrefix("10.87.0.2/16")},
+		{ID: "web", Policy: "web", Address: netip.MustParsePrefix("10.87.0.3/16")},
+		{ID: "open", Address: netip.MustParsePrefix("10.87.0.4/16")},
+	}}
+	postgres := models.Policy{Name: "postgres", Rules: []models.Rule{
+		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomainSuffix, Value: "supabase.co"}, Protocol: "tcp", Ports: []int{5432, 6543}},
+	}}
+	web := models.Policy{Name: "web", Rules: []models.Rule{
+		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: "api.example.com"}, Protocol: "tcp", Ports: []int{80, 443}},
+	}}
+	b := newBroker(t, records, fakeSecrets{}, postgres, web)
+	names := &fakeNames{}
+	b.WithNames(names)
+
+	answers := []dns.Answer{{Addr: upstream}}
+	owner := map[string]string{"10.87.0.2": "postgres", "10.87.0.3": "web", "10.87.0.4": "open"}
+	for _, from := range []string{"10.87.0.2", "10.87.0.3", "10.87.0.4"} {
+		if err := b.Answered(t.Context(), owner[from], dns.Question{Source: netip.MustParseAddr(from), Name: "db.supabase.co"}, answers); err != nil {
+			t.Fatalf("Answered from %s: %v", from, err)
+		}
+	}
+	if len(names.ids) != 1 || names.ids[0] != "postgres" || names.names[0] != "db.supabase.co" {
+		t.Errorf("the names got %v for %v, want db.supabase.co for postgres alone", names.names, names.ids)
+	}
+
+	// A table that cannot keep the answer fails the lookup, and an address no sandbox holds is an error as it is for Resolve.
+	names.err = errors.New("nft is gone")
+	if err := b.Answered(t.Context(), "postgres", dns.Question{Source: source, Name: "db.supabase.co"}, answers); err == nil {
+		t.Error("Answered swallowed the table's fault")
+	}
+	if err := b.Answered(t.Context(), "postgres", dns.Question{Source: netip.MustParseAddr("10.87.0.9"), Name: "db.supabase.co"}, answers); err == nil {
+		t.Error("Answered kept a lookup from an address no sandbox holds")
+	}
+}
+
+// A lease that passes to another sandbox while the upstream answers keeps nothing, so the lookup never lands under the new holder.
+func TestAnsweredRefusesALookupWhoseAddressChangedHands(t *testing.T) {
+	postgres := models.Policy{Name: "postgres", Rules: []models.Rule{
+		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomainSuffix, Value: "supabase.co"}, Protocol: "tcp", Ports: []int{5432}},
+	}}
+	records := &countingRecords{sandboxes: []models.Sandbox{{ID: "first", Policy: "postgres", Address: netip.MustParsePrefix("10.87.0.2/16")}}}
+	b := newBroker(t, records, fakeSecrets{}, postgres)
+	names := &fakeNames{}
+	b.WithNames(names)
+
+	ruling, err := b.Resolve(t.Context(), dns.Question{Source: source, Name: "db.supabase.co"})
+	if err != nil || !ruling.Allowed || ruling.Asker != "first" {
+		t.Fatalf("Resolve = %+v, %v, want allowed for first", ruling, err)
+	}
+
+	records.bump([]models.Sandbox{{ID: "second", Policy: "postgres", Address: netip.MustParsePrefix("10.87.0.2/16")}})
+	err = b.Answered(t.Context(), ruling.Asker, dns.Question{Source: source, Name: "db.supabase.co"}, []dns.Answer{{Addr: upstream}})
+	if err == nil {
+		t.Error("Answered kept a lookup for an address that changed hands")
+	}
+	// The resolver logs this error, and the egress log is where a question is recorded.
+	if err != nil && strings.Contains(err.Error(), "supabase") {
+		t.Errorf("the error names the question: %v", err)
+	}
+	if len(names.ids) != 0 {
+		t.Errorf("the names got %v for %v, want nothing", names.names, names.ids)
 	}
 }

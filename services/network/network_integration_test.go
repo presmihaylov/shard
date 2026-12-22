@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/netns"
 	"github.com/presmihaylov/shard/services/network"
 )
@@ -359,6 +360,61 @@ func (l *lapsing) Chains(context.Context) ([]network.Chain, error) {
 	}
 
 	return nil, nil
+}
+
+// fixed hands Ensure the chains a test set, as the policy store would after a compile.
+type fixed struct{ chains []network.Chain }
+
+func (f *fixed) Chains(context.Context) ([]network.Chain, error) { return f.chains, nil }
+
+// A name rule on a raw port loads an empty set, and a lookup the sandbox made puts its answer in that set alone.
+func TestALookupFillsTheSetOfANameRule(t *testing.T) {
+	egress := &fixed{}
+	s, _ := newServiceWith(t, network.Config{Egress: egress})
+	spec := allocate(t, s, "quiet-wren")
+
+	egress.chains = []network.Chain{{ID: "quiet-wren", Address: spec.Address.Addr(), Policy: true, Rules: []network.Compiled{
+		{ID: "1", Sum: "0", Action: models.ActionAllow, Protocol: "tcp", Ports: []int{443, 5432}, Host: "supabase.co", Suffix: true},
+	}}}
+	if err := s.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	set := "names_" + spec.HostInterface + "_1"
+	if got := run(t, "nft", "list", "set", "inet", "shard", set); strings.Contains(got, "203.0.113.7") {
+		t.Fatalf("the set holds an address before any lookup:\n%s", got)
+	}
+	shared := "shared_" + spec.HostInterface + "_1"
+	if got := run(t, "nft", "list", "chain", "inet", "shard", "egress_"+spec.HostInterface); !strings.Contains(got, "ip daddr @"+set) || !strings.Contains(got, "ip daddr != @"+shared) || !strings.Contains(got, "dport 5432") {
+		t.Errorf("the policy chain does not match the set on 5432:\n%s", got)
+	}
+
+	answers := []dns.Answer{{Addr: netip.MustParseAddr("203.0.113.7"), TTL: 5 * time.Minute}}
+	if err := s.Resolved(t.Context(), "quiet-wren", "db.supabase.co", answers); err != nil {
+		t.Fatalf("Resolved: %v", err)
+	}
+	if err := s.Resolved(t.Context(), "quiet-wren", "example.org", []dns.Answer{{Addr: netip.MustParseAddr("198.51.100.9"), TTL: time.Minute}}); err != nil {
+		t.Fatalf("Resolved: %v", err)
+	}
+	got := run(t, "nft", "list", "set", "inet", "shard", set)
+	if !strings.Contains(got, "203.0.113.7") || strings.Contains(got, "198.51.100.9") {
+		t.Errorf("the set holds the wrong addresses after the lookups:\n%s", got)
+	}
+
+	// A name the allow does not match on the same address closes it through the shared set.
+	if err := s.Resolved(t.Context(), "quiet-wren", "evil.example", answers); err != nil {
+		t.Fatalf("Resolved: %v", err)
+	}
+	if got := run(t, "nft", "list", "set", "inet", "shard", shared); !strings.Contains(got, "203.0.113.7") {
+		t.Errorf("the shared set does not hold the address a second name holds:\n%s", got)
+	}
+
+	// A second Ensure rewrites the table, and the set keeps what the sandbox resolved.
+	if err := s.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if got := run(t, "nft", "list", "set", "inet", "shard", set); !strings.Contains(got, "203.0.113.7") {
+		t.Errorf("the set lost its lookup to a second Ensure:\n%s", got)
+	}
 }
 
 // The mapping Sysbox CE hands every container; the test only needs one that is not the host's.

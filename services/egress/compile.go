@@ -175,7 +175,7 @@ func (s *Service) Chains(ctx context.Context) ([]network.Chain, error) {
 			continue
 		}
 
-		chain := network.Chain{Address: sb.Address.Addr(), Policy: sb.Policy != ""}
+		chain := network.Chain{ID: sb.ID, Address: sb.Address.Addr(), Policy: sb.Policy != ""}
 		if !chain.Policy {
 			chains = append(chains, chain)
 
@@ -263,17 +263,17 @@ func (s *Service) compile(ctx context.Context, rule EffectiveRule) (network.Comp
 	case models.DestinationGroup:
 		compiled.Prefixes = slices.Clone(network.Groups[rule.Destination.Value])
 	case models.DestinationDomain:
-		// A wildcard is a shape, not a name: only the proxy can match it, like a suffix.
+		// The chain matches a name through the sandbox's own lookups, never an address the host resolved, which a shared address would open to every name on it.
+		compiled.Host = rule.Destination.Value
 		if strings.Contains(rule.Destination.Value, "*") {
 			break
 		}
-		prefixes, err := s.resolve(ctx, rule.Destination.Value)
-		if err != nil {
+		// A name that does not resolve is still refused, as it always was, so a typo never lands in a policy.
+		if _, err := s.resolve(ctx, rule.Destination.Value); err != nil {
 			return network.Compiled{}, err
 		}
-		compiled.Prefixes = prefixes
 	case models.DestinationDomainSuffix:
-		// The proxy matches a suffix by name; the chain sees addresses, so the web ports never reach it.
+		compiled.Host, compiled.Suffix = rule.Destination.Value, true
 	default:
 		return network.Compiled{}, fmt.Errorf("the host cannot enforce a %s rule", rule.Destination.Kind)
 	}

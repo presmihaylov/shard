@@ -29,6 +29,8 @@ type Flow struct {
 type Verdict struct {
 	Allow bool
 	Rule  string
+	// Name is what the guest resolved the destination from, when a name rule decided.
+	Name string
 }
 
 const (
@@ -89,6 +91,13 @@ func (f Flow) drop(rule string) Drop {
 	return Drop{Time: time.Now().UTC(), Guest: f.Guest, Destination: f.Destination.Addr(), Protocol: f.Protocol, Port: int(f.Destination.Port()), Rule: rule}
 }
 
+func (f Flow) judged(v Verdict) Drop {
+	d := f.drop(v.Rule)
+	d.Name, d.Allowed = v.Name, v.Allow
+
+	return d
+}
+
 // forwardTCP rules on a SYN the guest sent off the address: a no is silent, like the host chains, and a yes dials the host before the guest sees a SYN-ACK.
 func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 	flow := flowOf(r.ID(), "tcp")
@@ -107,7 +116,7 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 	}
 	v := s.cfg.Judge(flow)
 	if !v.Allow {
-		l.report(flow.drop(v.Rule))
+		l.report(flow.judged(v))
 		r.Complete(false)
 
 		return
@@ -117,6 +126,9 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 		r.Complete(false)
 
 		return
+	}
+	if v.Name != "" {
+		l.report(flow.judged(v))
 	}
 	go l.spliceTCP(r, flow)
 }
@@ -172,7 +184,7 @@ func (s *Stack) forwardUDP(r *udp.ForwarderRequest) bool {
 	}
 	v := s.cfg.Judge(flow)
 	if !v.Allow {
-		l.report(flow.drop(v.Rule))
+		l.report(flow.judged(v))
 
 		return true
 	}

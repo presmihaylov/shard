@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/netstack"
 )
 
@@ -19,6 +20,7 @@ type Addresses struct {
 	egress  EgressSource
 	report  func(format string, v ...any)
 	judge   Judge
+	names   *Names
 	// ensure serializes compile and apply, so an older snapshot never lands after a newer one; the host Service has the same lock.
 	ensure sync.Mutex
 }
@@ -35,7 +37,9 @@ func NewAddresses(cfg Config) (*Addresses, error) {
 		return nil, err
 	}
 
-	return &Addresses{pool: p, subnet: cfg.Subnet, gateway: gateway, egress: cfg.Egress, report: cfg.Report, judge: Judge{Floor: cfg.Floor}}, nil
+	names := &Names{}
+
+	return &Addresses{pool: p, subnet: cfg.Subnet, gateway: gateway, egress: cfg.Egress, report: cfg.Report, judge: Judge{Floor: cfg.Floor, Names: names}, names: names}, nil
 }
 
 // Gateway is the one address the stack answers for.
@@ -43,6 +47,16 @@ func (a *Addresses) Gateway() netip.Addr { return a.gateway }
 
 // Judge is what the stack asks about a flow off its address, and it answers with the chains the last apply compiled.
 func (a *Addresses) Judge(f netstack.Flow) netstack.Verdict { return a.judge.Judge(f) }
+
+// Resolved keeps a sandbox's answers, which the judge reads per flow, so nothing else needs to change.
+func (a *Addresses) Resolved(_ context.Context, id, name string, answers []dns.Answer) error {
+	return a.names.Record(id, name, answers, a.judge.Floor)
+}
+
+// Names is every unexpired name sandbox id resolved addr from.
+func (a *Addresses) Names(id string, addr netip.Addr) []string {
+	return a.names.Lookup(id, addr)
+}
 
 // Fronted is what the stack asks before it redirects a guest's 80 and 443 onto the proxy.
 func (a *Addresses) Fronted(guest netip.Addr) bool { return a.judge.Fronted(guest) }
@@ -96,6 +110,7 @@ func (a *Addresses) apply(ctx context.Context) error {
 	defer a.ensure.Unlock()
 	if a.egress == nil {
 		a.judge.Apply(nil)
+		a.names.Retain(nil)
 
 		return nil
 	}
@@ -104,6 +119,7 @@ func (a *Addresses) apply(ctx context.Context) error {
 		return fmt.Errorf("compile the egress chains: %w", err)
 	}
 	a.judge.Apply(chains)
+	a.names.Retain(chains)
 	if held != nil {
 		return held
 	}

@@ -84,6 +84,10 @@ type Service struct {
 
 	// ensure serializes the whole-host render: the daemon owns the ruleset, so one process is all of it.
 	ensure sync.Mutex
+	// names is what each sandbox resolved; applied and sets are the chains and name sets the kernel holds, under ensure.
+	names   *Names
+	applied []Chain
+	sets    namedSets
 
 	firewall sync.Mutex
 	// zoned is the firewalld zone made by this process, which a reload keeps.
@@ -106,7 +110,7 @@ func New(cfg Config, manager *netns.Manager) (*Service, error) {
 		return nil, err
 	}
 
-	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway}, nil
+	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway, names: &Names{}}, nil
 }
 
 // normalise applies the defaults and refuses a subnet no sandbox could be addressed from.
@@ -199,10 +203,14 @@ func (s *Service) Ensure(ctx context.Context) error {
 		return err
 	}
 
-	ruleset := s.ruleset(chains, leases)
+	now := s.names.clock()
+	sets := s.namedSets(chains, s.names.snapshot(), now)
+	ruleset := s.ruleset(chains, leases, sets, now)
 	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
 		return refused(err, ruleset)
 	}
+	s.applied, s.sets = chains, sets.loaded(now)
+	s.names.Retain(chains)
 	if held != nil {
 		return held
 	}

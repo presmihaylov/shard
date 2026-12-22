@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/secret"
@@ -31,9 +32,6 @@ const (
 	// maxPorts bounds what a range expands to, so a rule cannot turn into a set nft chokes on.
 	maxPorts = 1024
 )
-
-// webPorts is what a domain rule may name: the proxy speaks HTTP and TLS and nothing else.
-var webPorts = []int{80, 443}
 
 // GroupAny is every address, and GroupDNS asks for DNS outright, for a policy that names no host to imply it.
 const (
@@ -264,17 +262,16 @@ func validDestination(rule models.Rule) error {
 		if err := validHostValue(dest); err != nil {
 			return err
 		}
-		// A name is enforced through the proxy, which speaks HTTP and TLS: on any other port it would be an address guess.
+		// The proxy matches a name on the web ports and the host chains on any other through the sandbox's own lookups, which are tcp connects.
 		if rule.Protocol != "tcp" {
 			return fmt.Errorf("a %s rule is tcp only, got %q", dest.Kind, rule.Protocol)
 		}
 		if len(rule.Ports) == 0 {
-			return fmt.Errorf("a %s rule names ports 80 and 443 only, got none: without one it would open every tcp port", dest.Kind)
+			return fmt.Errorf("a %s rule names its tcp ports, got none: without one it would open every tcp port", dest.Kind)
 		}
-		for _, port := range rule.Ports {
-			if !slices.Contains(webPorts, port) {
-				return fmt.Errorf("a %s rule may name ports 80 and 443 only, got %d: a raw port takes an address or a prefix", dest.Kind, port)
-			}
+		// The host sends every tcp 53 a policy sandbox opens to its own resolver, so no name rule could reach it.
+		if slices.Contains(rule.Ports, dns.Port) {
+			return fmt.Errorf("a %s rule cannot name tcp %d, which goes to shard's resolver", dest.Kind, dns.Port)
 		}
 
 		return nil
@@ -326,12 +323,12 @@ func ParseRule(action models.Action, text string) (models.Rule, error) {
 		rule.Ports = parsed
 	}
 
-	// A name rule with no port is the web, which is all a name rule may name anyway.
+	// A name rule with no port is the web, where the proxy reads the name in each request.
 	if named(rule.Destination.Kind) && rule.Protocol == "" {
 		rule.Protocol = "tcp"
 	}
 	if named(rule.Destination.Kind) && rule.Protocol == "tcp" && len(rule.Ports) == 0 {
-		rule.Ports = slices.Clone(webPorts)
+		rule.Ports = slices.Clone(network.WebPorts)
 	}
 
 	if err := validRule(rule); err != nil {

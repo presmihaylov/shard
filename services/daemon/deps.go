@@ -26,6 +26,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/runsc"
 	"github.com/presmihaylov/shard/pkg/vz"
 	"github.com/presmihaylov/shard/pkg/vzshim"
+	"github.com/presmihaylov/shard/services/broker"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
@@ -114,6 +115,8 @@ func (d *deps) resolvers() []netip.Addr {
 type hostNetwork interface {
 	sandbox.Network
 	Gateway() netip.Addr
+	broker.Names
+	egress.Names
 }
 
 // front is where the proxy and the resolver listen: the bridge gateway on Linux, the userspace stack on a VM host.

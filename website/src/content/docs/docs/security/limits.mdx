@@ -104,8 +104,8 @@ For the defaults of each bound on each provider, see [Resource bounds by provide
 
 - **Inbound only through a forwarded port.** Nothing outside can open a connection into a sandbox unless `shard port add` forwards a host port to it. A forward carries TCP only, and reaches the program only where it listens on the sandbox's `127.0.0.1` or on every interface.
 - **No IPv6.** A sandbox gets one IPv4 address, and the host drops every IPv6 packet it sends.
-- **A name rule covers only TCP ports 80 and 443.** For any other port, write an address rule.
-- **Names resolve when the rules are applied.** The host resolves each name rule to its addresses when it writes the rules. If a host's addresses change, store the policy again.
+- **A name rule on a port other than 80 and 443 needs the sandbox's own lookup.** It matches only an address the sandbox resolved through shard's resolver, for at most an hour after the answer. A program that dials a fixed address, or keeps an address longer than its TTL, gets no match: write an address rule for it.
+- **A name rule names TCP ports only.** A name rule on UDP is refused.
 - **The log does not record every drop.** A packet dropped by another firewall rule on the server leaves no record. On Linux, the host logs at most 2 drops a second for each rule of a sandbox, with a burst of 10.
 - **A client that pins a certificate refuses the proxy.** The proxy reads HTTPS using its own certificate authority. Java, and Rust built with `webpki-roots`, need an extra step to trust it.
 
