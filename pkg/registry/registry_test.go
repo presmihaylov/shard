@@ -419,6 +419,25 @@ func TestPullRefusesADotDotSegment(t *testing.T) {
 	}
 }
 
+func TestPullRefusesADigestThatIsNotSHA256(t *testing.T) {
+	server, ref := servedImage(t, "app:1.0", map[string]string{"/etc/hostname": "box"})
+	store := openStore(t, server)
+
+	byDigest := ref[:strings.LastIndex(ref, ":")] + "@sha512:" + strings.Repeat("ab", 64)
+	_, err := store.Pull(t.Context(), byDigest, nil)
+	if !errors.Is(err, registry.ErrBadReference) || !strings.Contains(err.Error(), "not sha256") {
+		t.Fatalf("got %v, want a sha512 digest refused as ErrBadReference", err)
+	}
+
+	images, err := store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(images) != 0 {
+		t.Errorf("the index holds %v after a refused pull, want nothing", images)
+	}
+}
+
 func TestPullRefusesAReferenceThatDoesNotParse(t *testing.T) {
 	store := openStore(t, nil)
 

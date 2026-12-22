@@ -675,5 +675,10 @@ func parseRef(ref string) (name.Reference, error) {
 		}
 	}
 
+	// The store files a manifest under its sha256 whatever the reference names, so another algorithm would index a blob it never wrote.
+	if digest, ok := parsed.(name.Digest); ok && !strings.HasPrefix(digest.DigestStr(), "sha256:") {
+		return nil, fmt.Errorf("%w: the reference %q names a digest that is not sha256", ErrBadReference, ref)
+	}
+
 	return parsed, nil
 }
