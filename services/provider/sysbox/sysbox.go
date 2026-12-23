@@ -267,7 +267,7 @@ func (p *Provider) recreate(ctx context.Context, id, dir string, b bundle.Bundle
 	}
 
 	// A cgroup a killed container left behind would carry its counters into the new run.
-	if err := cgroup.Remove(cgroupDir(p.cgroupRoot, id)); err != nil {
+	if err := cgroup.RemoveTree(cgroupDir(p.cgroupRoot, id)); err != nil {
 		return fmt.Errorf("sweep the cgroup of sandbox %s: %w", id, err)
 	}
 
@@ -473,7 +473,7 @@ func (p *Provider) Remove(ctx context.Context, id string) error {
 	}
 
 	// runc drops the cgroup of a sandbox it holds; a killed one leaves it, and its counters, behind.
-	if err := cgroup.Remove(cgroupDir(p.cgroupRoot, id)); err != nil {
+	if err := cgroup.RemoveTree(cgroupDir(p.cgroupRoot, id)); err != nil {
 		return fmt.Errorf("sweep the cgroup of sandbox %s: %w", id, err)
 	}
 
