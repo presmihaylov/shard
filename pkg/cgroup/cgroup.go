@@ -234,6 +234,27 @@ func Remove(dir string) error {
 	return nil
 }
 
+// RemoveTree drops a cgroup and the empty child cgroups a sandbox's own init made inside it, deepest first.
+func RemoveTree(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the cgroup %s: %w", dir, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if err := RemoveTree(filepath.Join(dir, entry.Name())); err != nil {
+			return err
+		}
+	}
+
+	return Remove(dir)
+}
+
 func write(dir, file, value string) error {
 	path := filepath.Join(dir, file)
 
