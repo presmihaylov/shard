@@ -71,6 +71,7 @@ pkg/runc/                  the runc command line, which sysbox-runc shares
 pkg/firecracker/           the firecracker binary and its API socket
 pkg/registry/              OCI registry transport
 pkg/netns/                 netns, veth, bridge, NAT rules
+pkg/conntrack/             the kernel's connection tracking table, over netlink
 pkg/store/                 atomic file write, the daemon singleton lock
 pkg/proxy/                 intercepting HTTP and TLS proxy
 pkg/reflink/               one clone by reference, and whether a directory's filesystem does it
