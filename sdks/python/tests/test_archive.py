@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import io
 import itertools
+import ntpath
 import os
+import posixpath
 import stat
 import tarfile
 from pathlib import Path
@@ -93,6 +95,12 @@ def test_setid_dropped_sticky_kept(tmp_path: Path) -> None:
         ("top/../evil", "a .. component"),
         ("/top/evil", "an absolute name"),
         ("other/evil", "it is not under top"),
+        ("top/a/..\\..\\evil", "a .. component"),
+        ("top/a\\b/..\\..\\evil", "a .. component"),
+        ("top/C:\\Windows\\evil", "a drive letter"),
+        ("top/C:evil", "a drive letter"),
+        ("top/\\\\server\\share\\evil", "an absolute name"),
+        ("top/\\evil", "an absolute name"),
     ],
 )
 def test_names_refused(tmp_path: Path, name: str, reason: str) -> None:
@@ -100,10 +108,110 @@ def test_names_refused(tmp_path: Path, name: str, reason: str) -> None:
     assert not (tmp_path / "evil").exists()
 
 
-@pytest.mark.parametrize("target", ["/etc/passwd", "../outside", "a/../../outside"])
+def test_refused_windows_name_makes_nothing(tmp_path: Path) -> None:
+    dst = refused(tmp_path, tar(entry("top/a/b\\..\\..\\..\\evil/f", data=b"x")), "a .. component")
+    assert list(dst.iterdir()) == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dst"]
+
+
+def test_nul_in_a_long_name_refused(tmp_path: Path) -> None:
+    refused(tmp_path, top(entry("top/" + "a" * 120 + "\0evil", data=b"x")), "a NUL byte")
+
+
+def test_nested_folder_still_unpacks(tmp_path: Path) -> None:
+    colon = [] if os.name == "nt" else [entry("top/a/b/at 10:00.log", data=b"c")]
+    dst = unpacked(
+        tmp_path,
+        top(entry("top/a/b/c.txt", data=b"deep"), *colon, entry("top/a/l", tarfile.SYMTYPE, link="b/../b/c.txt")),
+    )
+    assert (dst / "a" / "b" / "c.txt").read_bytes() == b"deep"
+    assert (dst / "a" / "l").read_bytes() == b"deep"
+    assert colon == [] or (dst / "a" / "b" / "at 10:00.log").read_bytes() == b"c"
+
+
+_BACKSLASH = "a backslash, which Windows reads as a separator"
+_COLON = "a colon, which Windows reads as a drive or a stream"
+
+
+@pytest.mark.parametrize(
+    ("name", "windows", "posix"),
+    [
+        ("a/b/c.txt", None, None),
+        ("a\\b", _BACKSLASH, None),
+        ("a/b:c", _COLON, None),
+        ("a/C:\\x", _BACKSLASH, None),
+        ("C:x", "a drive letter", "a drive letter"),
+        ("\\\\server\\share", "an absolute name", "an absolute name"),
+        ("a/..\\b", "a .. component", "a .. component"),
+        ("a\0b", "a NUL byte", "a NUL byte"),
+    ],
+)
+def test_windows_path_syntax(name: str, windows: str | None, posix: str | None) -> None:
+    assert _archive._hostile(name, ntpath) == windows
+    assert _archive._hostile(name, posixpath) == posix
+
+
+@pytest.mark.parametrize(
+    ("root", "at", "want"),
+    [
+        ("C:\\dst", "C:\\dst", True),
+        ("C:\\dst", "C:\\dst\\a\\b", True),
+        ("C:\\dst", "c:\\DST\\a", True),
+        ("C:\\dst\\", "C:\\dst\\a", True),
+        ("C:\\", "C:\\a", True),
+        ("C:\\dst", "C:\\dst-evil\\x", False),
+        ("C:\\dst", "C:\\dst\\..\\evil", False),
+        ("C:\\dst", "D:\\dst\\a", False),
+        ("C:\\dst", "\\\\server\\share\\dst\\a", False),
+    ],
+)
+def test_inside_on_windows(root: str, at: str, want: bool) -> None:
+    assert _archive._inside(root, at, ntpath) is want
+
+
+def test_inside_on_posix() -> None:
+    assert _archive._inside("/dst", "/dst/a", posixpath)
+    assert not _archive._inside("/dst", "/DST/a", posixpath)
+    assert not _archive._inside("/dst", "/dst-evil/a", posixpath)
+    assert _archive._inside("/", "/a", posixpath)
+
+
+@pytest.mark.parametrize("name", ["..\\..\\evil", "C:\\evil", "\\\\server\\share\\evil", "a\\..\\..\\evil"])
+def test_windows_join_of_a_hostile_name_lands_outside(name: str) -> None:
+    assert not _archive._inside("C:\\dst", ntpath.join("C:\\dst", name), ntpath)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/etc/passwd",
+        "../outside",
+        "a/../../outside",
+        "..\\outside",
+        "a\\../..\\outside",
+        "C:\\Windows",
+        "\\\\server\\share",
+    ],
+)
 def test_symlink_that_leaves(tmp_path: Path, target: str) -> None:
     dst = refused(tmp_path, top(entry("top/link", tarfile.SYMTYPE, link=target)), "which leaves the destination")
     assert not (dst / "link").is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "windows", "posix"),
+    [
+        ("a/l", "..\\b", False, False),
+        ("a/l", "..\\..\\x", True, True),
+        ("l", "c:x", True, True),
+        ("l", "\\x", True, True),
+        ("l", "ab:c", True, False),
+        ("a/l", "b/c", False, False),
+    ],
+)
+def test_symlink_target_on_each_host(name: str, target: str, windows: bool, posix: bool) -> None:
+    assert _archive._leaves(name, target, ntpath) is windows
+    assert _archive._leaves(name, target, posixpath) is posix
 
 
 def test_symlink_chain_confined(tmp_path: Path) -> None:
@@ -132,7 +240,7 @@ def test_hard_link_to_a_file_it_wrote(tmp_path: Path) -> None:
     assert os.path.samefile(dst / "a", dst / "b")
 
 
-@pytest.mark.parametrize("link", ["top/missing", "/etc/passwd", "top/../x"])
+@pytest.mark.parametrize("link", ["top/missing", "/etc/passwd", "top/../x", "top/..\\..\\x"])
 def test_hard_link_refused(tmp_path: Path, link: str) -> None:
     refused(tmp_path, top(entry("top/b", tarfile.LNKTYPE, link=link)), "not a file earlier in the archive")
 
