@@ -12,6 +12,7 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
+	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/secret"
 )
@@ -152,7 +153,12 @@ func (s *Stores) SetPolicy(ctx context.Context, name string, req PolicyRequest) 
 		return PolicyView{Policy: policy, DNS: dnsState(policy)}, nil
 	}
 
-	if err := s.reapplyAll(ctx); err != nil {
+	err = s.reapplyAll(ctx)
+	var uncut *network.UncutError
+	if errors.As(err, &uncut) {
+		return PolicyView{}, &CauseError{Text: fmt.Sprintf("policy %s is stored and the host enforces it, but flows its holders had open were not cut", name), Err: err}
+	}
+	if err != nil {
 		return PolicyView{}, &CauseError{Text: fmt.Sprintf("policy %s is stored, but the host still enforces the rules it had", name), Err: err}
 	}
 

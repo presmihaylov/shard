@@ -11,6 +11,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/image"
+	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/secret"
@@ -49,6 +50,30 @@ func heldBy(t *testing.T, records []models.Sandbox) (*sandbox.Stores, *fakePolic
 	repo := &fakeRepo{r: &recorder{}, left: records}
 
 	return sandbox.NewStores(sandbox.StoresConfig{Repo: repo, Policies: policies}), policies
+}
+
+// reapplying is the host network a policy edit puts the rules on through, and answers err.
+type reapplying struct{ err error }
+
+func (r reapplying) ReapplyAll(context.Context) error { return r.err }
+
+// An edit the host took says so, though the flows its holders had open were not cut.
+func TestSetPolicySaysTheHostEnforcesItWhenOnlyTheCutFails(t *testing.T) {
+	uncut := &network.UncutError{Err: errors.New("netlink: no buffer space")}
+	repo := &fakeRepo{r: &recorder{}, left: []models.Sandbox{{ID: "sb-1", Policy: "web"}}}
+	stores := sandbox.NewStores(sandbox.StoresConfig{
+		Repo: repo, Policies: &fakePolicies{}, Compiler: fakeCompiler{},
+		Network: func() (sandbox.Reapplier, error) { return reapplying{err: uncut}, nil },
+	})
+
+	_, err := stores.SetPolicy(context.Background(), "web", sandbox.PolicyRequest{Rules: []sandbox.RuleText{{Action: "allow", Rule: "203.0.113.0/24"}}})
+	if !errors.Is(err, uncut) {
+		t.Fatalf("SetPolicy answered %v, want the cut's own error", err)
+	}
+	public, ok := sandbox.PublicText(err)
+	if !ok || !strings.Contains(public, "the host enforces it") || strings.Contains(public, "netlink") {
+		t.Errorf("the edit tells the caller %q, want that the host enforces the new rules and no netlink detail", public)
+	}
 }
 
 func TestPolicyShowNamesTheSandboxesThatHoldIt(t *testing.T) {

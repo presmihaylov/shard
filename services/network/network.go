@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/conntrack"
 	"github.com/presmihaylov/shard/pkg/netns"
 )
 
@@ -88,6 +90,10 @@ type Service struct {
 	names   *Names
 	applied []Chain
 	sets    namedSets
+	// uncut is every address whose open flows the rules in the kernel have yet to judge, under ensure.
+	uncut []netip.Addr
+	// forget deletes what the kernel tracks from the addresses; a test swaps it.
+	forget func(ctx context.Context, sources []netip.Addr) error
 
 	firewall sync.Mutex
 	// zoned is the firewalld zone made by this process, which a reload keeps.
@@ -110,7 +116,7 @@ func New(cfg Config, manager *netns.Manager) (*Service, error) {
 		return nil, err
 	}
 
-	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway, names: &Names{}}, nil
+	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway, names: &Names{}, forget: conntrack.DeleteFrom}, nil
 }
 
 // normalise applies the defaults and refuses a subnet no sandbox could be addressed from.
@@ -168,6 +174,11 @@ func (s *Service) Bridge() string { return s.cfg.Bridge }
 
 // Ensure builds the host side and replaces the whole ruleset from the records, so it is idempotent.
 func (s *Service) Ensure(ctx context.Context) error {
+	return s.ensureCutting(ctx)
+}
+
+// ensureCutting is Ensure that also cuts the open flows of fresh, an address whose sandbox is about to run.
+func (s *Service) ensureCutting(ctx context.Context, fresh ...netip.Addr) error {
 	// Two verbs at once would race read against apply, and the older render could land last.
 	s.ensure.Lock()
 	defer s.ensure.Unlock()
@@ -209,13 +220,75 @@ func (s *Service) Ensure(ctx context.Context) error {
 	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
 		return refused(err, ruleset)
 	}
-	s.applied, s.sets = chains, sets.loaded(now)
+	s.sets = sets.loaded(now)
 	s.names.Retain(chains)
+	if err := s.settle(ctx, chains, fresh); err != nil {
+		return err
+	}
 	if held != nil {
 		return held
 	}
 
 	return nil
+}
+
+// UncutError is an apply the kernel took whose open flows it could not cut: they ride the old rules until an apply cuts them.
+type UncutError struct {
+	Addrs []netip.Addr
+	Err   error
+}
+
+func (e *UncutError) Error() string {
+	return fmt.Sprintf("the host enforces the new rules, but the open flows of %v still ride the old ones until the next apply cuts them: %v", e.Addrs, e.Err)
+}
+
+func (e *UncutError) Unwrap() error { return e.Err }
+
+// settle records the chains the kernel now holds, then cuts the open flows of every address they changed and of fresh.
+func (s *Service) settle(ctx context.Context, chains []Chain, fresh []netip.Addr) error {
+	// The first apply of a process changes every chain, since what the kernel held before it is unknown.
+	s.uncut = merged(s.uncut, changed(s.applied, chains), fresh)
+	s.applied = chains
+	if len(s.uncut) == 0 {
+		return nil
+	}
+	if err := s.forget(ctx, s.uncut); err != nil {
+		return &UncutError{Addrs: slices.Clone(s.uncut), Err: err}
+	}
+	s.uncut = nil
+
+	return nil
+}
+
+// changed is every address whose chain the new rules add, drop or rewrite, which takes in an address passed to another sandbox.
+func changed(before, after []Chain) []netip.Addr {
+	was := make(map[netip.Addr]Chain, len(before))
+	for _, chain := range before {
+		was[chain.Address] = chain
+	}
+
+	var addrs []netip.Addr
+	for _, chain := range after {
+		old, found := was[chain.Address]
+		delete(was, chain.Address)
+		if found && reflect.DeepEqual(old, chain) {
+			continue
+		}
+		addrs = append(addrs, chain.Address)
+	}
+	for addr := range was {
+		addrs = append(addrs, addr)
+	}
+
+	return merged(addrs)
+}
+
+// merged is every address of the lists once, sorted.
+func merged(lists ...[]netip.Addr) []netip.Addr {
+	all := slices.Concat(lists...)
+	slices.SortFunc(all, netip.Addr.Compare)
+
+	return slices.Compact(all)
 }
 
 func (s *Service) chains(ctx context.Context) ([]Chain, *HeldChains, error) {
@@ -266,8 +339,8 @@ func (s *Service) Allocate(ctx context.Context, id string) (models.NetworkSpec, 
 		return models.NetworkSpec{}, err
 	}
 
-	// The lease goes first, so the ruleset Ensure renders pins the port before the guest sends a frame.
-	if err := heldFor(s.Ensure(ctx), id); err != nil {
+	// The lease goes first, so the ruleset pins the port before the guest sends a frame; the cut drops what the address still tracks from an earlier run.
+	if err := heldFor(s.ensureCutting(ctx, address), id); err != nil {
 		return models.NetworkSpec{}, errors.Join(err, s.undo(ctx, id, held))
 	}
 
