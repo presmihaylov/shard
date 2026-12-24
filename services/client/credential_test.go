@@ -470,13 +470,13 @@ func TestTheSavedKeyMatchesItsServerWhateverTheSpelling(t *testing.T) {
 	}
 }
 
-// A refusal names the saved remote with its password hidden, as url.URL.Redacted prints it. (SHARD-657)
-func TestARefusalHidesThePasswordOfTheSavedRemote(t *testing.T) {
+// A refusal names the saved remote and the one asked for, each with its user info hidden. (SHARD-657)
+func TestARefusalHidesTheUserInfoOfBothRemotes(t *testing.T) {
 	noRemoteEnv(t)
 
-	_, err := client.NewRemoteFromEnv("https://other.example.com", client.Config{Remote: "https://user:" + leakKey + "@shard.example.com", APIKey: "saved-key"})
-	if err == nil || strings.Contains(err.Error(), leakKey) || !strings.Contains(err.Error(), "shard.example.com") {
-		t.Errorf("NewRemoteFromEnv returned %v, want the saved remote in it and never its password", err)
+	_, err := client.NewRemoteFromEnv("https://"+leakKey+"@other.example.com", client.Config{Remote: "https://user:" + leakKey + "@shard.example.com", APIKey: "saved-key"})
+	if err == nil || strings.Contains(err.Error(), leakKey) || !strings.Contains(err.Error(), "https://xxxxx@shard.example.com") || !strings.Contains(err.Error(), "https://xxxxx@other.example.com") {
+		t.Errorf("NewRemoteFromEnv returned %v, want both remotes in it and never their user info", err)
 	}
 }
 
@@ -525,5 +525,55 @@ func TestReadCAWithNoFileIsNone(t *testing.T) {
 	ca, err := client.ReadCA("https://shard.example.com", "")
 	if err != nil || ca != nil {
 		t.Errorf("ReadCA with no file answered %d bytes and %v, want none", len(ca), err)
+	}
+}
+
+// A remote's user info never reaches an error or a log line, whether the token sits in the password or in the user name.
+func TestRedactedHidesTheUserInfo(t *testing.T) {
+	for remote, want := range map[string]string{
+		"https://user:" + leakKey + "@shard.example.com": "https://xxxxx@shard.example.com",
+		"https://" + leakKey + "@shard.example.com:8443": "https://xxxxx@shard.example.com:8443",
+		"https://shard.example.com":                      "https://shard.example.com",
+		"https://user:" + leakKey + "@shard example.com": "xxxxx@shard example.com",
+		"no url at all": "no url at all",
+	} {
+		if got := client.Redacted(remote); got != want {
+			t.Errorf("Redacted(%q) = %q, want %q", remote, got, want)
+		}
+	}
+}
+
+// Every error a remote with user info earns names it with that hidden: a bad url, a CA on http, a failed call, and the client itself.
+func TestARemoteWithUserInfoNeverPrintsIt(t *testing.T) {
+	noRemoteEnv(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closed := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	var said []string
+	for _, remote := range []string{"ftp://user:" + leakKey + "@shard.example.com", "https://user:" + leakKey + "@shard example.com"} {
+		_, err := client.NewRemote(remote, "key-token", nil)
+		said = append(said, fmt.Sprint(err))
+	}
+	_, err = client.NewRemote("http://user:"+leakKey+"@"+closed, "key-token", []byte("any certificate"))
+	said = append(said, fmt.Sprint(err))
+	_, err = client.ReadCA("http://"+leakKey+"@"+closed, filepath.Join(t.TempDir(), "ca.pem"))
+	said = append(said, fmt.Sprint(err))
+	c, err := client.NewRemote("http://user:"+leakKey+"@"+closed, "key-token", nil)
+	if err != nil {
+		t.Fatalf("NewRemote: %v", err)
+	}
+	_, err = c.Version(t.Context())
+	said = append(said, fmt.Sprint(err), fmt.Sprint(c))
+
+	for _, line := range said {
+		if line == "<nil>" || strings.Contains(line, leakKey) {
+			t.Errorf("said %q, want an error without the user info", line)
+		}
 	}
 }

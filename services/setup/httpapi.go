@@ -65,7 +65,8 @@ func CheckListen(address string) error {
 	if ap.Addr().Zone() != "" {
 		return fmt.Errorf("%s names an IPv6 zone, which a client URL cannot carry; name an address without one", address)
 	}
-	if ap.Addr().IsUnspecified() {
+	// net.Listen takes [::ffff:0.0.0.0] for a wildcard, and IsUnspecified says so only once it is unmapped.
+	if ap.Addr().Unmap().IsUnspecified() {
 		return fmt.Errorf("%s listens on every network, and the HTTP API serves plain HTTP; name one address, such as %s or a VPN address", address, serve.DefaultListen)
 	}
 	if ap.Port() < lowestPort {

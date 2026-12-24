@@ -120,17 +120,25 @@ func called(calls []string, prefix string) int {
 
 func TestCheckListen(t *testing.T) {
 	for address, want := range map[string]string{
-		"127.0.0.1:7850":       "",
-		"100.64.0.5:9000":      "",
-		"[fd7a::1]:7850":       "",
-		"[fe80::1%eth0]:7850":  "[fe80::1%eth0]:7850 names an IPv6 zone, which a client URL cannot carry; name an address without one",
-		"localhost:7850":       `"localhost:7850" is not an IP address and port, such as 127.0.0.1:7850`,
-		"127.0.0.1":            `"127.0.0.1" is not an IP address and port, such as 127.0.0.1:7850`,
-		"0.0.0.0:7850":         "0.0.0.0:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
-		"[::]:7850":            "[::]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
-		"127.0.0.1:80":         "port 80 needs root, and shard serve runs without it; choose a port from 1024 up",
-		"127.0.0.1:1024":       "",
-		"127.0.0.1:2376 extra": `"127.0.0.1:2376 extra" is not an IP address and port, such as 127.0.0.1:7850`,
+		"127.0.0.1:7850":             "",
+		"100.64.0.5:9000":            "",
+		"[fd7a::1]:7850":             "",
+		"[fe80::1%eth0]:7850":        "[fe80::1%eth0]:7850 names an IPv6 zone, which a client URL cannot carry; name an address without one",
+		"localhost:7850":             `"localhost:7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		"127.0.0.1":                  `"127.0.0.1" is not an IP address and port, such as 127.0.0.1:7850`,
+		"0.0.0.0:7850":               "0.0.0.0:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::]:7850":                  "[::]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::ffff:0.0.0.0]:7850":      "[::ffff:0.0.0.0]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::ffff:0:0]:7850":          "[::ffff:0:0]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[0:0:0:0:0:0:0:0]:7850":     "[0:0:0:0:0:0:0:0]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::ffff:0.0.0.0%eth0]:7850": "[::ffff:0.0.0.0%eth0]:7850 names an IPv6 zone, which a client URL cannot carry; name an address without one",
+		"0.0.0.0%eth0:7850":          `"0.0.0.0%eth0:7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		":7850":                      `":7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		"0:7850":                     `"0:7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		"[::ffff:127.0.0.1]:7850":    "",
+		"127.0.0.1:80":               "port 80 needs root, and shard serve runs without it; choose a port from 1024 up",
+		"127.0.0.1:1024":             "",
+		"127.0.0.1:2376 extra":       `"127.0.0.1:2376 extra" is not an IP address and port, such as 127.0.0.1:7850`,
 	} {
 		err := CheckListen(address)
 		if want == "" && err != nil || want != "" && (err == nil || err.Error() != want) {

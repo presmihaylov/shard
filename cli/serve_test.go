@@ -431,3 +431,15 @@ func TestALocalOnlyVerbUnderARemoteFailsBeforeItDials(t *testing.T) {
 
 	accepted.none(t)
 }
+
+// The refusal names the remote, so a token in its user info would otherwise land in the error.
+func TestALocalOnlyVerbUnderARemoteHidesItsUserInfo(t *testing.T) {
+	noRemoteEnv(t)
+	for _, args := range [][]string{{"daemon"}, {"info"}} {
+		app := App{Version: "test", Root: t.TempDir(), Remote: "https://user:" + leakKey + "@shard.example.com", Out: io.Discard}
+		err := app.Run(t.Context(), args)
+		if err == nil || strings.Contains(err.Error(), leakKey) || !strings.Contains(err.Error(), "https://xxxxx@shard.example.com") {
+			t.Errorf("shard %s under a remote with user info returned %v, want the remote with its user info hidden", args[0], err)
+		}
+	}
+}
