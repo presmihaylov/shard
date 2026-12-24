@@ -212,28 +212,31 @@ func (m *Manager) place(ctx context.Context, hole Hole, chain string, listed [][
 		return m.moveAtOnce(ctx, hole, chain, rules, listed, ours, end)
 	}
 
-	// Without iptables-restore: a copy behind the catch-all carries nothing, so the old copies go first, which
-	// shuts a copy still ahead of it until its replacement is in; otherwise the new ones go in first, ahead of
-	// the old ones' delete, so the bridge is never shut.
-	if len(ours) != 0 && ours[len(ours)-1] >= end {
-		if err := m.drop(ctx, hole.Marker, listed, ours); err != nil {
-			return err
+	// Without iptables-restore the move is command by command, and no step drops an accept a packet still
+	// reaches before its replacement is in: a copy behind the catch-all carries nothing, so it goes first,
+	// the new copies go in ahead of the catch-all, and the old live copies go last. -D drops the first copy
+	// that matches, so a shadowed copy whose twin is still live cannot be dropped alone: then nothing changes.
+	var live, dead []int
+	for _, at := range ours {
+		if at < end {
+			live = append(live, at)
+		} else {
+			dead = append(dead, at)
 		}
-		before := 0
-		for _, at := range ours {
-			if at < end {
-				before++
-			}
-		}
-
-		return m.insert(ctx, hole, rules, end-before, len(listed)-len(ours))
 	}
-
-	if err := m.insert(ctx, hole, rules, end, len(listed)); err != nil {
+	for _, at := range dead {
+		if slices.ContainsFunc(live, func(other int) bool { return slices.Equal(listed[other], listed[at]) }) {
+			return fmt.Errorf("a rule that drops every packet splits the %s rules in the %s chain, and moving them without a gap needs iptables-restore", hole.Marker, chain)
+		}
+	}
+	if err := m.drop(ctx, hole.Marker, listed, dead); err != nil {
+		return err
+	}
+	if err := m.insert(ctx, hole, rules, end, len(listed)-len(dead)); err != nil {
 		return err
 	}
 
-	return m.drop(ctx, hole.Marker, listed, ours)
+	return m.drop(ctx, hole.Marker, listed, live)
 }
 
 // settled is whether the chain holds exactly the hole's rules, as the last ones before its end, the host's own all ahead of them.

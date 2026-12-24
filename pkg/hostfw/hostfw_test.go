@@ -411,6 +411,28 @@ func TestEnsureRulesMovesASplitGroupInOneTransaction(t *testing.T) {
 	}
 }
 
+// Without iptables-restore a split group still moves without a gap: the shadowed copy goes first, the new
+// copies go in, and the live copy goes last. A shadowed twin of a live copy cannot be dropped alone, so
+// nothing changes and the error says why.
+func TestEnsureRulesMovesASplitGroupCommandByCommand(t *testing.T) {
+	f, m := newFilterTable(t, "ACCEPT", map[string][]string{"INPUT": {inputRule}, "FORWARD": {forwardOut, hostDeny, "-j DROP", forwardBack}})
+
+	for range 2 {
+		if err := m.EnsureRules(t.Context(), twoWay); err != nil {
+			t.Fatalf("EnsureRules: %v", err)
+		}
+	}
+	requireChain(t, f, "FORWARD", hostDeny, forwardOut, forwardBack, "-j DROP")
+
+	twins := []string{forwardOut, "-j DROP", forwardOut, forwardBack}
+	f, m = newFilterTable(t, "ACCEPT", map[string][]string{"INPUT": {inputRule}, "FORWARD": slices.Clone(twins)})
+	err := m.EnsureRules(t.Context(), twoWay)
+	if err == nil || !strings.Contains(err.Error(), "needs iptables-restore") {
+		t.Fatalf("EnsureRules = %v, want the refusal", err)
+	}
+	requireChain(t, f, "FORWARD", twins...)
+}
+
 // The upgrade from rules an older shard put at the top is one iptables-restore transaction per chain.
 func TestEnsureRulesMovesItsRulesInOneTransaction(t *testing.T) {
 	f, m := newAtomicFilterTable(t, "DROP", map[string][]string{
