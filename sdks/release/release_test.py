@@ -1,11 +1,14 @@
+import hashlib
 import io
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import release
 from release import ReleaseError, Sdk
@@ -403,6 +406,86 @@ class CompareTest(unittest.TestCase):
     def test_refuses_an_unknown_archive(self) -> None:
         with self.assertRaisesRegex(ReleaseError, "is not a"):
             release.compare(*self.pair(".rar", b"", b""))
+
+
+def sha(data: bytes) -> str:
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+class AssetsTest(unittest.TestCase):
+    TAG = "sdk-typescript-v0.2.0"
+    TARBALL, SUMS = b"tested tarball", b"tested sums"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.dir = self.tmp / "sdk"
+        self.dir.mkdir()
+        (self.dir / "useshards-0.2.0.tgz").write_bytes(self.TARBALL)
+        (self.dir / "SHA256SUMS").write_bytes(self.SUMS)
+        self.tested = {"SHA256SUMS": sha(self.SUMS), "useshards-0.2.0.tgz": sha(self.TARBALL)}
+
+    def problems(self, held: dict[str, str] | None) -> list[str]:
+        return release.release_problems(self.TAG, held, release.digests(self.dir))
+
+    def test_digests_each_file(self) -> None:
+        self.assertEqual(release.digests(self.dir), self.tested)
+
+    def test_no_release_passes(self) -> None:
+        self.assertEqual(self.problems(None), [])
+
+    def test_a_release_of_the_tested_files_passes(self) -> None:
+        self.assertEqual(self.problems(dict(self.tested)), [])
+
+    def test_refuses_a_release_whose_digest_differs(self) -> None:
+        other = sha(b"uploaded by hand")
+        self.assertEqual(
+            self.problems({**self.tested, "useshards-0.2.0.tgz": other}),
+            [f"the release {self.TAG} holds useshards-0.2.0.tgz as {other}, not {sha(self.TARBALL)}"],
+        )
+
+    def test_refuses_an_extra_asset_a_missing_one_and_one_with_no_digest(self) -> None:
+        held = {"SHA256SUMS": "", "useshards-0.2.0-extra.tgz": sha(b"x")}
+        self.assertEqual(
+            self.problems(held),
+            [
+                f"the release {self.TAG} holds useshards-0.2.0-extra.tgz, which the tested build lacks",
+                f"the release {self.TAG} lacks useshards-0.2.0.tgz",
+                f"the release {self.TAG} holds SHA256SUMS as no digest, not {sha(self.SUMS)}",
+            ],
+        )
+
+    def gh(self, script: str) -> None:
+        """Put a fake gh first on PATH, which runs script."""
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        gh = bindir / "gh"
+        gh.write_text(f"#!/bin/sh\n{script}\n")
+        gh.chmod(0o755)
+        env = mock.patch.dict(os.environ, {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def assets(self) -> int:
+        with mock.patch("sys.stderr", io.StringIO()):
+            return release.main(["assets", "--tag", self.TAG, "--dir", str(self.dir)])
+
+    def test_the_verb_refuses_a_release_with_other_bytes(self) -> None:
+        self.gh(f"printf 'SHA256SUMS\\t{sha(self.SUMS)}\\nuseshards-0.2.0.tgz\\t{sha(b'other')}\\n'")
+        self.assertEqual(self.assets(), 1)
+
+    def test_the_verb_passes_a_release_of_the_tested_files(self) -> None:
+        self.gh(f"printf 'SHA256SUMS\\t{sha(self.SUMS)}\\nuseshards-0.2.0.tgz\\t{sha(self.TARBALL)}\\n'")
+        self.assertEqual(self.assets(), 0)
+
+    def test_the_verb_passes_a_tag_with_no_release(self) -> None:
+        self.gh("echo 'gh: Not Found (HTTP 404)' >&2; exit 1")
+        self.assertEqual(self.assets(), 0)
+
+    def test_the_verb_fails_when_gh_fails_otherwise(self) -> None:
+        self.gh("echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1")
+        self.assertEqual(self.assets(), 1)
 
 
 if __name__ == "__main__":

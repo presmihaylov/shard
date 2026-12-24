@@ -1,6 +1,7 @@
 name: sdk release
 
-# Builds, checks and packs the SDKs at one commit into the artifacts sdk-typescript and sdk-python; sdk-publish.yml publishes them.
+# Packs the SDKs at one commit and gates those exact files, which become the artifacts sdk-typescript and sdk-python;
+# sdk-publish.yml publishes them, and checks them against the digests the gate recorded.
 on:
   workflow_call:
     inputs:
@@ -12,6 +13,13 @@ on:
         description: the commit to build, the run's own when empty
         type: string
         default: ''
+    outputs:
+      typescript_sums:
+        description: the sha256sum line of the TypeScript tarball the gate tested
+        value: ${{ jobs.sdk-gate.outputs.typescript_sums }}
+      python_sums:
+        description: the sha256sum lines of the Python wheel and sdist the gate tested
+        value: ${{ jobs.sdk-gate.outputs.python_sums }}
   workflow_dispatch:
     inputs:
       sdk:
@@ -38,6 +46,9 @@ jobs:
     env:
       SHARD_REMOTE: https://127.0.0.1:8443
       SHARD_GATE_HOST_PATHS: /mnt/reflink
+    outputs:
+      typescript_sums: ${{ steps.tested.outputs.typescript_sums }}
+      python_sums: ${{ steps.tested.outputs.python_sums }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,14 +115,34 @@ jobs:
           timeout 30 sh -c 'until curl -sS --cacert "$0" -o /dev/null https://127.0.0.1:8443/v0/version; do sleep 0.2; done' "$dir/cert.pem"
 
       - name: gate
-        run: make sdk-gate SDK_GATE_FLAGS="--out $RUNNER_TEMP/gate"
+        run: make sdk-gate SDK_GATE_FLAGS="--out $RUNNER_TEMP/gate --dist $RUNNER_TEMP/dist"
+
+      # The gate installed and tested these files, so they ship and no other build does; their digests go on to publish.
+      - id: tested
+        name: the tested files
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          {
+            echo "typescript_sums<<SUMS"
+            sha256sum -- *.tgz
+            echo SUMS
+            echo "python_sums<<SUMS"
+            sha256sum -- *.whl *.tar.gz
+            echo SUMS
+          } >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sdk-tested-${{ inputs.sdk }}
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
 
       - name: daemon and front logs
         if: failure()
         run: cat "$RUNNER_TEMP/front/daemon.log" "$RUNNER_TEMP/front/serve.log"
 
       # The gate redacts both keys from every log and recorded response it writes.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: sdk-gate-${{ inputs.sdk }}
@@ -131,6 +162,8 @@ jobs:
     needs: sdk-gate
     if: inputs.sdk == 'typescript' || inputs.sdk == 'both'
     runs-on: ubuntu-latest
+    env:
+      TESTED: ${{ needs.sdk-gate.outputs.typescript_sums }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -145,30 +178,25 @@ jobs:
       - name: check
         run: make sdk-ts-check
 
-      - name: pack
+      - name: version
         working-directory: sdks/typescript
-        run: |
-          echo "VERSION=$(node -p 'require("./package.json").version')" >>"$GITHUB_ENV"
-          mkdir "$RUNNER_TEMP/sdk"
-          npm pack --pack-destination "$RUNNER_TEMP/sdk"
+        run: echo "VERSION=$(node -p 'require("./package.json").version')" >>"$GITHUB_ENV"
 
-      # A published GitHub release is the record of its version's files, so the registries get those bytes.
-      - name: take the files of a published release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: sdk-typescript-v${{ env.VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-tested-${{ inputs.sdk }}
+          path: ${{ runner.temp }}/tested
+
+      # Only the bytes the gate tested ship, never a build of this job's own or a file from a GitHub release.
+      - name: take the tested tarball
         run: |
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>"$RUNNER_TEMP/err"; then
-            grep -q 'HTTP 404' "$RUNNER_TEMP/err" || { cat "$RUNNER_TEMP/err"; exit 1; }
-            echo "no release holds $TAG, so this build ships"
-            exit 0
-          fi
-          rm -r "$RUNNER_TEMP/sdk"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/sdk"
+          printf '%s\n' "$TESTED" >"$RUNNER_TEMP/tested.sums"
+          mkdir "$RUNNER_TEMP/sdk"
+          while read -r _ name; do
+            cp "$RUNNER_TEMP/tested/$name" "$RUNNER_TEMP/sdk/"
+          done <"$RUNNER_TEMP/tested.sums"
           cd "$RUNNER_TEMP/sdk"
-          sha256sum -c SHA256SUMS
-          rm SHA256SUMS
-          echo "the release $TAG holds the files that ship"
+          sha256sum -c "$RUNNER_TEMP/tested.sums"
 
       - name: the tarball names the package version
         working-directory: ${{ runner.temp }}/sdk
@@ -191,7 +219,7 @@ jobs:
         working-directory: ${{ runner.temp }}/sdk
         run: sha256sum -- * >SHA256SUMS
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sdk-typescript
           path: ${{ runner.temp }}/sdk
@@ -202,6 +230,8 @@ jobs:
     needs: sdk-gate
     if: inputs.sdk == 'python' || inputs.sdk == 'both'
     runs-on: ubuntu-latest
+    env:
+      TESTED: ${{ needs.sdk-gate.outputs.python_sums }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -214,29 +244,25 @@ jobs:
       - name: check
         run: make sdk-py-check
 
-      - name: build
+      - name: version
         working-directory: sdks/python
-        run: |
-          echo "VERSION=$(uv run --locked python -c 'import useshards; print(useshards.__version__)')" >>"$GITHUB_ENV"
-          uv build --out-dir "$RUNNER_TEMP/sdk"
+        run: echo "VERSION=$(uv run --locked python -c 'import useshards; print(useshards.__version__)')" >>"$GITHUB_ENV"
 
-      # A published GitHub release is the record of its version's files, so the registries get those bytes.
-      - name: take the files of a published release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: sdk-python-v${{ env.VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-tested-${{ inputs.sdk }}
+          path: ${{ runner.temp }}/tested
+
+      # Only the bytes the gate tested ship, never a build of this job's own or a file from a GitHub release.
+      - name: take the tested wheel and sdist
         run: |
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>"$RUNNER_TEMP/err"; then
-            grep -q 'HTTP 404' "$RUNNER_TEMP/err" || { cat "$RUNNER_TEMP/err"; exit 1; }
-            echo "no release holds $TAG, so this build ships"
-            exit 0
-          fi
-          rm -r "$RUNNER_TEMP/sdk"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/sdk"
+          printf '%s\n' "$TESTED" >"$RUNNER_TEMP/tested.sums"
+          mkdir "$RUNNER_TEMP/sdk"
+          while read -r _ name; do
+            cp "$RUNNER_TEMP/tested/$name" "$RUNNER_TEMP/sdk/"
+          done <"$RUNNER_TEMP/tested.sums"
           cd "$RUNNER_TEMP/sdk"
-          sha256sum -c SHA256SUMS
-          rm SHA256SUMS
-          echo "the release $TAG holds the files that ship"
+          sha256sum -c "$RUNNER_TEMP/tested.sums"
 
       - name: the wheel and the sdist name the package version
         working-directory: ${{ runner.temp }}/sdk
@@ -258,7 +284,7 @@ jobs:
         working-directory: ${{ runner.temp }}/sdk
         run: sha256sum -- * >SHA256SUMS
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sdk-python
           path: ${{ runner.temp }}/sdk
