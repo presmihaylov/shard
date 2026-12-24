@@ -46,20 +46,20 @@ func listen(root, group string) (_ net.Listener, _ fs.FileMode, _ string, err er
 	}
 
 	private := filepath.Join(root, bindDir)
-	// The singleton lock is held, so a bind directory there is a crashed daemon's.
-	if err := os.RemoveAll(private); err != nil {
-		return nil, 0, "", fmt.Errorf("remove the stale bind directory %s: %w", private, err)
+	staged := filepath.Join(private, "s")
+	// The singleton lock is held, so a bind directory there is a crashed daemon's; anything in it but that daemon's socket refuses the start.
+	if err := removeStaleBindDir(private, staged); err != nil {
+		return nil, 0, "", err
 	}
 	if err := os.Mkdir(private, 0o700); err != nil {
 		return nil, 0, "", fmt.Errorf("create the bind directory %s: %w", private, err)
 	}
 	defer func() {
-		if rmErr := os.RemoveAll(private); rmErr != nil {
+		if rmErr := os.Remove(private); rmErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove the bind directory %s: %w", private, rmErr))
 		}
 	}()
 
-	staged := filepath.Join(private, "s")
 	bound, err := net.ListenUnix("unix", &net.UnixAddr{Name: staged, Net: "unix"})
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("listen on %s: %w", path, err)
@@ -115,6 +115,28 @@ func removeStale(path string) error {
 
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("remove the stale socket %s: %w", path, err)
+	}
+
+	return nil
+}
+
+// removeStaleBindDir removes the socket a crashed daemon left at staged and then the empty directory, and refuses to remove anything else.
+func removeStaleBindDir(private, staged string) error {
+	info, err := os.Lstat(private)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", private, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory, refusing to remove it", private)
+	}
+	if err := removeStale(staged); err != nil {
+		return err
+	}
+	if err := os.Remove(private); err != nil {
+		return fmt.Errorf("remove the stale bind directory %s, which must be empty: %w", private, err)
 	}
 
 	return nil

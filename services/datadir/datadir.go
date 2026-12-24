@@ -324,10 +324,10 @@ func checkImagePlace(image string) error {
 		return fmt.Errorf("check the data image %s: %w", image, err)
 	}
 	if !img.Mode().IsRegular() {
-		return fmt.Errorf("the data image %s is a %s, not a regular file: remove it or move the data dir", image, img.Mode().Type())
+		return fmt.Errorf("the data image %s is a %s, not a regular file: keep what it points to, since it may hold the sandboxes, check that it is shard's image, then put the file itself at %s", image, img.Mode().Type(), image)
 	}
 	if !ownedHere(img) || img.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("the data image %s belongs to another user or others can write it, so it is not one shard made: remove it or move the data dir", image)
+		return fmt.Errorf("the data image %s belongs to another user or others can write it: keep it, since it may hold the sandboxes, check that it is shard's image, then make root its owner and remove group and other write", image)
 	}
 
 	return nil

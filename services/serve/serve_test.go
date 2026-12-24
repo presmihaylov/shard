@@ -1340,6 +1340,43 @@ func TestIssueTokenRefusesALedgerEveryoneCanReach(t *testing.T) {
 	}
 }
 
+// A ledger its group can write lets any member add a token record, so mint and list refuse it and leave it as it was (deepsec L9).
+func TestTheTokenCommandsRefuseAGroupWritableLedger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), TokensFileName)
+	if _, err := IssueToken([]byte(testSecret), path, "ci", nil, time.Hour); err != nil {
+		t.Fatalf("IssueToken: %v", err)
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "which its group can write"
+	if _, err := IssueToken([]byte(testSecret), path, "ci", nil, time.Hour); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("IssueToken on a 0660 ledger = %v, want a refusal that says %q", err, want)
+	}
+	if _, err := ListTokens(path); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ListTokens on a 0660 ledger = %v, want a refusal that says %q", err, want)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("the refused ledger changed from %q to %q", before, after)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o660 {
+		t.Errorf("the refused ledger is at %04o, want the 0660 it had", info.Mode().Perm())
+	}
+}
+
 // tokenEnv is a secret file and the ledger beside it, so a token minted here lands where the front reads it.
 type tokenEnv struct {
 	secret string

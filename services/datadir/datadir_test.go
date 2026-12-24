@@ -491,7 +491,7 @@ func TestEnsureRefusesAnImageAnotherUserCouldSwap(t *testing.T) {
 				}
 				chmod(t, image, 0o620)
 			},
-			want: "so it is not one shard made",
+			want: "keep it, since it may hold the sandboxes",
 		},
 	}
 	for name, c := range cases {
