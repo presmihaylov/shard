@@ -3,6 +3,7 @@ package image
 import (
 	"archive/tar"
 	"fmt"
+	"math"
 
 	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/pkg/size"
@@ -12,6 +13,9 @@ const gib = 1024 * size.MiB
 
 // maxPath is the kernel's PATH_MAX: a longer name or link target fails the unpack anyway, so no flag raises it.
 const maxPath = 4096
+
+// pathRoom is the average name and link target each allowed file gets, since containerd keeps every path of a layer in memory.
+const pathRoom = 256
 
 // Limits caps one pull, so an image from a registry anyone can push to cannot fill the host's disk or the daemon's memory.
 type Limits struct {
@@ -74,6 +78,7 @@ type budget struct {
 	ref    string
 	bytes  int64
 	files  int64
+	paths  int64
 }
 
 // admit counts one tar entry before containerd writes it, and stops the unpack at the first entry over a cap.
@@ -85,6 +90,10 @@ func (b *budget) admit(hdr *tar.Header) (bool, error) {
 	b.files++
 	if b.files > b.limits.Files {
 		return false, &registry.LimitError{What: "the file count of " + b.ref, Limit: b.limits.Files, Count: true, Flag: "--image-max-file-count"}
+	}
+	b.paths += int64(len(hdr.Name) + len(hdr.Linkname))
+	if room := min(b.limits.Files, math.MaxInt64/pathRoom) * pathRoom; b.paths > room {
+		return false, &registry.LimitError{What: "the length of every path in " + b.ref, Limit: room, Flag: "--image-max-file-count"}
 	}
 
 	// Only a regular file writes data; the reader already turned the legacy type into TypeReg.

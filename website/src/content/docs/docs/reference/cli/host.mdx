@@ -75,7 +75,7 @@ The daemon manages local sandboxes and stays active until stopped. An existing d
 
 Sandboxes never reach private ranges by default. `--egress-allow-private` opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and \* never open it. Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked. With a private `--nameserver`, sandboxes resolve through the daemon.
 
-A pull stops at the first `--image-max` cap the image passes, and leaves nothing of it on disk. The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file.
+A pull stops at the first `--image-max` cap the image passes, and leaves nothing of it on disk. The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file. The file count also caps the length of every path together, at 256 bytes a file.
 
 Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
 

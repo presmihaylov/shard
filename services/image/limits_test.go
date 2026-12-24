@@ -84,6 +84,29 @@ func TestPullStopsAPathLongerThanPathMax(t *testing.T) {
 	}
 }
 
+func TestPullStopsAtTheLengthOfEveryPathTogether(t *testing.T) {
+	// Each path is far under PATH_MAX, and two files fit a file count of 2; only their length together goes over 2 x 256 bytes.
+	long := strings.Repeat("d/", 150)
+	server := httptest.NewServer(ggcr.New())
+	t.Cleanup(server.Close)
+	ref := pushHeaders(t, server,
+		tar.Header{Name: long + "a", Mode: 0o644, Typeflag: tar.TypeReg},
+		tar.Header{Name: long + "b", Mode: 0o644, Typeflag: tar.TypeReg},
+	)
+
+	root := t.TempDir()
+	_, err := newServiceAt(t, root, server, image.WithLimits(image.Limits{Files: 2})).Pull(t.Context(), ref)
+	limit, ok := errors.AsType[*registry.LimitError](err)
+	if !ok || limit.Flag != "--image-max-file-count" || limit.Limit != 512 {
+		t.Fatalf("got %v, want a LimitError at 512 bytes of paths", err)
+	}
+	assertLeftNothing(t, root, server)
+
+	if _, err := newServiceAt(t, t.TempDir(), server, image.WithLimits(image.Limits{Files: 3})).Pull(t.Context(), ref); err != nil {
+		t.Fatalf("Pull with room for 768 bytes of paths: %v", err)
+	}
+}
+
 func TestOnlyARegularFileCountsTowardTheBytes(t *testing.T) {
 	server := httptest.NewServer(ggcr.New())
 	t.Cleanup(server.Close)

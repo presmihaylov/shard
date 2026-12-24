@@ -799,6 +799,7 @@ var helps = map[string]verbHelp{
 			para(
 				"A pull stops at the first --image-max cap the image passes, and leaves nothing of it on disk.",
 				"The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file.",
+				"The file count also caps the length of every path together, at 256 bytes a file.",
 			),
 			hostOnlyNote,
 		},
