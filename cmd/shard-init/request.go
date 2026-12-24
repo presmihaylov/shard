@@ -20,6 +20,12 @@ var requestAddr = "@shard-init/process"
 // requestGrace bounds the wait for a caller's request line, so one that never sends holds no goroutine of PID 1.
 const requestGrace = 10 * time.Second
 
+// refuseGrace bounds the write of a refusal, which a caller that never reads still takes into its socket buffer.
+const refuseGrace = time.Second
+
+// maxRequests bounds the process-socket callers PID 1 serves at once; a refused one leaves at once, so the host waits behind few.
+const maxRequests = 64
+
 // errOutdated is a PID 1 that takes no process requests, which only a stop and start replaces.
 var errOutdated = errors.New("the sandbox's supervisor predates named processes: stop and start the sandbox, then run again")
 
@@ -43,16 +49,21 @@ func (g *guest) request(m supervisor.Message) supervisor.Message {
 	}
 }
 
-// acceptRequests serves each caller admit lets in on its own goroutine, so a stop that waits out its grace holds no other request.
+// acceptRequests serves each caller on its own goroutine, so a stop that waits out its grace holds no other request.
 func (g *guest) acceptRequests(l net.Listener, admit func(net.Conn) error) {
+	slots := make(chan struct{}, maxRequests)
 	for {
+		slots <- struct{}{}
 		conn, err := l.Accept()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "shard-init: accept a process request:", err)
 
 			return
 		}
-		go g.serveRequest(conn, admit)
+		go func() {
+			defer func() { <-slots }()
+			g.serveRequest(conn, admit)
+		}()
 	}
 }
 
@@ -61,9 +72,10 @@ func (g *guest) serveRequest(conn net.Conn, admit func(net.Conn) error) {
 	defer conn.Close()
 
 	// Judged at accept, before the caller sends, so a caller that hands its socket on cannot outwait the check.
-	refused := admit(conn)
-	if refused != nil {
-		fmt.Fprintln(os.Stderr, "shard-init: refuse a process request:", refused)
+	if refused := admit(conn); refused != nil {
+		refuse(conn, refused)
+
+		return
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(requestGrace)); err != nil {
 		fmt.Fprintln(os.Stderr, "shard-init: bound a process request:", err)
@@ -76,13 +88,21 @@ func (g *guest) serveRequest(conn net.Conn, admit func(net.Conn) error) {
 
 		return
 	}
-	// A refusal is answered, so a host the check wrongly refuses reads why and not an outdated supervisor.
-	reply := answerOf(m.ID, refused)
-	if refused == nil {
-		reply = g.request(m)
-	}
-	if err := supervisor.WriteMessage(conn, reply); err != nil {
+	if err := supervisor.WriteMessage(conn, g.request(m)); err != nil {
 		fmt.Fprintln(os.Stderr, "shard-init: answer a process request:", err)
+	}
+}
+
+// refuse answers a refused caller before it sends, so a host the check wrongly refuses reads why, and a guest caller holds no slot.
+func refuse(conn net.Conn, refused error) {
+	fmt.Fprintln(os.Stderr, "shard-init: refuse a process request:", refused)
+	if err := conn.SetWriteDeadline(time.Now().Add(refuseGrace)); err != nil {
+		fmt.Fprintln(os.Stderr, "shard-init: bound a refusal:", err)
+
+		return
+	}
+	if err := supervisor.WriteMessage(conn, answerOf(0, refused)); err != nil {
+		fmt.Fprintln(os.Stderr, "shard-init: answer a refused process request:", err)
 	}
 }
 
@@ -162,10 +182,16 @@ func forward(m supervisor.Message) (supervisor.Message, error) {
 	}
 	defer conn.Close()
 
-	if err := supervisor.WriteMessage(conn, m); err != nil {
-		return supervisor.Message{}, fmt.Errorf("send the request to PID 1: %w", err)
-	}
 	var reply supervisor.Message
+	if err := supervisor.WriteMessage(conn, m); err != nil {
+		// PID 1 answers a refused caller and closes before it reads, so a failed send can still have the refusal behind it.
+		readErr := supervisor.ReadHeader(conn, &reply)
+		if readErr == nil {
+			return reply, nil
+		}
+
+		return supervisor.Message{}, fmt.Errorf("send the request to PID 1: %w", errors.Join(err, readErr))
+	}
 	if err := supervisor.ReadHeader(conn, &reply); err != nil {
 		return supervisor.Message{}, fmt.Errorf("read the answer of PID 1: %w", err)
 	}

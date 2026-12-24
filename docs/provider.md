@@ -687,6 +687,9 @@ caller's uid and pid from `SO_PEERCRED` and the caller's parent from `/proc/<pid
 a request only from root with no parent in the sandbox's PID namespace. Every process born in the
 sandbox has one there, PID 1 at least, so no process the sandbox started can run, stop or replace a
 named process, whatever its uid. Only a process the runtime's exec entered from outside has none.
+PID 1 holds the caller by a pidfd while it reads it, and refuses a caller that exited meanwhile.
+It serves at most 64 callers at once, answers a refused one before reading its request, and keeps
+accepting through a failed `accept`, so a guest that floods the socket only delays the host.
 The helper clears its dumpable flag before it dials, so a guest process with no `CAP_SYS_PTRACE`
 cannot trace it into a request of its own. The gVisor sentry also refuses a trace of any process
 that is not the tracer's descendant (Yama scope 1), and no exec descends from a guest process.
@@ -699,9 +702,12 @@ Two callers still pass:
   the caller lacked. But a root `exec` of a command that the sandbox can rewrite gives the sandbox's
   own code that reach. So does a non-root `exec` of such a command, since it can run a setuid-root
   binary under the same pid. When the exit codes of named processes must hold, exec no command that
-  the sandbox can rewrite, or use Firecracker or vz.
-- PID 1 reads the parent after the caller connects. A caller that exits, and whose pid a root
-  `exec` takes before PID 1 reads it, passes. The window is the time PID 1 takes to accept and read.
+  the sandbox can rewrite, or use Firecracker or vz. Checking the caller's executable would not
+  help: the helper is undumpable, so PID 1, with no `CAP_SYS_PTRACE`, cannot read its
+  `/proc/<pid>/exe`, and such a command can exec the helper itself with a request of its own.
+- On Linux 6.5 and later, runc and Sysbox take the pidfd the kernel recorded at connect, so a
+  caller that exits is refused. gVisor keeps no such pidfd, so PID 1 opens one by pid at accept. A
+  caller that exits, and whose pid a root `exec` takes before PID 1 accepts it, still passes there.
 
 So on gVisor the exit code of a named process is host-verified unless an `exec` runs code that the
 sandbox controls. On Sysbox and runc it is guest-attested anyway, as the table says. On vz and
