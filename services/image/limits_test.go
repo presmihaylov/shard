@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	ggcr "github.com/google/go-containerregistry/pkg/registry"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -181,4 +183,63 @@ func assertLeftNothing(t *testing.T, root string, server *httptest.Server) {
 	if len(images) != 0 {
 		t.Errorf("the store holds %v after a stopped pull", images)
 	}
+}
+
+func TestALoadOverACapReplacesNoTag(t *testing.T) {
+	svc := newServiceAt(t, t.TempDir(), nil, image.WithLimits(image.Limits{Files: 2}))
+
+	kept, err := svc.Load(t.Context(), savedImages(t, map[string]map[string]string{"app:v1": {"etc/a": "a"}}), "")
+	if err != nil {
+		t.Fatalf("Load the first app:v1: %v", err)
+	}
+
+	// One image over the file count under two tags: one tag replaces a cached image, the other is new.
+	over := map[string]string{"etc/a": "a", "etc/b": "b", "etc/c": "c"}
+	_, err = svc.Load(t.Context(), savedImages(t, map[string]map[string]string{"app:v1": over, "app:latest": over}), "")
+	limit, ok := errors.AsType[*registry.LimitError](err)
+	if !ok || limit.Flag != "--image-max-file-count" {
+		t.Fatalf("got %v, want a LimitError that names --image-max-file-count", err)
+	}
+
+	held, found, err := svc.Lookup("app:v1")
+	if err != nil || !found || held.Digest != kept[0].Digest {
+		t.Errorf("app:v1 holds %s (found %t, %v) after a refused load, want the first image %s", held.Digest, found, err, kept[0].Digest)
+	}
+	if _, found, err := svc.Lookup("app:latest"); err != nil || found {
+		t.Errorf("app:latest after a refused load: found %t, %v", found, err)
+	}
+	images, err := svc.List()
+	if err != nil || len(images) != 1 {
+		t.Errorf("the store holds %v (%v) after a refused load, want only the first app:v1", images, err)
+	}
+}
+
+// savedImages is a docker save stream of one image per tag, each built for this host with one layer of files.
+func savedImages(t *testing.T, tagged map[string]map[string]string) io.Reader {
+	t.Helper()
+
+	refs := map[name.Tag]v1.Image{}
+	for tag, files := range tagged {
+		parsed, err := name.NewTag(tag)
+		if err != nil {
+			t.Fatalf("parse %s: %v", tag, err)
+		}
+
+		img, err := mutate.ConfigFile(empty.Image, &v1.ConfigFile{OS: "linux", Architecture: runtime.GOARCH, Config: v1.Config{Entrypoint: []string{"/bin/sh"}}})
+		if err != nil {
+			t.Fatalf("set the config: %v", err)
+		}
+		img, err = mutate.AppendLayers(img, tarLayer(t, files))
+		if err != nil {
+			t.Fatalf("append the layer: %v", err)
+		}
+		refs[parsed] = img
+	}
+
+	var buf bytes.Buffer
+	if err := tarball.MultiWrite(refs, &buf); err != nil {
+		t.Fatalf("write the archive: %v", err)
+	}
+
+	return &buf
 }

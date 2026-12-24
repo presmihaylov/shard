@@ -20,8 +20,8 @@ type loaded struct {
 	img v1.Image
 }
 
-// Load caches the images of the docker save tarball at file under their own tags, or its one image under tag; it checks all before it writes any.
-func (s *Store) Load(file, tag string, progress Progress) ([]Image, error) {
+// Load caches the images of the docker save tarball at file under their own tags, or its one image under tag; it checks all, by check too unless nil, before it writes any.
+func (s *Store) Load(file, tag string, progress Progress, check func(ref string, layers []v1.Layer) error) ([]Image, error) {
 	if progress == nil {
 		progress = quiet{}
 	}
@@ -29,6 +29,12 @@ func (s *Store) Load(file, tag string, progress Progress) ([]Image, error) {
 	images, err := s.readArchive(file, tag)
 	if err != nil {
 		return nil, err
+	}
+
+	if check != nil {
+		if err := checkLayers(images, check); err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]Image, 0, len(images))
@@ -45,6 +51,31 @@ func (s *Store) Load(file, tag string, progress Progress) ([]Image, error) {
 	}
 
 	return out, nil
+}
+
+// checkLayers runs check once per image, however many tags the archive gives it.
+func checkLayers(images []loaded, check func(ref string, layers []v1.Layer) error) error {
+	checked := map[v1.Hash]bool{}
+	for _, l := range images {
+		digest, err := l.img.Digest()
+		if err != nil {
+			return fmt.Errorf("%w: hash %s: %w", ErrBadArchive, l.ref, err)
+		}
+		if checked[digest] {
+			continue
+		}
+		checked[digest] = true
+
+		layers, err := l.img.Layers()
+		if err != nil {
+			return fmt.Errorf("%w: read the layers of %s: %w", ErrBadArchive, l.ref, err)
+		}
+		if err := check(l.ref, layers); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (s *Store) readArchive(file, tag string) ([]loaded, error) {

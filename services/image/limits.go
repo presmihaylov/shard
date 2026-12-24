@@ -2,8 +2,13 @@ package image
 
 import (
 	"archive/tar"
+	"errors"
 	"fmt"
+	"io"
 	"math"
+	"path/filepath"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 
 	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/pkg/size"
@@ -109,4 +114,45 @@ func (b *budget) admit(hdr *tar.Header) (bool, error) {
 	b.bytes += hdr.Size
 
 	return true, nil
+}
+
+// withinLimits reads every layer of ref through the caps and writes nothing, so a load the unpack would stop never replaces a tag.
+func (s *Service) withinLimits(ref string, layers []v1.Layer) error {
+	spent := &budget{limits: s.limits, ref: ref}
+	for i, layer := range layers {
+		if err := countLayer(layer, spent); err != nil {
+			return fmt.Errorf("check layer %d of %s: %w", i, ref, err)
+		}
+	}
+
+	return nil
+}
+
+// countLayer hands each entry to spent the way containerd's filter would, with the name cleaned first.
+func countLayer(layer v1.Layer, spent *budget) (err error) {
+	rc, err := layer.Uncompressed()
+	if err != nil {
+		return fmt.Errorf("open the layer: %w", err)
+	}
+	defer func() {
+		if cerr := rc.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("close the layer: %w", cerr)
+		}
+	}()
+
+	tr := tar.NewReader(rc)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the layer: %w", err)
+		}
+
+		hdr.Name = filepath.Clean(hdr.Name)
+		if _, err := spent.admit(hdr); err != nil {
+			return err
+		}
+	}
 }

@@ -237,7 +237,7 @@ func (s *Service) Load(ctx context.Context, src io.Reader, tag string) (images [
 		return nil, fmt.Errorf("receive the image archive: %w", err)
 	}
 
-	loaded, err := s.store.Load(spool.Name(), tag, nil)
+	loaded, err := s.store.Load(spool.Name(), tag, nil, s.withinLimits)
 	if err != nil {
 		return nil, errors.Join(err, s.reclaim())
 	}
