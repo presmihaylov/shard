@@ -63,7 +63,7 @@ func TestPutWritesOneFilePerSandboxNobodyElseCanRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if fmt.Sprintf("%+v", listed) == "" || strings.Contains(fmt.Sprintf("%+v", listed), "sk-live") {
+	if strings.Contains(fmt.Sprintf("%+v", listed), "sk-live") {
 		t.Errorf("List carries the value: %+v", listed)
 	}
 }

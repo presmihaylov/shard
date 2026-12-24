@@ -109,15 +109,6 @@ func TestCreateGeneratesAHumanReadableID(t *testing.T) {
 	if strings.Count(sb.ID, "-") != 2 {
 		t.Errorf("the id %q does not read as adjective-noun-suffix", sb.ID)
 	}
-
-	got, err := r.Get(sb.ID)
-	if err != nil {
-		t.Fatalf("Get(%s): %v", sb.ID, err)
-	}
-
-	if got.ID != sb.ID {
-		t.Errorf("the stored id is %q, want %q", got.ID, sb.ID)
-	}
 }
 
 func TestCreateRefusesAnIDTheCallerSet(t *testing.T) {

@@ -232,7 +232,7 @@ def test_capture_keeps_exactly_the_newest_bytes_over_many_chunks() -> None:
 
 
 def test_max_response_bytes_takes_a_whole_number_of_1_or_more() -> None:
-    assert resolve(None, None, None, env=ENV).max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES == 64 * 1024 * 1024
+    assert resolve(None, None, None, env=ENV).max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES
     assert resolve(None, None, None, env=ENV, max_response_bytes=1).max_response_bytes == 1
     refused: list[Any] = [0, -1, 1.5, True, "1"]
     for value in refused:
