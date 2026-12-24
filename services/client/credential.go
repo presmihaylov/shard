@@ -57,7 +57,7 @@ func ReadCA(host, caFile string) ([]byte, error) {
 	}
 	// Refused before the file is read, so the mismatch is the one error, whatever the file holds.
 	if parsed.Scheme == "http" {
-		return nil, fmt.Errorf("%s applies only to an https remote, and %s is http; use https, or unset %s", CAFileEnv, host, CAFileEnv)
+		return nil, fmt.Errorf("%s applies only to an https remote, and %s is http; use https, or unset %s", CAFileEnv, Redacted(host), CAFileEnv)
 	}
 	ca, err := os.ReadFile(caFile)
 	if err != nil {
@@ -104,15 +104,27 @@ func sameRemote(remote *url.URL, saved string) bool {
 	return remote.Scheme == other.Scheme && strings.EqualFold(remoteAddress(remote), remoteAddress(other))
 }
 
-// Redacted is remote with the password it may carry hidden, as url.URL.Redacted prints it.
+// Redacted is remote with its user info hidden, since a token can sit in the user name as well as the password, and the client sends neither.
 func Redacted(remote string) string {
 	parsed, err := url.Parse(remote)
 	if err != nil {
+		// url.Parse ends the user info at the last @, so nothing before it is shown.
+		if at := strings.LastIndex(remote, "@"); at >= 0 {
+			return redactedUser + remote[at:]
+		}
+
 		return remote
 	}
+	if parsed.User == nil {
+		return remote
+	}
+	parsed.User = url.User(redactedUser)
 
-	return parsed.Redacted()
+	return parsed.String()
 }
+
+// redactedUser stands in for the user info of a remote, as url.URL.Redacted stands in for a password.
+const redactedUser = "xxxxx"
 
 // checkToken refuses the bytes net/http refuses in a header, so a newline never splits a request; any other wrong token is the front's to refuse.
 func checkToken(token string) error {

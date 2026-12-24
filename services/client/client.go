@@ -31,7 +31,7 @@ const DefaultRoot = "/var/lib/shard"
 
 // Client talks to one daemon. It is safe for concurrent use.
 type Client struct {
-	// target is the socket path or the host url, which is what an error names.
+	// target is the socket path or the host url with its user info hidden, which is what an error names.
 	target string
 	// dialer is the whole of the transport switch: the unix socket, tcp to an http remote, or tls to an https one.
 	dialer func(ctx context.Context) (net.Conn, error)
@@ -152,11 +152,11 @@ func NewRemote(host, token string, ca []byte) (*Client, error) {
 	}
 
 	address := remoteAddress(parsed)
-	c := &Client{target: host, authority: parsed.Host, token: token, refused: refusedKey(host, "the API key", "check the key"), Timeout: DefaultTimeout}
+	c := &Client{target: Redacted(host), authority: parsed.Host, token: token, refused: refusedKey(host, "the API key", "check the key"), Timeout: DefaultTimeout}
 
 	if parsed.Scheme == "http" {
 		if len(ca) > 0 {
-			return nil, fmt.Errorf("%s applies only to an https remote, and %s is http; use https, or unset %s", CAFileEnv, host, CAFileEnv)
+			return nil, fmt.Errorf("%s applies only to an https remote, and %s is http; use https, or unset %s", CAFileEnv, Redacted(host), CAFileEnv)
 		}
 		c.plain = true
 		c.dialer = func(ctx context.Context) (net.Conn, error) {
@@ -187,10 +187,10 @@ func NewRemote(host, token string, ca []byte) (*Client, error) {
 func parseRemote(host string) (*url.URL, error) {
 	parsed, err := url.Parse(host)
 	if err != nil {
-		return nil, fmt.Errorf("parse the host %q: %w", host, err)
+		return nil, fmt.Errorf("parse the remote %q: %w", Redacted(host), unquoted(err))
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" {
-		return nil, fmt.Errorf("the remote must be an http or https URL, as https://shard.example.com, got %q", host)
+		return nil, fmt.Errorf("the remote must be an http or https URL, as https://shard.example.com, got %q", Redacted(host))
 	}
 
 	return parsed, nil
@@ -236,12 +236,12 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	var untrusted *tls.CertificateVerificationError
 	if errors.As(err, &untrusted) {
 		hint := fmt.Sprintf("the server certificate is not trusted (%v); for a private certificate authority, set %s to its PEM file", untrusted.Err, CAFileEnv)
-		return nil, &ConnectError{Path: Redacted(c.target), Hint: hint, Err: err, Remote: true}
+		return nil, &ConnectError{Path: c.target, Hint: hint, Err: err, Remote: true}
 	}
 	// Only a remote carries a token.
 	if err != nil && c.token != "" {
 		hint := DialCause(err) + "; check the URL, and that shard serve or the proxy in front of it runs"
-		return nil, &ConnectError{Path: Redacted(c.target), Hint: hint, Err: err, Remote: true}
+		return nil, &ConnectError{Path: c.target, Hint: hint, Err: err, Remote: true}
 	}
 	if err != nil {
 		hint, hintErr := c.hint()
