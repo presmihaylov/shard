@@ -99,3 +99,130 @@ func TestUnshiftLayerGivesTheGuestItsOwnersBack(t *testing.T) {
 		t.Errorf("the ACL names user %d, want 1001", id)
 	}
 }
+
+// A daemon killed right after a chown leaves a file with its new owner, no setuid bit, no capability, and the note.
+func TestAnUnshiftCutAfterAChownIsFinishedByTheNext(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("a chown needs root")
+	}
+
+	upper := t.TempDir()
+	tool := filepath.Join(upper, "tool")
+	if err := os.WriteFile(tool, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{tool, upper} {
+		if err := os.Chown(path, 165536, 165536); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(tool, 0o755|fs.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	capability := make([]byte, 20)
+	binary.LittleEndian.PutUint32(capability, 0x02000001)
+	binary.LittleEndian.PutUint32(capability[4:], 1<<13)
+	if err := unix.Lsetxattr(tool, capabilityXattr, capability, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Lstat(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keepPrivileges(tool, info, true); err != nil {
+		t.Fatalf("keepPrivileges: %v", err)
+	}
+	if err := os.Lchown(tool, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := readXattr(tool, capabilityXattr); err != nil || left != nil {
+		t.Fatalf("the chown kept the capability (%x, %v), so this test proves nothing", left, err)
+	}
+
+	if err := (Bundle{Upper: upper, Userns: sysboxNS}).unshiftLayer(); err != nil {
+		t.Fatalf("unshiftLayer: %v", err)
+	}
+
+	info, err = os.Lstat(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&fs.ModeSetuid == 0 {
+		t.Error("the setuid bit is gone")
+	}
+	if got, err := readXattr(tool, capabilityXattr); err != nil || string(got) != string(capability) {
+		t.Errorf("the capability is %x, %v; want %x", got, err, capability)
+	}
+	if note, err := readXattr(tool, keptXattr); err != nil || note != nil {
+		t.Errorf("the note is still there: %x, %v", note, err)
+	}
+}
+
+func TestALayerWhoseRootACLCannotBeWrittenStaysMarkedShifted(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("a chown needs root")
+	}
+
+	upper := t.TempDir()
+	acl := []byte{2, 0, 0, 0}
+	for _, e := range [][2]uint32{{0x01, ^uint32(0)}, {aclUser, 165536 + 1001}, {0x04, ^uint32(0)}, {0x10, ^uint32(0)}, {0x20, ^uint32(0)}} {
+		acl = binary.LittleEndian.AppendUint16(acl, uint16(e[0]))
+		acl = binary.LittleEndian.AppendUint16(acl, 5)
+		acl = binary.LittleEndian.AppendUint32(acl, e[1])
+	}
+	if err := unix.Lsetxattr(upper, accessACL, acl, 0); err != nil {
+		t.Skipf("no POSIX ACLs on the test's filesystem: %v", err)
+	}
+	if err := os.Chown(upper, 165536, 165536); err != nil {
+		t.Fatal(err)
+	}
+	immutable(t, upper, true)
+
+	b := Bundle{Upper: upper, Userns: sysboxNS}
+	if err := b.unshiftLayer(); err == nil {
+		t.Fatal("an immutable root took the unshift")
+	}
+	immutable(t, upper, false)
+	if shift, err := b.layerShift(); err != nil || shift.Size == 0 {
+		t.Fatalf("the failed walk left the layer marked done: %+v, %v", shift, err)
+	}
+
+	if err := b.unshiftLayer(); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	got, err := readXattr(upper, accessACL)
+	if err != nil || len(got) != len(acl) {
+		t.Fatalf("the ACL is %x, %v", got, err)
+	}
+	if id := binary.LittleEndian.Uint32(got[aclHeaderLen+aclEntryLen+4:]); id != 1001 {
+		t.Errorf("the root's ACL names user %d, want 1001", id)
+	}
+}
+
+func immutable(t *testing.T, path string, on bool) {
+	t.Helper()
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	flags, err := unix.IoctlGetInt(int(f.Fd()), unix.FS_IOC_GETFLAGS)
+	if err != nil {
+		t.Skipf("no inode flags on the test's filesystem: %v", err)
+	}
+	flags &^= immutableFlag
+	if on {
+		flags |= immutableFlag
+	}
+	if err := unix.IoctlSetPointerInt(int(f.Fd()), unix.FS_IOC_SETFLAGS, flags); err != nil {
+		t.Skipf("cannot set the immutable flag: %v", err)
+	}
+	if on {
+		t.Cleanup(func() { immutable(t, path, false) })
+	}
+}
+
+// immutableFlag is FS_IMMUTABLE_FL, which x/sys does not name.
+const immutableFlag = 0x10

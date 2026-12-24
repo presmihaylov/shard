@@ -16,6 +16,9 @@ const (
 	capabilityXattr = "security.capability"
 	accessACL       = "system.posix_acl_access"
 	defaultACL      = "system.posix_acl_default"
+	// keptXattr is trusted, so the guest can neither read nor plant it: a mode, then the capability if there was one.
+	keptXattr   = "trusted.shard.kept"
+	keptModeLen = 4
 	// aclUser and aclGroup are the two ACL tags that carry an id. An entry is a 16-bit tag, a 16-bit mode and a 32-bit id.
 	aclUser, aclGroup         = 0x02, 0x08
 	aclHeaderLen, aclEntryLen = 4, 8
@@ -44,7 +47,8 @@ func (b Bundle) unshiftLayer() error {
 	return shift.unshift(b.Upper)
 }
 
-// unshift moves only an id of the namespace, so a file sysbox-mgr or a cut walk moved already stays as it is.
+// unshift moves only an id of the namespace, so a file sysbox-mgr or a cut walk moved already stays as it is. The chown
+// comes after the ACLs, because the owner of the layer's root is what says there is work left.
 func (s idShift) unshift(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -54,47 +58,77 @@ func (s idShift) unshift(path string) error {
 	if err != nil {
 		return err
 	}
+	guestUID, guestGID := s.guestID(uid), s.guestID(gid)
+	moves := guestUID != uid || guestGID != gid
 
-	if guestUID, guestGID := s.guestID(uid), s.guestID(gid); guestUID != uid || guestGID != gid {
-		if err := s.chownKeeping(path, info, guestUID, guestGID); err != nil {
+	if info.Mode()&fs.ModeSymlink == 0 {
+		if err := errors.Join(s.unshiftACL(path, accessACL), s.unshiftACL(path, defaultACL)); err != nil {
 			return err
 		}
-	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return nil
-	}
-
-	return errors.Join(s.unshiftACL(path, accessACL), s.unshiftACL(path, defaultACL))
-}
-
-// chownKeeping puts back the setuid and setgid bits and the file capabilities, which the kernel drops on a chown.
-func (s idShift) chownKeeping(path string, info fs.FileInfo, uid, gid uint32) error {
-	var capability []byte
-	if info.Mode().IsRegular() {
-		var err error
-		if capability, err = readXattr(path, capabilityXattr); err != nil {
-			return err
-		}
-	}
-
-	if err := os.Lchown(path, int(uid), int(gid)); err != nil {
-		return err
 	}
 	if !info.Mode().IsRegular() {
-		return nil
+		if !moves {
+			return nil
+		}
+
+		return os.Lchown(path, int(guestUID), int(guestGID))
 	}
 
-	if info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
-		if err := os.Chmod(path, info.Mode()); err != nil {
+	kept, err := keepPrivileges(path, info, moves)
+	if err != nil {
+		return err
+	}
+	if moves {
+		if err := os.Lchown(path, int(guestUID), int(guestGID)); err != nil {
 			return err
 		}
 	}
-	if capability == nil {
+	if kept == nil {
 		return nil
 	}
 
-	if err := unix.Lsetxattr(path, capabilityXattr, capability, 0); err != nil {
-		return fmt.Errorf("put %s back on %s: %w", capabilityXattr, path, err)
+	return restorePrivileges(path, kept)
+}
+
+// keepPrivileges notes on the file itself what a chown makes the kernel drop: the setuid and setgid bits and the file
+// capability. A note found there is from a walk cut short, and it wins, because the file may have lost them since.
+func keepPrivileges(path string, info fs.FileInfo, moves bool) ([]byte, error) {
+	kept, err := readXattr(path, keptXattr)
+	if err != nil || kept != nil || !moves {
+		return kept, err
+	}
+
+	capability, err := readXattr(path, capabilityXattr)
+	if err != nil {
+		return nil, err
+	}
+	if capability == nil && info.Mode()&(fs.ModeSetuid|fs.ModeSetgid) == 0 {
+		return nil, nil
+	}
+
+	kept = binary.LittleEndian.AppendUint32(nil, uint32(info.Mode()))
+	kept = append(kept, capability...)
+	if err := unix.Lsetxattr(path, keptXattr, kept, 0); err != nil {
+		return nil, fmt.Errorf("note the privileges of %s: %w", path, err)
+	}
+
+	return kept, nil
+}
+
+func restorePrivileges(path string, kept []byte) error {
+	if len(kept) < keptModeLen {
+		return fmt.Errorf("the privileges noted on %s are cut short", path)
+	}
+	if err := os.Chmod(path, fs.FileMode(binary.LittleEndian.Uint32(kept))); err != nil {
+		return err
+	}
+	if capability := kept[keptModeLen:]; len(capability) != 0 {
+		if err := unix.Lsetxattr(path, capabilityXattr, capability, 0); err != nil {
+			return fmt.Errorf("put %s back on %s: %w", capabilityXattr, path, err)
+		}
+	}
+	if err := unix.Lremovexattr(path, keptXattr); err != nil {
+		return fmt.Errorf("drop the note on %s: %w", path, err)
 	}
 
 	return nil
