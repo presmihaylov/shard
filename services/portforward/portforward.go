@@ -96,12 +96,13 @@ func (f *Forwarder) open(id string, spec models.PortForward) error {
 
 	// A new guest port takes the next connection; one already carried stays where it went.
 	rebind := fw.listener == nil || fw.spec.Public != spec.Public
+	narrowed := ok && fw.spec.Public && !spec.Public
 	fw.spec = spec
 	if !rebind {
 		return nil
 	}
 
-	// The loopback and the wildcard bind of one port conflict, so the old listener goes first; its connections stay.
+	// The loopback and the wildcard bind of one port conflict, so the old listener goes first.
 	if fw.listener != nil {
 		err := fw.listener.Close()
 		fw.listener = nil
@@ -110,6 +111,10 @@ func (f *Forwarder) open(id string, spec models.PortForward) error {
 
 			return fmt.Errorf("close the listener on host port %d: %w", spec.HostPort, err)
 		}
+	}
+	// A forward made private ends what its public listener let in, loopback clients too, since one listener carried both.
+	if narrowed {
+		f.cut(fw)
 	}
 
 	l, err := net.Listen("tcp4", net.JoinHostPort(Address(spec.Public), strconv.Itoa(int(spec.HostPort))))
@@ -242,6 +247,16 @@ func (f *Forwarder) Status(hostPort uint16) Status {
 	return Status{Sandbox: fw.id, Listening: fw.listener != nil, Error: fw.reason}
 }
 
+// cut closes every connection the forward carries and keeps the forward; a close that fails goes to the report, since the listener change it serves already took.
+func (f *Forwarder) cut(fw *forward) {
+	for conn := range fw.conns {
+		delete(fw.conns, conn)
+		if err := quiet(conn.Close()); err != nil {
+			f.report(fmt.Sprintf("sandbox %s: close a connection host port %d carried while public: %v", fw.id, fw.spec.HostPort, err))
+		}
+	}
+}
+
 // drop takes the forward off the map whatever its close answers, so a retry finds nothing left to close.
 func (f *Forwarder) drop(hostPort uint16) error {
 	fw := f.ports[hostPort]
@@ -311,12 +326,12 @@ func (f *Forwarder) track(fw *forward, l net.Listener, conn net.Conn) (uint16, b
 	return fw.spec.GuestPort, true
 }
 
-// hold tracks the guest end of a connection, unless the forward went while its dial was in flight; drop cancels ctx under f.mu.
-func (f *Forwarder) hold(fw *forward, upstream net.Conn) bool {
+// hold tracks the guest end of a connection, unless the forward went or cut the client while its dial was in flight; both run under f.mu.
+func (f *Forwarder) hold(fw *forward, client, upstream net.Conn) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if fw.ctx.Err() != nil {
+	if _, held := fw.conns[client]; fw.ctx.Err() != nil || !held {
 		return false
 	}
 	fw.conns[upstream] = struct{}{}
@@ -360,8 +375,8 @@ func (f *Forwarder) serve(fw *forward, client net.Conn, guest uint16) {
 
 		return
 	}
-	// The drop that ended the forward closed the client already.
-	if !f.hold(fw, upstream) {
+	// The drop or cut that ended the connection closed the client already.
+	if !f.hold(fw, client, upstream) {
 		f.reject(fw, upstream)
 
 		return

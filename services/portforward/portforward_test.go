@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -450,6 +451,83 @@ func TestOpenAgainFlipsTheForwardToPublicAndBack(t *testing.T) {
 	}
 	if got, err := roundTrip(t, host, "ping"); err != nil || got != "PING" {
 		t.Fatalf("private round trip answered %q, %v; want PING", got, err)
+	}
+}
+
+// held opens a connection to the host port and waits until the forward carried it to the guest.
+func held(t *testing.T, g *guests, host uint16, dials int) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if _, err := conn.Write([]byte("held")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(g.dialed()) == dials }, "the held connection to reach the guest")
+
+	return conn
+}
+
+// stillOpen says whether conn neither reads nor ends within a moment, which is what a live connection to a quiet guest does.
+func stillOpen(t *testing.T, conn net.Conn) bool {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := conn.Read(make([]byte, 1))
+	timeout, ok := errors.AsType[net.Error](err)
+
+	return ok && timeout.Timeout()
+}
+
+func TestMakingAForwardPrivateEndsTheConnectionsItsPublicListenerCarried(t *testing.T) {
+	g := newGuests(t, 8100)
+	f := newForwarder(t, g)
+	host, other := freePort(t), freePort(t)
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100, Public: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Open("sb-1", models.PortForward{HostPort: other, GuestPort: 8100, Public: true}); err != nil {
+		t.Fatal(err)
+	}
+	live := held(t, g, host, 1)
+	untouched := held(t, g, other, 2)
+
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100}); err != nil {
+		t.Fatalf("go private: %v", err)
+	}
+
+	if err := live.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("the connection the public listener carried still holds after the forward went private: %v", err)
+	}
+	if !stillOpen(t, untouched) {
+		t.Error("the other public forward lost its connection")
+	}
+	if got, err := roundTrip(t, host, "ping"); err != nil || got != "PING" {
+		t.Errorf("the private forward answered %q, %v; want PING", got, err)
+	}
+}
+
+func TestMakingAForwardPublicKeepsTheConnectionsItCarried(t *testing.T) {
+	g := newGuests(t, 8100)
+	f := newForwarder(t, g)
+	host := freePort(t)
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100}); err != nil {
+		t.Fatal(err)
+	}
+	live := held(t, g, host, 1)
+
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100, Public: true}); err != nil {
+		t.Fatalf("go public: %v", err)
+	}
+
+	if !stillOpen(t, live) {
+		t.Error("a loopback connection ended when the forward only widened")
 	}
 }
 
