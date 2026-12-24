@@ -15,8 +15,7 @@ case "$drafts" in
     exit 1
     ;;
   *false*)
-    python3 sdks/release/release.py assets --tag "$TAG" --dir "$dir" ||
-      { echo "::error::the release $TAG holds other files than the gate tested; delete it, then re-run"; exit 1; }
+    python3 sdks/release/release.py assets --tag "$TAG" --dir "$dir"
     echo "the release $TAG holds these files, so it stays as it is"
     exit 0
     ;;

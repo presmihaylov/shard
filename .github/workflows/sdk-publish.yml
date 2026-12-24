@@ -157,9 +157,7 @@ jobs:
       - name: what the GitHub release holds
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 sdks/release/release.py assets --tag "$TAG" --dir "$RUNNER_TEMP/sdk" ||
-            { echo "::error::the release $TAG holds other files than the gate tested; delete it, then re-run"; exit 1; }
+        run: python3 sdks/release/release.py assets --tag "$TAG" --dir "$RUNNER_TEMP/sdk"
 
       # npm never replaces a version, so a retry skips the same files and fails on different ones.
       - id: registry
@@ -219,9 +217,7 @@ jobs:
       - name: what the GitHub release holds
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 sdks/release/release.py assets --tag "$TAG" --dir dist ||
-            { echo "::error::the release $TAG holds other files than the gate tested; delete it, then re-run"; exit 1; }
+        run: python3 sdks/release/release.py assets --tag "$TAG" --dir dist
 
       # The upload takes every file in its directory, so the sums move out of it.
       - name: only the packages

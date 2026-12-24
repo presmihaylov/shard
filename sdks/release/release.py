@@ -452,10 +452,13 @@ def run(args: argparse.Namespace) -> int:
     if not repo:
         raise ReleaseError("GITHUB_REPOSITORY is not set")
 
+    # A failed lookup raises, so the deletion advice follows only a release seen to hold other files.
     if args.verb == "assets":
         problems = release_problems(args.tag, gh_assets(repo)(args.tag), digests(args.dir))
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
+        if problems:
+            print(f"error: the release {args.tag} is not the tested build; delete it, then re-run", file=sys.stderr)
         return 1 if problems else 0
 
     out = plan(ROOT, gh_releases(repo), registry_has)

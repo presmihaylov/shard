@@ -467,25 +467,31 @@ class AssetsTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def assets(self) -> int:
-        with mock.patch("sys.stderr", io.StringIO()):
-            return release.main(["assets", "--tag", self.TAG, "--dir", str(self.dir)])
+    def assets(self) -> tuple[int, str]:
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            code = release.main(["assets", "--tag", self.TAG, "--dir", str(self.dir)])
+        return code, err.getvalue()
 
     def test_the_verb_refuses_a_release_with_other_bytes(self) -> None:
         self.gh(f"printf 'SHA256SUMS\\t{sha(self.SUMS)}\\nuseshards-0.2.0.tgz\\t{sha(b'other')}\\n'")
-        self.assertEqual(self.assets(), 1)
+        code, err = self.assets()
+        self.assertEqual(code, 1)
+        self.assertIn(f"the release {self.TAG} is not the tested build; delete it, then re-run", err)
 
     def test_the_verb_passes_a_release_of_the_tested_files(self) -> None:
         self.gh(f"printf 'SHA256SUMS\\t{sha(self.SUMS)}\\nuseshards-0.2.0.tgz\\t{sha(self.TARBALL)}\\n'")
-        self.assertEqual(self.assets(), 0)
+        self.assertEqual(self.assets(), (0, ""))
 
     def test_the_verb_passes_a_tag_with_no_release(self) -> None:
         self.gh("echo 'gh: Not Found (HTTP 404)' >&2; exit 1")
-        self.assertEqual(self.assets(), 0)
+        self.assertEqual(self.assets(), (0, ""))
 
-    def test_the_verb_fails_when_gh_fails_otherwise(self) -> None:
-        self.gh("echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1")
-        self.assertEqual(self.assets(), 1)
+    def test_a_failed_lookup_fails_with_no_advice_to_delete(self) -> None:
+        self.gh("echo 'gh: Server Error (HTTP 502)' >&2; exit 1")
+        code, err = self.assets()
+        self.assertEqual(code, 1)
+        self.assertIn(f"read the release {self.TAG} of o/r: gh: Server Error (HTTP 502)", err)
+        self.assertNotIn("delete", err)
 
 
 if __name__ == "__main__":
