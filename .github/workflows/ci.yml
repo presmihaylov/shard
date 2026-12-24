@@ -264,7 +264,7 @@ jobs:
         run: cat "$RUNNER_TEMP/front/daemon.log" "$RUNNER_TEMP/front/serve.log"
 
       # The gate redacts both keys from every log and recorded response it writes.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: sdk-gate

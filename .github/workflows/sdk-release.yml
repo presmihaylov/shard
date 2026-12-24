@@ -131,7 +131,7 @@ jobs:
             echo SUMS
           } >>"$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-tested-${{ inputs.sdk }}
           path: ${{ runner.temp }}/dist
@@ -142,7 +142,7 @@ jobs:
         run: cat "$RUNNER_TEMP/front/daemon.log" "$RUNNER_TEMP/front/serve.log"
 
       # The gate redacts both keys from every log and recorded response it writes.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: sdk-gate-${{ inputs.sdk }}
@@ -219,7 +219,7 @@ jobs:
         working-directory: ${{ runner.temp }}/sdk
         run: sha256sum -- * >SHA256SUMS
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-typescript
           path: ${{ runner.temp }}/sdk
@@ -284,7 +284,7 @@ jobs:
         working-directory: ${{ runner.temp }}/sdk
         run: sha256sum -- * >SHA256SUMS
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-python
           path: ${{ runner.temp }}/sdk
