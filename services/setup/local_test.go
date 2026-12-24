@@ -51,7 +51,8 @@ type localHost struct {
 func newLocalHost(t *testing.T) *localHost {
 	t.Helper()
 	swap(t, &rootUID, os.Getuid())
-	l := &localHost{t: t, root: t.TempDir(), rs: newReleaseServer(t), env: map[string]string{}, fail: map[string]string{}, answer: map[string]string{}, arch: "amd64"}
+	servedByServe(t)
+	l := &localHost{t: t, root: t.TempDir(), rs: newReleaseServer(t), env: map[string]string{}, fail: map[string]string{}, answer: map[string]string{"id -u ": serveUID + "\n"}, arch: "amd64"}
 	l.rs.add("v0.1.0", false, false, true, map[string]string{"shard-init-linux-amd64": "shard-init v0.1.0", "shard-init-linux-arm64": "shard-init arm64 v0.1.0"})
 	for _, tool := range []string{"/usr/sbin/ip", "/usr/sbin/nft", "/usr/sbin/mkfs.ext4", "/usr/local/bin/runsc", "/usr/bin/systemctl", "/usr/bin/systemd-analyze", "/usr/bin/apt-get", "/usr/bin/sudo"} {
 		l.write(tool, "#!/bin/sh\n")
