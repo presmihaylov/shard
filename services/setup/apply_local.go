@@ -841,7 +841,9 @@ func installShutdownUnit(ctx context.Context, h Host, dir string) error {
 
 // shutdownUnitOwed says an installation from before the shutdown unit runs shard under systemd without it.
 func shutdownUnitOwed(h Host, m Manifest) bool {
-	owns := func(path string) bool { return slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == path }) }
+	owns := func(path string) bool {
+		return slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == path })
+	}
 
 	return h.OS != "darwin" && owns(systemdUnit) && !owns(shutdownUnit)
 }

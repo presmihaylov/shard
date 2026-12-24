@@ -140,13 +140,13 @@ func autostartOrder(sandboxes []models.Sandbox) []models.Sandbox {
 	return owed
 }
 
-// autostartRank puts a running sandbox first, as it needs only its processes, then one the daemon found lost, which was
-// running when the host or the daemon went down, then one shard or the operator stopped.
+// autostartRank puts a running sandbox first, as it needs only its processes, then one the daemon found lost or a host
+// shutdown parked, which was running when the host or the daemon went down, then one shard or the operator stopped.
 func autostartRank(sb models.Sandbox) int {
 	switch {
 	case sb.State == models.StateRunning:
 		return 0
-	case sb.StoppedReason == LostReason:
+	case sb.StoppedReason == LostReason, sb.StoppedReason == HostShutdownReason:
 		return 1
 	default:
 		return 2

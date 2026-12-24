@@ -323,7 +323,10 @@ func TestAutostartStartsWhatWasServingFirst(t *testing.T) {
 	byOperator.StoppedByOperator = true
 	oom := withProcesses(stopped(), proc("web", models.RestartAlways))
 	oom.StoppedReason = sandbox.OOMKilledReason
+	parked := withProcesses(stopped(), proc("web", models.RestartAlways))
+	parked.StoppedReason = sandbox.HostShutdownReason
 	fleet := []models.Sandbox{
+		at(parked, "parked", 30*time.Minute),
 		at(byOperator, "operator-new", time.Minute),
 		at(lost, "lost-old", time.Hour),
 		at(oom, "oom-old", 2*time.Hour),
@@ -342,7 +345,7 @@ func TestAutostartStartsWhatWasServingFirst(t *testing.T) {
 	if err := svc.AutostartEach(t.Context(), fleet, func(string) {}, one); err != nil {
 		t.Fatalf("autostart: %v", err)
 	}
-	if want := []string{"running-old", "lost-new", "lost-old", "operator-new", "oom-old"}; !slices.Equal(order, want) {
+	if want := []string{"running-old", "lost-new", "parked", "lost-old", "operator-new", "oom-old"}; !slices.Equal(order, want) {
 		t.Errorf("the autostart went %v, want %v", order, want)
 	}
 }

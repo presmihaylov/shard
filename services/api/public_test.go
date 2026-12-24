@@ -161,6 +161,7 @@ func TestPublicReadsFilterStoppedReasons(t *testing.T) {
 		{name: "out of memory", provider: "gvisor", raw: sandbox.OOMKilledReason, want: sandbox.OOMKilledReason},
 		{name: "process died", provider: "runc", raw: sandbox.DiedReason, want: sandbox.DiedReason},
 		{name: "process lost", provider: "sysbox", raw: sandbox.LostReason, want: sandbox.LostReason},
+		{name: "host shutdown", provider: "sysbox", raw: sandbox.HostShutdownReason, want: sandbox.HostShutdownReason},
 		{name: "firecracker lost state", provider: "firecracker",
 			raw:  sandbox.SupervisorFailedReason + ": sandbox sb1 lost its lifecycle state: open /var/lib/shard/sandboxes/sb1/exit: is a directory",
 			want: "the sandbox lost its lifecycle state; start it again"},
