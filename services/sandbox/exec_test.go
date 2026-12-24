@@ -1573,3 +1573,251 @@ func TestExecVerbsRefuseAFailedSandbox(t *testing.T) {
 		}
 	}
 }
+
+// A create past the bound is refused before the readiness probe, which on gVisor and runc runs a runtime process per call.
+func TestAnExecPastTheBoundProbesNothing(t *testing.T) {
+	r := &recorder{}
+	svc, _ := newService(t, r, running())
+	for range sandbox.MaxRunningExecsPerSandbox {
+		if err := svc.AdmitExec("sandbox1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probes := callsTo(r, "provider.Status")
+
+	_, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"true"}})
+
+	var limit *sandbox.ExecLimitError
+	if !errors.As(err, &limit) {
+		t.Fatalf("the create past the bound returned %v, want the exec limit", err)
+	}
+	if got := callsTo(r, "provider.Status"); got != probes {
+		t.Errorf("the refused create probed the runtime %d times, want none", got-probes)
+	}
+}
+
+// File operations have their own pool, so execs that fill theirs never hold up a stat.
+func TestAStatRunsWhileExecsFillTheirBound(t *testing.T) {
+	r := &recorder{}
+	svc, _ := newService(t, r, running())
+	for range sandbox.MaxRunningExecsPerSandbox {
+		if err := svc.AdmitExec("sandbox1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err := svc.StatFile(ctx, "sandbox1", "/etc/hostname")
+
+	if _, limited := errors.AsType[*sandbox.ExecLimitError](err); limited {
+		t.Fatalf("a stat with every exec slot taken was refused: %v", err)
+	}
+	if callsTo(r, "provider.Exec") == 0 {
+		t.Error("the stat never reached the substrate")
+	}
+}
+
+// A write past the file pool is refused before it reaches the substrate.
+func TestAFileWritePastTheBoundIsRefused(t *testing.T) {
+	r := &recorder{}
+	svc, _ := newService(t, r, running())
+	for range sandbox.MaxRunningExecsPerSandbox {
+		if err := svc.AdmitFile("sandbox1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := svc.WriteFile(t.Context(), "sandbox1", sandbox.FileWrite{Path: "/tmp/x", Size: 1}, strings.NewReader("x"))
+
+	limit, ok := errors.AsType[*sandbox.ExecLimitError](err)
+	if !ok || !limit.Files {
+		t.Fatalf("a write past the file bound returned %v, want the file operations limit", err)
+	}
+	if got := callsTo(r, "provider.Exec"); got != 0 {
+		t.Errorf("the refused write reached the substrate %d times", got)
+	}
+}
+
+// A stat past the file pool waits for a slot instead of answering 429, which an older client reads as a missing path.
+func TestAStatPastTheBoundWaitsForASlot(t *testing.T) {
+	r := &recorder{}
+	svc, _ := newService(t, r, running())
+	for range sandbox.MaxRunningExecsPerSandbox {
+		if err := svc.AdmitFile("sandbox1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	statted := make(chan error, 1)
+	go func() {
+		_, err := svc.StatFile(ctx, "sandbox1", "/etc/hostname")
+		statted <- err
+	}()
+
+	select {
+	case err := <-statted:
+		t.Fatalf("the stat past the bound returned %v before a slot freed, want it to wait", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if got := callsTo(r, "provider.Exec"); got != 0 {
+		t.Fatalf("the waiting stat reached the substrate %d times", got)
+	}
+
+	svc.ReleaseFile("sandbox1")
+	deadline := time.Now().Add(3 * time.Second)
+	for callsTo(r, "provider.Exec") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the stat never ran once a slot freed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-statted; err != nil {
+		if _, limited := errors.AsType[*sandbox.ExecLimitError](err); limited {
+			t.Fatalf("the stat answered the limit: %v", err)
+		}
+	}
+}
+
+// An operator's caps replace the defaults.
+func TestTheExecCapsTakeTheConfiguredValues(t *testing.T) {
+	svc, _ := newService(t, &recorder{}, running(), func(cfg *sandbox.Config) { cfg.MaxExecsPerSandbox, cfg.MaxExecs = 2, 3 })
+	for range 2 {
+		if err := svc.AdmitExec("sandbox1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var limit *sandbox.ExecLimitError
+	if err := svc.AdmitExec("sandbox1"); !errors.As(err, &limit) || limit.Limit != 2 || limit.Daemon {
+		t.Fatalf("a third exec in the sandbox returned %v, want its limit of 2", err)
+	}
+	if err := svc.AdmitExec("other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AdmitExec("other2"); !errors.As(err, &limit) || limit.Limit != 3 || !limit.Daemon {
+		t.Fatalf("a fourth exec in all returned %v, want the daemon's limit of 3", err)
+	}
+}
+
+// Exited execs keep their output for a replay, but past the budget the oldest is dropped as if deleted, so finished commands cannot hold the daemon's memory.
+// An exec created to be attached keeps its output for that first attach even past the budget, so create then attach never meets a 404.
+func TestACompletedExecOutlivesTheBudgetUntilItsFirstAttach(t *testing.T) {
+	svc, l := newService(t, &recorder{}, running(), func(cfg *sandbox.Config) { cfg.ExecOutputBudget = 1 })
+	l.provider.execOut = strings.Repeat("o", 10)
+
+	first, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"echo"}, Attach: true})
+	if err != nil {
+		t.Fatalf("CreateExec: %v", err)
+	}
+	waitForRunningExecs(t, svc, 0)
+	// A second exit runs the budget again with the first still unattached.
+	if _, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"echo"}}); err != nil {
+		t.Fatalf("CreateExec: %v", err)
+	}
+	waitForRunningExecs(t, svc, 0)
+
+	var out bytes.Buffer
+	if _, err := attach(t, svc, "sandbox1", first.ID, sandbox.Streams{Stdout: &out}); err != nil {
+		t.Fatalf("the first attach to a completed exec failed: %v", err)
+	}
+	if out.String() != strings.Repeat("o", 10) {
+		t.Errorf("the first attach read %q, want the whole output", out.String())
+	}
+}
+
+// A process the command left behind that holds the output quietly cannot keep the exec open, and the cut is told on stderr.
+func TestAHeldOutputIsCutAndTheCutIsReported(t *testing.T) {
+	svc, l := newService(t, &recorder{}, running())
+	l.provider.serve = func(spec models.ExecSpec) (models.ExitStatus, error) {
+		spec.Report(42)
+		fd, err := syscall.Dup(int(spec.Stderr.Fd()))
+		if err != nil {
+			return models.ExitStatus{}, err
+		}
+		held := os.NewFile(uintptr(fd), "held")
+		t.Cleanup(func() { held.Close() })
+		_, err = spec.Stdout.WriteString("done\n")
+
+		return models.ExitStatus{}, err
+	}
+
+	exit, out, errOut, err := execOf(t, l, svc, "sandbox1", sandbox.ExecRequest{Command: []string{"sh"}, Attach: true}, "")
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if exit.Code != 0 || out.String() != "done\n" {
+		t.Errorf("the exec ended %+v with %q, want 0 and its output", exit, out.String())
+	}
+	if !strings.Contains(errOut.String(), "output cut") {
+		t.Errorf("stderr reads %q, want the cut named", errOut.String())
+	}
+}
+
+func TestExitedExecsPastTheOutputBudgetDropTheOldest(t *testing.T) {
+	svc, l := newService(t, &recorder{}, running(), func(cfg *sandbox.Config) { cfg.ExecOutputBudget = 25 })
+	l.provider.execOut = strings.Repeat("o", 10)
+
+	var ids []string
+	for range 4 {
+		ex, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"echo"}})
+		if err != nil {
+			t.Fatalf("CreateExec: %v", err)
+		}
+		ids = append(ids, ex.ID)
+		waitForRunningExecs(t, svc, 0)
+	}
+	if got := waitForExecCount(t, svc, "sandbox1", 2); got != 2 {
+		t.Fatalf("the sandbox keeps %d exited execs of 10 bytes each under a 25 byte budget, want 2", got)
+	}
+	list, err := svc.ListExecs(t.Context(), "sandbox1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ex := range list {
+		if ex.ID == ids[0] || ex.ID == ids[1] {
+			t.Errorf("exec %s, one of the two oldest, outlived the budget", ex.ID)
+		}
+	}
+}
+
+// Once the first attach has read the output, the budget runs again with no other exec to start it.
+func TestAnAwaitedExecPastTheBudgetGoesOnceItsFirstAttachEnds(t *testing.T) {
+	svc, l := newService(t, &recorder{}, running(), func(cfg *sandbox.Config) { cfg.ExecOutputBudget = 1 })
+	l.provider.execOut = strings.Repeat("o", 10)
+
+	ex, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"echo"}, Attach: true})
+	if err != nil {
+		t.Fatalf("CreateExec: %v", err)
+	}
+	waitForRunningExecs(t, svc, 0)
+	var out bytes.Buffer
+	if _, err := attach(t, svc, "sandbox1", ex.ID, sandbox.Streams{Stdout: &out}); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	if out.String() != strings.Repeat("o", 10) {
+		t.Errorf("the first attach read %q, want the whole output", out.String())
+	}
+
+	if got := waitForExecCount(t, svc, "sandbox1", 0); got != 0 {
+		t.Errorf("the sandbox keeps %d exited execs past a 1 byte budget after the first attach, want 0", got)
+	}
+}
+
+// An awaited exec nobody attaches to keeps its output only for the handoff, then the budget drops it on its own.
+func TestAnAwaitedExecPastTheBudgetGoesWhenTheHandoffEnds(t *testing.T) {
+	svc, l := newService(t, &recorder{}, running(), func(cfg *sandbox.Config) { cfg.ExecOutputBudget = 1 })
+	svc.SetExecHandoff(50 * time.Millisecond)
+	l.provider.execOut = strings.Repeat("o", 10)
+
+	if _, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"echo"}, Attach: true}); err != nil {
+		t.Fatalf("CreateExec: %v", err)
+	}
+	waitForRunningExecs(t, svc, 0)
+
+	if got := waitForExecCount(t, svc, "sandbox1", 0); got != 0 {
+		t.Errorf("the sandbox keeps %d exited execs past a 1 byte budget after the handoff, want 0", got)
+	}
+}

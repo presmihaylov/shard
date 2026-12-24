@@ -37,6 +37,12 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	flags.Var(capCount{&forwardConns}, "max-forward-conns", "")
 	flags.Var(capCount{&forwardConnsPerPort}, "max-forward-conns-per-port", "")
 	forwardIdle := flags.Duration("forward-idle-timeout", 0, "")
+	var execLimits daemon.ExecLimits
+	flags.Var(capCount{&execLimits.Execs}, "max-execs", "")
+	flags.Var(capCount{&execLimits.ExecsPerSandbox}, "max-execs-per-sandbox", "")
+	flags.Var(capBytes{&execLimits.ExecOutput}, "exec-output-budget", "")
+	flags.Var(capCount{&execLimits.Followers}, "max-log-followers", "")
+	flags.Var(capCount{&execLimits.FollowersPerSandbox}, "max-log-followers-per-sandbox", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -67,6 +73,7 @@ func (a App) daemon(ctx context.Context, args []string) error {
 		Nameservers:       nameservers,
 		ImageLimits:       limits,
 		ForwardLimits:     daemon.ForwardLimits{MaxConns: int(forwardConns), MaxConnsPerPort: int(forwardConnsPerPort), IdleTimeout: *forwardIdle},
+		ExecLimits:        execLimits,
 	})
 }
 

@@ -137,6 +137,11 @@ type Config struct {
 	Redact func(string) string
 	// Ports puts up the forwards of the running sandboxes; nil puts up none, which only a test does.
 	Ports Ports
+	// MaxExecs and MaxExecsPerSandbox bound the execs that run at once, files execs included; zero is the default.
+	MaxExecs           int
+	MaxExecsPerSandbox int
+	// ExecOutputBudget bounds the output the exited execs of every sandbox keep, in bytes; zero is DefaultExecOutputBudget.
+	ExecOutputBudget int64
 }
 
 // Service owns create, start, stop and rm, and serializes them per sandbox in memory: one process holds it.
@@ -151,9 +156,11 @@ type Service struct {
 	// execs holds every exec from its create to its end, so an attach and a resize find it by id.
 	execMu sync.Mutex
 	execs  map[string]*execSession
-	// running counts each sandbox's admitted execs until their commands end, and runningAll their sum; both under execMu.
-	running    map[string]int
-	runningAll int
+	// execSlots counts the admitted execs until their commands end, fileSlots the file operations; both under execMu.
+	execSlots slots
+	fileSlots slots
+	// handoff is execHandoff, a field so a test can shorten it before any exec.
+	handoff time.Duration
 
 	// portsMu makes the check that no other sandbox forwards a host port one step with the write that claims it.
 	portsMu sync.Mutex
@@ -164,7 +171,7 @@ func New(cfg Config) *Service {
 		cfg.Ports = noPorts{}
 	}
 
-	return &Service{cfg: cfg, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, running: map[string]int{}}
+	return &Service{cfg: cfg, handoff: execHandoff, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), fileSlots: newSlots()}
 }
 
 // CreateRequest is what a create names. It is the JSON body of POST /v0/sandboxes.

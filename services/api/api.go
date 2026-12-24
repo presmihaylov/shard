@@ -133,10 +133,22 @@ type Handler struct {
 	log       *log.Logger
 	// redact puts a secret's name in place of its value in a line the log keeps; nil keeps the line, which only a test does.
 	redact func(string) string
+	// followers counts the log follows that hold a stream open, per sandbox and in all.
+	followers *followers
+}
+
+// Option tunes a handler past what NewHandler requires.
+type Option func(*Handler)
+
+// WithFollowLimits caps the log follows one sandbox, and the whole daemon, hold open at once; a zero cap is the default.
+func WithFollowLimits(perSandbox, all int) Option {
+	return func(h *Handler) {
+		h.followers = newFollowers(perSandbox, all)
+	}
 }
 
 // NewHandler builds the mux; out takes what a handler cannot return: a write the client hung up on, and the cause behind a public text.
-func NewHandler(version string, process Process, repo sandbox.Reader, enforcer sandbox.Enforcer, lifecycle Lifecycle, stores Stores, egressLog EgressLog, redact func(string) string, out io.Writer) http.Handler {
+func NewHandler(version string, process Process, repo sandbox.Reader, enforcer sandbox.Enforcer, lifecycle Lifecycle, stores Stores, egressLog EgressLog, redact func(string) string, out io.Writer, opts ...Option) http.Handler {
 	h := &Handler{
 		version:   version,
 		process:   process,
@@ -147,6 +159,10 @@ func NewHandler(version string, process Process, repo sandbox.Reader, enforcer s
 		egressLog: egressLog,
 		log:       log.New(out, "", log.LstdFlags),
 		redact:    redact,
+		followers: newFollowers(0, 0),
+	}
+	for _, opt := range opts {
+		opt(h)
 	}
 
 	mux := http.NewServeMux()
@@ -784,6 +800,7 @@ func classify(err error) (int, models.Code) {
 	var execExited *sandbox.ExecExitedError
 	var execRunning *sandbox.ExecRunningError
 	var execLimit *sandbox.ExecLimitError
+	var followLimit *FollowLimitError
 	var substrateTimeout *sandbox.SubstrateTimeoutError
 	var tooLarge *http.MaxBytesError
 	var scope *scopeError
@@ -831,6 +848,8 @@ func classify(err error) (int, models.Code) {
 		return http.StatusConflict, models.CodeExecRunning
 	case errors.As(err, &execLimit):
 		return http.StatusTooManyRequests, models.CodeExecLimit
+	case errors.As(err, &followLimit):
+		return http.StatusTooManyRequests, models.CodeConnectionLimit
 	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse):
 		return http.StatusConflict, models.CodeInUse
 	case errors.Is(err, models.ErrUnsupported):

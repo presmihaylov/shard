@@ -897,6 +897,10 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		Report:        func(line string) { logger.Print(line) },
 		Redact:        redactor(secrets, owned, logger),
 		Ports:         d.forwardSvc,
+
+		MaxExecs:           int(d.cfg.ExecLimits.Execs),
+		MaxExecsPerSandbox: int(d.cfg.ExecLimits.ExecsPerSandbox),
+		ExecOutputBudget:   d.cfg.ExecLimits.ExecOutput,
 	}), nil
 }
 
