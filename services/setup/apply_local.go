@@ -131,9 +131,9 @@ type localPlan struct {
 	missing missing
 	// initAsset is the release file shard-init comes from, and "" on a Mac, where the daemon embeds it.
 	initAsset string
-	// user runs the daemon on a Mac and owns its root there: the installed account, or the person on a first install.
+	// user runs the daemon on a Mac and owns its root there; repair refuses to run these steps for anyone but the installed account.
 	user string
-	// rotation is the Mac's newsyslog file for user.
+	// rotation is the Mac's newsyslog file for user, planned with the service step.
 	rotation rotationChange
 	// stage holds the verified downloads between the download step and the install step.
 	stage string
@@ -141,20 +141,16 @@ type localPlan struct {
 	progress func(detail ...string) error
 }
 
-func newLocalPlan(h Host, l Local) (*localPlan, error) {
+func newLocalPlan(h Host, l Local) *localPlan {
 	p := &localPlan{h: h, local: l, missing: missingTools(h, l.Provider)}
 	if h.OS == "linux" {
 		p.initAsset = "shard-init-linux-" + h.Arch
 	}
 	if h.OS == "darwin" {
-		rotation, err := macRotation(h)
-		if err != nil {
-			return nil, err
-		}
-		p.user, p.rotation = rotation.user, rotation
+		p.user = daemonUser(h)
 	}
 
-	return p, nil
+	return p
 }
 
 // daemonUser is the person setup runs for, also when they started it with sudo.
@@ -186,17 +182,20 @@ func socketSudo(h Host) string {
 
 // localSteps are the steps that set up l on this host, in checklist order; each is safe to run again.
 func (s *Setup) localSteps(ctx context.Context, l Local) ([]Step, error) {
-	p, err := newLocalPlan(s.Host, l)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.planSteps(ctx, p)
+	return s.planSteps(ctx, newLocalPlan(s.Host, l))
 }
 
-// planSteps are the steps that carry out p, for a caller that also reads the plan.
+// planSteps are the steps that carry out p, for a caller that also reads the plan, such as repair's review of p.rotation.
 func (s *Setup) planSteps(ctx context.Context, p *localPlan) ([]Step, error) {
 	l := p.local
+	// Only the service step writes the rotation file, so only a plan with a service reads it.
+	if s.Host.OS == "darwin" && l.StartAtBoot {
+		rotation, err := planRotation(s.Host, p.user, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		p.rotation = rotation
+	}
 	p.progress = func(detail ...string) error {
 		if s.step == nil {
 			return nil

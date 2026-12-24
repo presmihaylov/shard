@@ -935,23 +935,25 @@ func macInstalled(t *testing.T) (*localHost, Host, Manifest) {
 	return l, h, m
 }
 
-// A full repair by another admin keeps the account the service was installed for, in the plist and in the rotation file.
-func TestAFullMacRepairKeepsTheInstalledAccount(t *testing.T) {
+// A full repair by another admin stops before any change: its steps would check and serve the daemon as that admin, who cannot reach the installed account's socket.
+func TestAFullMacRepairByAnotherAccountChangesNothing(t *testing.T) {
 	l, h, m := macInstalled(t)
-	l.write(launchdPlist, launchdPlistText("alice"))
-	l.write(newsyslog, strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice"))
+	plist, rotation := launchdPlistText("alice"), strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice")
+	l.write(launchdPlist, plist)
+	l.write(newsyslog, rotation)
 	l.env["USER"] = "bob"
+	l.calls = nil
 	ui := newLocalUI("true", true)
 
-	if err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceInactive, ""); err != nil {
-		t.Fatalf("repair = %v; printed %q", err, ui.printed)
+	err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceInactive, "")
+	var p *Problem
+	if !errors.As(err, &p) || !strings.Contains(p.Error(), "set up for alice, and setup now runs for bob") {
+		t.Fatalf("repair = %v, want a refusal that names both accounts", err)
 	}
-	said(t, ui.fakeUI, "The background service is not running.", rotationChange{}.problem(), "  Configure the background service")
-	if plist := l.read(launchdPlist); !strings.Contains(plist, "<string>alice</string>") || strings.Contains(plist, "bob") {
-		t.Errorf("the plist does not keep alice:\n%s", plist)
-	}
-	if got := l.read(newsyslog); got != newsyslogText("alice") {
-		t.Errorf("%s holds %q, want the current file for alice", newsyslog, got)
+	// Repair's one command before the refusal only lists which runtime files are missing.
+	changed := slices.ContainsFunc(l.calls, func(c string) bool { return !strings.HasPrefix(c, "sh -c for f in") })
+	if l.read(launchdPlist) != plist || l.read(newsyslog) != rotation || changed {
+		t.Fatalf("a refused repair changed the host: calls %q", l.calls)
 	}
 }
 

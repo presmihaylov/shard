@@ -20,7 +20,7 @@ const oldNewsyslogTemplate = `# logfilename                [owner:group]   mode 
 /var/log/shard/daemon.log    __USER__:staff  600  6     10240    *    -     /var/lib/shard/daemon.pid  1
 `
 
-// rotationChange is what setup does to the Mac's newsyslog file. Every path that writes the file (install, repair, the service step a repair reruns, upgrade) plans it with macRotation and writes it with rewriteRotation, so each uses the installed account and copies an edited file aside first.
+// rotationChange is what setup does to the Mac's newsyslog file. Every path that writes the file (the service step of install and full repair, a repair of the file alone, upgrade) plans it with planRotation for the installed account and writes it with rewriteRotation, which copies an edited file aside first.
 type rotationChange struct {
 	rewrite bool
 	// absent is a first install: no file is there yet.
@@ -42,35 +42,24 @@ func (c rotationChange) problem() string {
 	return newsyslog + " has the old rule, where root signals a process named in a file under " + DataDir + "."
 }
 
-// ownedBy keeps the change only for a file m records and that is there, since upgrade and repair report and replace only what setup installed.
-func (c rotationChange) ownedBy(h Host, m Manifest) rotationChange {
-	if h.OS != "darwin" || c.absent || !slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == newsyslog }) {
-		return rotationChange{}
-	}
-
-	return c
-}
-
-// ownedRotation is the change upgrade makes: none off a Mac, where no plan reads the plist.
+// ownedRotation is the change upgrade and a repair of the file alone make, for the installed account; it reads neither file unless the manifest records shard.conf, so a hand-managed one never blocks them.
 func ownedRotation(h Host, m Manifest) (rotationChange, error) {
-	if h.OS != "darwin" {
+	if h.OS != "darwin" || !slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == newsyslog }) {
 		return rotationChange{}, nil
 	}
-	c, err := macRotation(h)
-
-	return c.ownedBy(h, m), err
-}
-
-// macRotation plans the newsyslog file for the installed account.
-func macRotation(h Host) (rotationChange, error) {
 	account, err := macAccount(h)
 	if err != nil {
 		return rotationChange{}, err
 	}
+	c, err := planRotation(h, account, time.Now())
+	if err != nil || c.absent {
+		return rotationChange{}, err
+	}
 
-	return planRotation(h, account, time.Now())
+	return c, nil
 }
 
+// planRotation reads shard.conf and plans it for account: a new file, the current one as is, or a rewrite with a copy of a file setup did not write.
 func planRotation(h Host, account string, now time.Time) (rotationChange, error) {
 	held, err := os.ReadFile(rooted(h, newsyslog))
 	if errors.Is(err, fs.ErrNotExist) {

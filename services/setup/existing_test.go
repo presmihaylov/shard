@@ -593,6 +593,8 @@ func TestRepairFindsADeletedVMShimAndKernel(t *testing.T) {
 		{Path: launchdPlist, Kind: KindService},
 	}}
 	f.installed(t, m)
+	// The service was installed for u, who runs this repair.
+	f.write(t, launchdPlist, launchdPlistText("u"))
 	f.write(t, "/var/lib/shard/vz/shard-init", "init")
 	k, err := kernel.Path(DataDir, "arm64")
 	if err != nil {
@@ -1567,5 +1569,19 @@ func TestTheRotationRewriteStopsIfTheFileChangedAfterTheReview(t *testing.T) {
 	}
 	if got, _ := f.read(t, newsyslog); got != edited {
 		t.Errorf("%s holds %q, want the edit kept", newsyslog, got)
+	}
+}
+
+// A shard.conf the manifest does not record is never read, so a hand-managed one root alone can read blocks no upgrade.
+func TestAnUnrecordedRotationFileIsNotRead(t *testing.T) {
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, nil, "managed by hand\n")
+	m.Files = slices.DeleteFunc(m.Files, func(o Owned) bool { return o.Path == newsyslog })
+	if err := os.Chmod(filepath.Join(f.root, newsyslog), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if c, err := ownedRotation(h, m); err != nil || c.rewrite {
+		t.Fatalf("ownedRotation = %+v, %v; want nothing to do and no read", c, err)
 	}
 }

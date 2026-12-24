@@ -182,12 +182,10 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 	}
 
 	// An upgrade run by a CLI from before the rotation step records the new version and keeps the old file, so repair moves it over too.
-	// One plan serves the list, the review and the write, so a full repair's service step uses the installed account and keeps a copy too.
-	p, err := newLocalPlan(s.Host, l)
+	rotation, err := ownedRotation(s.Host, m)
 	if err != nil {
 		return err
 	}
-	rotation := p.rotation.ownedBy(s.Host, m)
 	if rotation.rewrite {
 		problems = append(problems, rotation.problem())
 	}
@@ -196,12 +194,19 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 		return s.UI.Print("✓ No problems found", "", "Installed correctly: shard "+m.Version+" with "+providerTitle(m.Provider)+".")
 	}
 
-	// The rotation file alone needs only its own step; anything else runs the install steps again, whose service step writes it from the same plan.
+	// The rotation file alone needs only its own step, for the installed account.
 	steps := []Step{{Title: "Update the log rotation file", Do: func(ctx context.Context) error { return rewriteRotation(ctx, s.Host, rotation) }}}
+	review := rotation
 	if len(problems) > 1 || !rotation.rewrite {
+		// The install steps run as the person: the service, its check and the HTTP API. On a Mac they would move another account's daemon to this one, so stop first.
+		if err := s.sameMacAccount(); err != nil {
+			return err
+		}
+		p := newLocalPlan(s.Host, l)
 		if steps, err = s.planSteps(ctx, p); err != nil {
 			return err
 		}
+		review = p.rotation
 	}
 	// A running daemon built its provider already, and puts the runtime files back only when it builds it again; it gives a new shard group its socket only at a start too.
 	if (len(runtime) > 0 || account) && service == ServiceActive {
@@ -219,9 +224,7 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 	for _, st := range steps {
 		lines = append(lines, "  "+st.Title)
 	}
-	if rotation.rewrite || l.StartAtBoot {
-		lines = append(lines, rotationReview(p.rotation)...)
-	}
+	lines = append(lines, rotationReview(review)...)
 	if removal != "" {
 		lines = append(lines, "", "Then setup will:", removal)
 	}
@@ -247,6 +250,25 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 		done = "shard " + m.Version + " is repaired, and the daemon is running."
 	}
 	return s.UI.Print("", done)
+}
+
+// sameMacAccount refuses a full repair on a Mac by someone other than the account shard was installed for, before any change: its steps install, check and serve as the person running setup.
+func (s *Setup) sameMacAccount() error {
+	if s.Host.OS != "darwin" {
+		return nil
+	}
+	account, err := macAccount(s.Host)
+	if err != nil {
+		return err
+	}
+	if person := daemonUser(s.Host); account != person {
+		return &Problem{Lines: []string{
+			"shard on this Mac was set up for " + account + ", and setup now runs for " + person + ".",
+			"Run shard setup as " + account + " to repair it. No installation changes were made.",
+		}}
+	}
+
+	return nil
 }
 
 // runtimeFiles are what the daemon of provider writes under its root when it builds the provider: the vz shim and guest init, and a microVM's kernel.
