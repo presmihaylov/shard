@@ -864,7 +864,7 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 
 	logger := d.logger()
 	if d.forwardSvc == nil {
-		d.forwardSvc = portforward.New(provider.DialPort, func(line string) { logger.Print(line) }, network.DefaultBridge)
+		d.forwardSvc = portforward.New(provider.DialPort, func(line string) { logger.Print(line) }, network.DefaultBridge, d.cfg.ForwardLimits)
 	}
 
 	return sandbox.New(sandbox.Config{

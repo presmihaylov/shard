@@ -72,8 +72,13 @@ shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
 | `--image-max-unpacked-size <size>` | most bytes one image unpacks to | `32GiB` |
 | `--image-max-file-size <size>` | largest file in an image | `8GiB` |
 | `--image-max-file-count <n>` | most files, directories and links in an image | `1000000` |
+| `--max-forward-conns <n>` | connections all port forwards hold at once | `4096` |
+| `--max-forward-conns-per-port <n>` | connections one forwarded host port holds at once | `512` |
+| `--forward-idle-timeout <duration>` | close a forwarded connection that carries no byte for this long | `off` |
 
 The daemon manages local sandboxes and stays active until stopped. An existing data directory must use its original provider. Use `shard info` to see the default provider for this host. A new Firecracker data image takes half the free space, at most 100GiB, unless `--storage-size` sets it. An existing one keeps its size, and the daemon refuses any other `--storage-size`.
+
+A forwarded connection past `--max-forward-conns` or `--max-forward-conns-per-port` is closed as it arrives; open ones are untouched. Forwarded connections that sit quiet stay open unless `--forward-idle-timeout` is set.
 
 Sandboxes never reach private ranges by default. `--egress-allow-private` opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and \* never open it. Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked. With a private `--nameserver`, sandboxes resolve through the daemon.
 

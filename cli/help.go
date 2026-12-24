@@ -784,6 +784,9 @@ var helps = map[string]verbHelp{
 			{"--image-max-unpacked-size <size>", "most bytes one image unpacks to", shownBytes(daemon.DefaultImageLimits().Unpacked)},
 			{"--image-max-file-size <size>", "largest file in an image", shownBytes(daemon.DefaultImageLimits().File)},
 			{"--image-max-file-count <n>", "most files, directories and links in an image", strconv.FormatInt(daemon.DefaultImageLimits().Files, 10)},
+			{"--max-forward-conns <n>", "connections all port forwards hold at once", strconv.Itoa(daemon.DefaultForwardLimits().MaxConns)},
+			{"--max-forward-conns-per-port <n>", "connections one forwarded host port holds at once", strconv.Itoa(daemon.DefaultForwardLimits().MaxConnsPerPort)},
+			{"--forward-idle-timeout <duration>", "close a forwarded connection that carries no byte for this long", "off"},
 		},
 		notes: []note{
 			para(
@@ -791,6 +794,10 @@ var helps = map[string]verbHelp{
 				"An existing data directory must use its original provider.",
 				"Use 'shard info' to see the default provider for this host.",
 				"A new Firecracker data image takes half the free space, at most 100GiB, unless --storage-size sets it. An existing one keeps its size, and the daemon refuses any other --storage-size.",
+			),
+			para(
+				"A forwarded connection past --max-forward-conns or --max-forward-conns-per-port is closed as it arrives; open ones are untouched.",
+				"Forwarded connections that sit quiet stay open unless --forward-idle-timeout is set.",
 			),
 			para(
 				"Sandboxes never reach private ranges by default.",
