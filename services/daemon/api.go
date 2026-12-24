@@ -53,7 +53,15 @@ type Config struct {
 	AllowPrivate []string
 	// Nameservers replaces the resolvers sandboxes and the host's name rules ask; empty is network.DefaultNameservers.
 	Nameservers []string
+	// ImageLimits caps one pull; a zero field keeps its DefaultImageLimits value.
+	ImageLimits ImageLimits
 }
+
+// ImageLimits are the caps of one pull, named here so the CLI sets them without reaching into the image layer.
+type ImageLimits = image.Limits
+
+// DefaultImageLimits is what a pull is capped at when no flag raises a cap.
+func DefaultImageLimits() ImageLimits { return image.DefaultLimits() }
 
 // checkStorage is the data image size a daemon was given, zero when none, held to the minimum before anything is written.
 func checkStorage(given *int64) (int64, error) {

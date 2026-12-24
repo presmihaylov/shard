@@ -1,0 +1,103 @@
+package image
+
+import (
+	"archive/tar"
+	"fmt"
+
+	"github.com/presmihaylov/shard/pkg/registry"
+	"github.com/presmihaylov/shard/pkg/size"
+)
+
+const gib = 1024 * size.MiB
+
+// maxPath is the kernel's PATH_MAX: a longer name or link target fails the unpack anyway, so no flag raises it.
+const maxPath = 4096
+
+// Limits caps one pull, so an image from a registry anyone can push to cannot fill the host's disk or the daemon's memory.
+type Limits struct {
+	// Manifest caps one manifest or index in bytes.
+	Manifest int64
+	// Config caps the image config in bytes.
+	Config int64
+	// Download caps the config and the compressed layers together, in bytes.
+	Download int64
+	// Unpacked caps the bytes every layer writes together, counted before a later layer deletes or replaces a file.
+	Unpacked int64
+	// File caps the bytes of any one file.
+	File int64
+	// Files caps the entries of every layer together: files, directories, links and whiteouts.
+	Files int64
+}
+
+// DefaultLimits is what a pull is capped at unless a shard daemon flag raises a cap.
+func DefaultLimits() Limits {
+	return Limits{
+		// distribution, the reference registry, refuses to store a larger manifest.
+		Manifest: 4 * size.MiB,
+		Config:   8 * size.MiB,
+		Download: 16 * gib,
+		Unpacked: 32 * gib,
+		File:     8 * gib,
+		// containerd holds every path a layer applies in memory, so this also bounds the daemon's heap.
+		Files: 1_000_000,
+	}
+}
+
+// or is l with every zero field taken from fallback.
+func (l Limits) or(fallback Limits) Limits {
+	pick := func(set, otherwise int64) int64 {
+		if set > 0 {
+			return set
+		}
+
+		return otherwise
+	}
+
+	return Limits{
+		Manifest: pick(l.Manifest, fallback.Manifest),
+		Config:   pick(l.Config, fallback.Config),
+		Download: pick(l.Download, fallback.Download),
+		Unpacked: pick(l.Unpacked, fallback.Unpacked),
+		File:     pick(l.File, fallback.File),
+		Files:    pick(l.Files, fallback.Files),
+	}
+}
+
+// registry is the part of the caps the store applies before the unpack starts.
+func (l Limits) registry() registry.Limits {
+	return registry.Limits{Manifest: l.Manifest, Config: l.Config, Download: l.Download}
+}
+
+// budget counts what one image's layers write, so a cap holds over the whole image and not each layer on its own.
+type budget struct {
+	limits Limits
+	ref    string
+	bytes  int64
+	files  int64
+}
+
+// admit counts one tar entry before containerd writes it, and stops the unpack at the first entry over a cap.
+func (b *budget) admit(hdr *tar.Header) (bool, error) {
+	if len(hdr.Name) > maxPath || len(hdr.Linkname) > maxPath {
+		return false, &registry.LimitError{What: "a path in " + b.ref, Limit: maxPath}
+	}
+
+	b.files++
+	if b.files > b.limits.Files {
+		return false, &registry.LimitError{What: "the file count of " + b.ref, Limit: b.limits.Files, Count: true, Flag: "--image-max-file-count"}
+	}
+
+	// Only a regular file writes data; the reader already turned the legacy type into TypeReg.
+	if hdr.Typeflag != tar.TypeReg {
+		return true, nil
+	}
+	if hdr.Size > b.limits.File {
+		return false, &registry.LimitError{What: fmt.Sprintf("the file %q in %s", hdr.Name, b.ref), Size: hdr.Size, Limit: b.limits.File, Flag: "--image-max-file-size"}
+	}
+	if hdr.Size > b.limits.Unpacked-b.bytes {
+		return false, &registry.LimitError{What: "the unpacked size of " + b.ref, Limit: b.limits.Unpacked, Flag: "--image-max-unpacked-size"}
+	}
+	b.bytes += hdr.Size
+
+	return true, nil
+}

@@ -49,6 +49,7 @@ type Store struct {
 	keychain  authn.Keychain
 	transport http.RoundTripper
 	insecure  map[string]bool
+	limits    Limits
 }
 
 type Option func(*Store)
@@ -99,6 +100,9 @@ func Open(dir string, opts ...Option) (*Store, error) {
 
 	// Last, so it wraps whatever transport the options settled on and no caller can opt out of it.
 	s.transport = httpsOnly{next: s.transport, allowed: s.insecure}
+	if s.limits.Manifest > 0 {
+		s.transport = manifestCap{next: s.transport, limit: s.limits.Manifest}
+	}
 
 	return s, nil
 }
@@ -227,6 +231,10 @@ func (s *Store) Pull(ctx context.Context, ref string, progress Progress) (Image,
 		return Image{}, err
 	}
 
+	if err := s.limits.checkDeclared(parsed.Name(), img); err != nil {
+		return Image{}, err
+	}
+
 	if err := announce(parsed.Name(), img, progress); err != nil {
 		return Image{}, &FetchError{Ref: parsed.Name(), Err: err}
 	}
@@ -252,6 +260,9 @@ func (e *FetchError) Unwrap() error { return e.Err }
 func (e *FetchError) Public() string {
 	if plaintext, ok := errors.AsType[*PlaintextError](e.Err); ok {
 		return fmt.Sprintf("fetch %s: %v", e.Ref, plaintext)
+	}
+	if limit, ok := errors.AsType[*LimitError](e.Err); ok {
+		return fmt.Sprintf("fetch %s: %v", e.Ref, limit)
 	}
 
 	answer, ok := errors.AsType[*transport.Error](e.Err)
