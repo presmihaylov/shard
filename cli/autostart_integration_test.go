@@ -92,7 +92,7 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 		t.Fatalf("serve the root again: %v", err)
 	}
 	d = resumed
-	awaitAllRunning(t, app, ids)
+	awaitAllRunning(t, app, d, ids)
 	t.Logf("the daemon start brought back %d sandboxes in %s", len(ids), time.Since(began).Round(100*time.Millisecond))
 
 	// The records read running a moment before the summary, which comes once the last start has returned.
@@ -120,7 +120,7 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 		if got := guest(t, app, out, id, "ip", "-4", "-o", "addr"); !strings.Contains(got, " "+address+"/") {
 			t.Errorf("sandbox %s has %q, want its address %s", id, got, address)
 		}
-		probe := guest(t, app, out, id, "cat", "/first-packet")
+		probe := firstPacketOf(t, app, out, id)
 		if sb.Policy != "" && probe != "shut" {
 			t.Errorf("sandbox %s under a deny-all policy got its first packet out: %q", id, probe)
 		}
@@ -157,7 +157,7 @@ func guest(t *testing.T, app App, out *bytes.Buffer, id string, argv ...string) 
 }
 
 // awaitAllRunning polls the records the daemon start writes until every sandbox and its process run, and names what is left if never.
-func awaitAllRunning(t *testing.T, app App, ids []string) {
+func awaitAllRunning(t *testing.T, app App, d *testDaemon, ids []string) {
 	t.Helper()
 
 	var left []string
@@ -173,7 +173,11 @@ func awaitAllRunning(t *testing.T, app App, ids []string) {
 			return
 		}
 	}
-	t.Fatalf("after %s these sandboxes were not back: %v", autostartBudget, left)
+	for _, entry := range left {
+		sb := record(t, app, strings.SplitN(entry, ":", 2)[0])
+		t.Logf("%s: stopped reason %q, by operator %t, processes %+v", sb.ID, sb.StoppedReason, sb.StoppedByOperator, sb.Processes)
+	}
+	t.Fatalf("after %s these sandboxes were not back: %v; the daemon logged:\n%s", autostartBudget, left, d.logged())
 }
 
 // awaitLogged waits for line in what the daemon wrote, and prints the log if it never comes.
@@ -186,4 +190,18 @@ func awaitLogged(t *testing.T, d *testDaemon, line string) {
 		}
 	}
 	t.Errorf("the daemon logged no %q:\n%s", line, d.logged())
+}
+
+// firstPacketOf waits for the probe's verdict, which a refused dial writes only once its 3 s run out.
+func firstPacketOf(t *testing.T, app App, out *bytes.Buffer, id string) string {
+	t.Helper()
+
+	var probe string
+	for deadline := time.Now().Add(waitBudget); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		if probe = guest(t, app, out, id, "cat", "/first-packet"); probe != "" {
+			return probe
+		}
+	}
+
+	return probe
 }
