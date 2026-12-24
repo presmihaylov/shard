@@ -872,3 +872,62 @@ func TestAFailedDeleteSkipsOnlyTheNewLog(t *testing.T) {
 		t.Fatalf("lost = %v", got)
 	}
 }
+
+// A report that lands while the host warns of a skipped log still gets the name its log, with no report after it.
+func TestAReportDuringTheSkipWarningIsNotLost(t *testing.T) {
+	dir := t.TempDir()
+	logs := filepath.Join(dir, supervisor.ProcessLogs)
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range supervisor.MaxProcessLogs {
+		if err := os.WriteFile(supervisor.ProcessLogPath(dir, fmt.Sprintf("old%d", i)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A cursor no delete removes, so the first try at web's log finds no room.
+	cursor := filepath.Join(logs, "old0.cursor")
+	if err := os.MkdirAll(filepath.Join(cursor, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(supervisor.ProcessLogPath(dir, "old0"), time.Unix(0, 0), time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+
+	warning, release := make(chan struct{}), make(chan struct{})
+	var warned, released sync.Once
+	free := func() { released.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
+	h := supervisor.NewHost(supervisor.HostConfig{
+		Dir:   dir,
+		Dial:  guest.dial,
+		Again: func(ctx context.Context) bool { return ctx.Err() == nil },
+		Lost:  func(err error) { t.Errorf("lost %v", err) },
+		// The first warning holds until the test has made room and reported web again.
+		Warn: func(err error) {
+			t.Log(err)
+			if strings.Contains(err.Error(), "process web ") {
+				warned.Do(func() { close(warning) })
+				<-release
+			}
+		},
+		Pace: 10 * time.Millisecond,
+	})
+	t.Cleanup(h.Close)
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(report("web", 1, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	<-warning
+	if err := os.RemoveAll(cursor); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(report("web", 2, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	free()
+	awaitLog(t, supervisor.ProcessLogPath(dir, "web"), "web says hi\n")
+}
