@@ -24,6 +24,13 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	var allowPrivate, nameservers []string
 	flags.Var((*commaList)(&allowPrivate), "egress-allow-private", "")
 	flags.Var((*commaList)(&nameservers), "nameserver", "")
+	var limits daemon.ImageLimits
+	flags.Var(capBytes{&limits.Manifest}, "image-max-manifest-size", "")
+	flags.Var(capBytes{&limits.Config}, "image-max-config-size", "")
+	flags.Var(capBytes{&limits.Download}, "image-max-download-size", "")
+	flags.Var(capBytes{&limits.Unpacked}, "image-max-unpacked-size", "")
+	flags.Var(capBytes{&limits.File}, "image-max-file-size", "")
+	flags.Var(capCount{&limits.Files}, "image-max-file-count", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -47,6 +54,7 @@ func (a App) daemon(ctx context.Context, args []string) error {
 		StorageMiB:   storage,
 		AllowPrivate: allowPrivate,
 		Nameservers:  nameservers,
+		ImageLimits:  limits,
 	})
 }
 

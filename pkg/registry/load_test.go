@@ -57,7 +57,7 @@ func TestLoadKeepsTheTagsTheArchiveWasSavedWith(t *testing.T) {
 	store := openStore(t, nil)
 	archive := savedArchive(t, map[string]v1.Image{"app:v1": runnableImage(t, runtime.GOARCH)})
 
-	loaded, err := store.Load(archive, "", nil)
+	loaded, err := store.Load(archive, "", nil, nil)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestLoadNamesTheOneImageWithTheTagGiven(t *testing.T) {
 	store := openStore(t, nil)
 	archive := savedArchive(t, map[string]v1.Image{"saved:old": runnableImage(t, runtime.GOARCH)})
 
-	loaded, err := store.Load(archive, "registry.example.com/team/app:v2", nil)
+	loaded, err := store.Load(archive, "registry.example.com/team/app:v2", nil, nil)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestLoadRefusesAnotherPlatformAndWritesNothing(t *testing.T) {
 	store := openStore(t, nil)
 	archive := savedArchive(t, map[string]v1.Image{"app:v1": runnableImage(t, other)})
 
-	_, err := store.Load(archive, "", nil)
+	_, err := store.Load(archive, "", nil, nil)
 	if !errors.Is(err, registry.ErrBadArchive) {
 		t.Fatalf("Load of a %s image gave %v, want ErrBadArchive", other, err)
 	}
@@ -116,7 +116,53 @@ func TestLoadRefusesWhatIsNotADockerSave(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := store.Load(path, "", nil); !errors.Is(err, registry.ErrBadArchive) {
+	if _, err := store.Load(path, "", nil, nil); !errors.Is(err, registry.ErrBadArchive) {
 		t.Fatalf("Load of junk gave %v, want ErrBadArchive", err)
+	}
+}
+
+func TestLoadWritesNoTagWhenTheCheckRefusesAnImage(t *testing.T) {
+	store := openStore(t, nil)
+	kept, err := store.Load(savedArchive(t, map[string]v1.Image{"app:v1": runnableImage(t, runtime.GOARCH)}), "", nil, nil)
+	if err != nil {
+		t.Fatalf("Load the first app:v1: %v", err)
+	}
+
+	replacement, err := mutate.Config(runnableImage(t, runtime.GOARCH), v1.Config{Entrypoint: []string{"/bin/replaced"}})
+	if err != nil {
+		t.Fatalf("change the config: %v", err)
+	}
+	archive := savedArchive(t, map[string]v1.Image{"app:v1": replacement, "app:latest": replacement})
+
+	refused := errors.New("refused")
+	_, err = store.Load(archive, "", nil, func(string, []v1.Layer) error { return refused })
+	if !errors.Is(err, refused) {
+		t.Fatalf("got %v, want the check's refusal", err)
+	}
+
+	held, err := store.Get("app:v1")
+	if err != nil || held.Digest != kept[0].Digest {
+		t.Errorf("app:v1 holds %s (%v) after a refused load, want the first image %s", held.Digest, err, kept[0].Digest)
+	}
+	if _, err := store.Get("app:latest"); !errors.Is(err, registry.ErrNotCached) {
+		t.Errorf("app:latest after a refused load: got %v, want ErrNotCached", err)
+	}
+}
+
+func TestLoadChecksAnImageOnceHoweverManyTagsItHas(t *testing.T) {
+	img := runnableImage(t, runtime.GOARCH)
+	archive := savedArchive(t, map[string]v1.Image{"app:v1": img, "app:latest": img})
+
+	var checks int
+	loaded, err := openStore(t, nil).Load(archive, "", nil, func(string, []v1.Layer) error {
+		checks++
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if checks != 1 || len(loaded) != 2 {
+		t.Errorf("the check ran %d times and %d tags loaded, want once and 2", checks, len(loaded))
 	}
 }

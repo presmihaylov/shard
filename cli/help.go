@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/size"
 	"github.com/presmihaylov/shard/services/client"
 	"github.com/presmihaylov/shard/services/daemon"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -775,6 +776,12 @@ var helps = map[string]verbHelp{
 			{"--storage-size <size>", "size of a new Firecracker data image", ""},
 			{"--egress-allow-private <cidr>[,...]", "open a private range to policy rules that name it; repeatable", ""},
 			{"--nameserver <ip>[,...]", "resolver for sandboxes and policy domains; repeatable", "1.1.1.1, 8.8.8.8"},
+			{"--image-max-manifest-size <size>", "largest manifest or index a pull reads", shownBytes(daemon.DefaultImageLimits().Manifest)},
+			{"--image-max-config-size <size>", "largest image config a pull reads", shownBytes(daemon.DefaultImageLimits().Config)},
+			{"--image-max-download-size <size>", "most compressed bytes one image downloads", shownBytes(daemon.DefaultImageLimits().Download)},
+			{"--image-max-unpacked-size <size>", "most bytes one image unpacks to", shownBytes(daemon.DefaultImageLimits().Unpacked)},
+			{"--image-max-file-size <size>", "largest file in an image", shownBytes(daemon.DefaultImageLimits().File)},
+			{"--image-max-file-count <n>", "most files, directories and links in an image", strconv.FormatInt(daemon.DefaultImageLimits().Files, 10)},
 		},
 		notes: []note{
 			para(
@@ -788,6 +795,11 @@ var helps = map[string]verbHelp{
 				"--egress-allow-private opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and * never open it.",
 				"Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked.",
 				"With a private --nameserver, sandboxes resolve through the daemon.",
+			),
+			para(
+				"A pull stops at the first --image-max cap the image passes, and leaves nothing of it on disk.",
+				"The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file.",
+				"The file count also caps the length of every path together, at 256 bytes a file.",
 			),
 			hostOnlyNote,
 		},
@@ -1209,6 +1221,9 @@ func andList(words []string) string {
 
 // seconds spells a count of seconds the way a duration flag takes it.
 func seconds(n int) string { return short(time.Duration(n) * time.Second) }
+
+// shownBytes writes a whole-MiB byte count the way a size flag takes it.
+func shownBytes(n int64) string { return size.Format(n / size.MiB) }
 
 // short spells a duration as 30s, 10m or 1h, where Go's own String says 1h0m0s.
 func short(d time.Duration) string {
