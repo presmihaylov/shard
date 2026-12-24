@@ -67,7 +67,12 @@ type Config struct {
 	SnapshotBudget int64
 	// ExecLimits caps the execs, the output exited ones keep and the log follows; a zero field keeps its DefaultExecLimits value.
 	ExecLimits ExecLimits
+	// AutostartWorkers is how many sandboxes a daemon start brings back at once; zero is one per CPU, at most DefaultAutostartWorkers.
+	AutostartWorkers int64
 }
+
+// DefaultAutostartWorkers caps the one-per-CPU default of AutostartWorkers.
+const DefaultAutostartWorkers = sandbox.DefaultAutostartWorkers
 
 // ExecLimits are the caps on what callers hold of the daemon through execs and log follows, named here so the CLI sets them without reaching into those layers.
 type ExecLimits struct {

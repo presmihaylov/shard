@@ -1,10 +1,14 @@
 package sandbox_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -63,8 +67,9 @@ func TestAutostartStartsAStoppedSandboxAndWhatItOwes(t *testing.T) {
 	if got := specNames(l.provider.specs); !slices.Equal(got, []string{"web"}) {
 		t.Errorf("the autostart ran %v, want web alone", got)
 	}
-	if len(reports) != 1 || !strings.Contains(reports[0], "started as the daemon came up") {
-		t.Errorf("the autostart reported %v, want one line on the start", reports)
+	if len(reports) != 2 || !strings.Contains(reports[0], "started as the daemon came up") ||
+		!strings.Contains(reports[1], "autostart: 1 sandboxes owed a start, 0 failed, 0 not reached") {
+		t.Errorf("the autostart reported %v, want one line on the start and one summary", reports)
 	}
 }
 
@@ -148,4 +153,160 @@ func specNames(specs []models.ProcessSpec) []string {
 	}
 
 	return out
+}
+
+// owedFleet is n stopped sandboxes a daemon start owes, sandbox0 to sandbox<n-1>.
+func owedFleet(n int) []models.Sandbox {
+	fleet := make([]models.Sandbox, n)
+	for i := range fleet {
+		fleet[i] = withProcesses(stopped(), proc("web", models.RestartAlways))
+		fleet[i].ID, fleet[i].Name = fmt.Sprintf("sandbox%d", i), ""
+	}
+
+	return fleet
+}
+
+// workers is a service whose daemon start brings back n sandboxes at once.
+func workers(t *testing.T, n int) *sandbox.Service {
+	svc, _ := newService(t, &recorder{}, stopped(), func(cfg *sandbox.Config) { cfg.AutostartWorkers = n })
+
+	return svc
+}
+
+func TestAutostartStartsNoMoreThanItsWorkersAtOnce(t *testing.T) {
+	svc := workers(t, 4)
+	entered, release := make(chan string, 20), make(chan struct{})
+	var mu sync.Mutex
+	active, peak := 0, 0
+	one := func(_ context.Context, id string, _ func(string)) error {
+		mu.Lock()
+		active++
+		peak = max(peak, active)
+		mu.Unlock()
+		entered <- id
+		<-release
+		mu.Lock()
+		active--
+		mu.Unlock()
+
+		return nil
+	}
+
+	done := make(chan error)
+	go func() { done <- svc.AutostartEach(t.Context(), owedFleet(20), func(string) {}, one) }()
+	for range 4 {
+		<-entered
+	}
+	select {
+	case id := <-entered:
+		t.Fatalf("%s started while four were under way, want four at a time", id)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("autostart: %v", err)
+	}
+	if got := len(entered) + 4; got != 20 || peak != 4 {
+		t.Errorf("the autostart started %d sandboxes with at most %d at once, want 20 with 4", got, peak)
+	}
+}
+
+func TestAutostartGoesOnPastASandboxThatFails(t *testing.T) {
+	svc := workers(t, 3)
+	var mu sync.Mutex
+	var started []string
+	var reports []string
+	one := func(_ context.Context, id string, _ func(string)) error {
+		mu.Lock()
+		started = append(started, id)
+		mu.Unlock()
+		if id == "sandbox2" {
+			return errors.New("the runtime refused it")
+		}
+
+		return nil
+	}
+
+	err := svc.AutostartEach(t.Context(), owedFleet(8), func(line string) { reports = append(reports, line) }, one)
+
+	if err == nil || !strings.Contains(err.Error(), "sandbox sandbox2: the runtime refused it") {
+		t.Errorf("autostart returned %v, want the failed sandbox named", err)
+	}
+	if len(started) != 8 {
+		t.Errorf("the autostart started %v, want all 8 past the one that failed", started)
+	}
+	if len(reports) != 1 || !strings.Contains(reports[0], "8 sandboxes owed a start, 1 failed, 0 not reached") {
+		t.Errorf("the autostart reported %v, want one summary naming the failure", reports)
+	}
+}
+
+// A daemon stopping mid-way ends the starts under way through ctx and hands out no further sandbox.
+func TestAutostartHandsOutNoSandboxOnceTheDaemonStops(t *testing.T) {
+	svc := workers(t, 2)
+	ctx, cancel := context.WithCancel(t.Context())
+	var mu sync.Mutex
+	var started []string
+	var reports []string
+	one := func(ctx context.Context, id string, _ func(string)) error {
+		mu.Lock()
+		started = append(started, id)
+		if len(started) == 2 {
+			cancel()
+		}
+		mu.Unlock()
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+
+	err := svc.AutostartEach(ctx, owedFleet(10), func(line string) { reports = append(reports, line) }, one)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("autostart returned %v, want the cancel the starts under way ended with", err)
+	}
+	if len(started) != 2 {
+		t.Errorf("the autostart started %v after the daemon stopped, want the two under way alone", started)
+	}
+	if len(reports) != 1 || !strings.Contains(reports[0], "2 failed, 8 not reached before the daemon stopped") {
+		t.Errorf("the autostart reported %v, want the eight it never reached counted", reports)
+	}
+}
+
+// What was serving comes back first: running sandboxes, then those the host went down under, each newest first.
+func TestAutostartStartsWhatWasServingFirst(t *testing.T) {
+	now := time.Now()
+	at := func(sb models.Sandbox, id string, started time.Duration) models.Sandbox {
+		sb.ID, sb.Name, sb.StartedAt = id, "", now.Add(-started)
+
+		return sb
+	}
+	lost := withProcesses(stopped(), proc("web", models.RestartAlways))
+	lost.StoppedReason = sandbox.LostReason
+	byOperator := withProcesses(stopped(), proc("web", models.RestartAlways))
+	byOperator.StoppedByOperator = true
+	oom := withProcesses(stopped(), proc("web", models.RestartAlways))
+	oom.StoppedReason = sandbox.OOMKilledReason
+	fleet := []models.Sandbox{
+		at(byOperator, "operator-new", time.Minute),
+		at(lost, "lost-old", time.Hour),
+		at(oom, "oom-old", 2*time.Hour),
+		at(withProcesses(running(), proc("web", models.RestartAlways)), "running-old", 3*time.Hour),
+		at(lost, "lost-new", 2*time.Minute),
+		at(withProcesses(stopped(), proc("web", models.RestartNo)), "owes-nothing", 0),
+	}
+	svc := workers(t, 1)
+	var order []string
+	one := func(_ context.Context, id string, _ func(string)) error {
+		order = append(order, id)
+
+		return nil
+	}
+
+	if err := svc.AutostartEach(t.Context(), fleet, func(string) {}, one); err != nil {
+		t.Fatalf("autostart: %v", err)
+	}
+	if want := []string{"running-old", "lost-new", "lost-old", "operator-new", "oom-old"}; !slices.Equal(order, want) {
+		t.Errorf("the autostart went %v, want %v", order, want)
+	}
 }

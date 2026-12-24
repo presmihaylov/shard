@@ -45,6 +45,8 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	flags.Var(capCount{&execLimits.FollowersPerSandbox}, "max-log-followers-per-sandbox", "")
 	var snapshotBudget int64
 	flags.Var(capBytes{&snapshotBudget}, "snapshot-max-total-size", "")
+	var autostartWorkers int64
+	flags.Var(capCount{&autostartWorkers}, "autostart-workers", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -77,6 +79,7 @@ func (a App) daemon(ctx context.Context, args []string) error {
 		ForwardLimits:     daemon.ForwardLimits{MaxConns: int(forwardConns), MaxConnsPerPort: int(forwardConnsPerPort), IdleTimeout: *forwardIdle},
 		ExecLimits:        execLimits,
 		SnapshotBudget:    snapshotBudget,
+		AutostartWorkers:  autostartWorkers,
 	})
 }
 
