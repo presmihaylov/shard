@@ -105,6 +105,7 @@ func TestSnapshotListJSONAndInspectTable(t *testing.T) {
 	source.Digest = "sha256:alpine"
 	app, d := newClientApp(t, &out, source)
 	d.imageSvc = fakeImages{r: &recorder{}}
+	d.envSvc = diskOnlyEnvs{}
 	if err := app.Run(t.Context(), []string{"snapshot", "create", "--name", "web-base", "web"}); err != nil {
 		t.Fatalf("snapshot create: %v", err)
 	}

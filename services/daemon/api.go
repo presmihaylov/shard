@@ -63,6 +63,8 @@ type Config struct {
 	ImageLimits ImageLimits
 	// ForwardLimits caps the connections the port forwards hold; zero fields are the defaults.
 	ForwardLimits ForwardLimits
+	// SnapshotBudget bounds the host bytes all snapshots take together; zero is DefaultSnapshotBudget.
+	SnapshotBudget int64
 	// ExecLimits caps the execs, the output exited ones keep and the log follows; a zero field keeps its DefaultExecLimits value.
 	ExecLimits ExecLimits
 }
@@ -82,6 +84,9 @@ func DefaultExecLimits() ExecLimits {
 		Followers: api.DefaultMaxFollowers, FollowersPerSandbox: api.DefaultMaxFollowersPerSandbox,
 	}
 }
+
+// DefaultSnapshotBudget is the most host disk all snapshots take together when no flag sets it.
+const DefaultSnapshotBudget = sandbox.DefaultSnapshotBudget
 
 // ImageLimits are the caps of one pull, named here so the CLI sets them without reaching into the image layer.
 type ImageLimits = image.Limits

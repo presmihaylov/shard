@@ -248,4 +248,6 @@ type Environment interface {
 	TrustProxy(proxyCA []byte) error
 	// Resize sets the bounds the next start runs under, and grows the disk to its new bound; it never shrinks one.
 	Resize(res Resources) error
+	// DiskBound is the disk bound in MiB the substrate holds, which a resize sets before the sandbox record.
+	DiskBound() (int64, error)
 }

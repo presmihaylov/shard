@@ -59,7 +59,7 @@ type Images interface {
 
 // Snapshots is the part of sandboxstate.Snapshots the snapshot verbs drive.
 type Snapshots interface {
-	Create(snap models.Snapshot, fill func(files string) error) (models.Snapshot, error)
+	Create(snap models.Snapshot, fill func(id, files string) error) (models.Snapshot, error)
 	Resolve(ref string) (string, error)
 	Get(id string) (models.Snapshot, error)
 	List() ([]models.Snapshot, error)
@@ -113,6 +113,8 @@ type Config struct {
 	ProxyCA func() ([]byte, error)
 	// PullTimeout bounds one pull; zero is no bound.
 	PullTimeout time.Duration
+	// SnapshotBudget bounds the host bytes all snapshots take together; zero takes DefaultSnapshotBudget.
+	SnapshotBudget int64
 	// HostMemoryMiB is the most memory a create may ask for, the host's total; zero is no bound, which only a test sets.
 	HostMemoryMiB int64
 	// HostCPUs is the most CPUs a create may ask for, the ones the daemon may run on; zero is no bound, which only a test sets.
@@ -153,6 +155,10 @@ type Service struct {
 	// pulls ends the pull of each create still in Complete, so rm and stop need not wait for the download.
 	pulls map[string]context.CancelCauseFunc
 
+	// snapHolds is each running snapshot copy's claim on the budget; under snapMu.
+	snapMu    sync.Mutex
+	snapHolds map[*snapshotHold]struct{}
+
 	// execs holds every exec from its create to its end, so an attach and a resize find it by id.
 	execMu sync.Mutex
 	execs  map[string]*execSession
@@ -171,7 +177,7 @@ func New(cfg Config) *Service {
 		cfg.Ports = noPorts{}
 	}
 
-	return &Service{cfg: cfg, handoff: execHandoff, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), fileSlots: newSlots()}
+	return &Service{cfg: cfg, handoff: execHandoff, snapHolds: map[*snapshotHold]struct{}{}, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), fileSlots: newSlots()}
 }
 
 // CreateRequest is what a create names. It is the JSON body of POST /v0/sandboxes.

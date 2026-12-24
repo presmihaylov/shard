@@ -133,3 +133,29 @@ func diskBoundOf(t *testing.T, b bundle.Bundle) int64 {
 
 	return rt.Resources.DiskMiB
 }
+
+// A grow that resized the image but never wrote config.json leaves the bound short; DiskBound goes by the image.
+func TestDiskBoundTakesAnImageLargerThanConfigSays(t *testing.T) {
+	b, _ := build(t, models.SandboxSpec{Resources: models.Resources{DiskMiB: 2048}}, models.ImageConfig{})
+	if got, err := b.DiskBound(); err != nil || got != 2048 {
+		t.Fatalf("DiskBound with no image = %d, %v; want the 2048 MiB of config.json", got, err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(b.Image), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(b.Image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(4096 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := b.DiskBound(); err != nil || got != 4096 {
+		t.Errorf("DiskBound over a 4096 MiB image with config.json at 2048 = %d, %v; want 4096", got, err)
+	}
+}
