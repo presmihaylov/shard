@@ -397,14 +397,48 @@ func (h *Host) letGo(held []models.ProcessReport) {
 	}
 }
 
-// skip warns that name has no log, once until it gets one.
-func (h *Host) skip(name string, err error) {
-	h.mu.Lock()
-	warned := h.skipped[name]
-	h.skipped[name] = true
-	h.mu.Unlock()
-	if !warned {
-		h.cfg.Warn(err)
+// openOrSkip opens the log of name for its follower f, or says the follower leaves without one.
+// A full bound costs the process its log, never the sandbox: one warning, and the next report of the name tries again.
+func (h *Host) openOrSkip(name string, f *follower) (*FileLog, bool) {
+	for {
+		out, err := h.openLog(name)
+		h.mu.Lock()
+		if err == nil {
+			delete(h.skipped, name)
+			h.mu.Unlock()
+
+			return out, true
+		}
+		// A follower the table let go of while it waited for room loses nothing.
+		if h.gone(name, f) {
+			h.mu.Unlock()
+
+			return nil, false
+		}
+		if !errors.Is(err, errNoRoom) {
+			h.mu.Unlock()
+			h.cfg.Lost(err)
+
+			return nil, false
+		}
+		// A report while the log waited for room tries once more; otherwise the follower goes under this lock, so the next report starts a new one.
+		if f.again {
+			f.again = false
+			h.mu.Unlock()
+
+			continue
+		}
+		if h.follows[name] == f {
+			delete(h.follows, name)
+		}
+		warned := h.skipped[name]
+		h.skipped[name] = true
+		h.mu.Unlock()
+		if !warned {
+			h.cfg.Warn(err)
+		}
+
+		return nil, false
 	}
 }
 
@@ -430,26 +464,10 @@ func (h *Host) Close() {
 // follow lands one process's output, and dials again after a drop while the VM runs, until the guest holds no process of the name.
 func (h *Host) follow(name string, f *follower) {
 	defer h.leave(name, f)
-	out, err := h.openLog(name)
-	if err != nil {
-		h.mu.Lock()
-		gone := h.gone(name, f)
-		h.mu.Unlock()
-		switch {
-		// A follower the table let go of while it waited for room loses nothing.
-		case gone:
-		// A full bound costs this process its log, never the sandbox: the next report of the name tries again.
-		case errors.Is(err, errNoRoom):
-			h.skip(name, err)
-		default:
-			h.cfg.Lost(err)
-		}
-
+	out, ok := h.openOrSkip(name, f)
+	if !ok {
 		return
 	}
-	h.mu.Lock()
-	delete(h.skipped, name)
-	h.mu.Unlock()
 	defer out.Close()
 
 	for {
