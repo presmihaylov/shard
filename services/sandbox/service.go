@@ -146,6 +146,9 @@ type Config struct {
 	ExecOutputBudget int64
 	// AutostartWorkers is how many sandboxes a daemon start brings back at once; zero is one per CPU, at most DefaultAutostartWorkers.
 	AutostartWorkers int
+	// AutostartBudget and AutostartStopGrace override DefaultAutostartBudget and DefaultAutostartStopGrace, which only a test does.
+	AutostartBudget    time.Duration
+	AutostartStopGrace time.Duration
 }
 
 // Service owns create, start, stop and rm, and serializes them per sandbox in memory: one process holds it.

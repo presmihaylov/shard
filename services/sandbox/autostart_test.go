@@ -166,9 +166,9 @@ func owedFleet(n int) []models.Sandbox {
 	return fleet
 }
 
-// workers is a service whose daemon start brings back n sandboxes at once.
-func workers(t *testing.T, n int) *sandbox.Service {
-	svc, _ := newService(t, &recorder{}, stopped(), func(cfg *sandbox.Config) { cfg.AutostartWorkers = n })
+// workers is a service whose daemon start brings back n sandboxes at once, with tune applied after.
+func workers(t *testing.T, n int, tune ...func(*sandbox.Config)) *sandbox.Service {
+	svc, _ := newService(t, &recorder{}, stopped(), append([]func(*sandbox.Config){func(cfg *sandbox.Config) { cfg.AutostartWorkers = n }}, tune...)...)
 
 	return svc
 }
@@ -344,5 +344,102 @@ func TestAutostartStartsWhatWasServingFirst(t *testing.T) {
 	}
 	if want := []string{"running-old", "lost-new", "lost-old", "operator-new", "oom-old"}; !slices.Equal(order, want) {
 		t.Errorf("the autostart went %v, want %v", order, want)
+	}
+}
+
+// A launch that hangs ends at its sandbox's own deadline, and the rest come back meanwhile.
+func TestAutostartEndsAHungSandboxAtItsOwnDeadline(t *testing.T) {
+	svc := workers(t, 2, func(cfg *sandbox.Config) { cfg.AutostartBudget = 50 * time.Millisecond })
+	var mu sync.Mutex
+	done := 0
+	one := func(ctx context.Context, id string, _ func(string)) error {
+		if id == "sandbox0" {
+			<-ctx.Done()
+
+			return ctx.Err()
+		}
+		mu.Lock()
+		done++
+		mu.Unlock()
+
+		return nil
+	}
+
+	err := svc.AutostartEach(t.Context(), owedFleet(6), func(string) {}, one)
+
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "sandbox sandbox0") {
+		t.Errorf("autostart returned %v, want the hung sandbox ended at its deadline", err)
+	}
+	if done != 5 {
+		t.Errorf("the autostart brought back %d sandboxes beside the hung one, want 5", done)
+	}
+}
+
+// Once the daemon stops, the starts under way get the stop grace in all, so a stop never waits on a hung one.
+func TestAutostartGivesTheStartsUnderWayOnlyTheStopGrace(t *testing.T) {
+	svc := workers(t, 2, func(cfg *sandbox.Config) { cfg.AutostartStopGrace = 50 * time.Millisecond })
+	ctx, cancel := context.WithCancel(t.Context())
+	var mu sync.Mutex
+	started := 0
+	var reports []string
+	one := func(startCtx context.Context, _ string, _ func(string)) error {
+		mu.Lock()
+		started++
+		if started == 2 {
+			cancel()
+		}
+		mu.Unlock()
+		<-startCtx.Done()
+
+		return startCtx.Err()
+	}
+
+	began := time.Now()
+	err := svc.AutostartEach(ctx, owedFleet(10), func(line string) { reports = append(reports, line) }, one)
+
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the autostart held the stop for %s, want about the 50 ms grace", took)
+	}
+	if !errors.Is(err, context.Canceled) || started != 2 {
+		t.Errorf("autostart returned %v after %d starts, want the two under way cut by the grace", err, started)
+	}
+	if len(reports) != 1 || !strings.Contains(reports[0], "2 failed, 8 not reached before the daemon stopped") {
+		t.Errorf("the autostart reported %v, want the two cut and the eight never reached", reports)
+	}
+}
+
+// A panic in one sandbox's start is that sandbox's failure, with its stack in the log; the rest come back.
+func TestAutostartCountsAPanicAsThatSandboxsFailure(t *testing.T) {
+	svc := workers(t, 3)
+	var mu sync.Mutex
+	done := 0
+	var reports []string
+	one := func(_ context.Context, id string, _ func(string)) error {
+		if id == "sandbox3" {
+			panic("a nil record")
+		}
+		mu.Lock()
+		done++
+		mu.Unlock()
+
+		return nil
+	}
+	report := func(line string) {
+		mu.Lock()
+		reports = append(reports, line)
+		mu.Unlock()
+	}
+
+	err := svc.AutostartEach(t.Context(), owedFleet(9), report, one)
+
+	if err == nil || !strings.Contains(err.Error(), "sandbox sandbox3: the autostart panicked: a nil record") {
+		t.Errorf("autostart returned %v, want the panic as sandbox3's failure", err)
+	}
+	if done != 8 {
+		t.Errorf("the autostart brought back %d sandboxes past the panic, want 8", done)
+	}
+	joined := strings.Join(reports, "\n")
+	if !strings.Contains(joined, "sandbox sandbox3: the autostart panicked: a nil record") || !strings.Contains(joined, "goroutine ") {
+		t.Errorf("the autostart reported %q, want the panic with its stack", joined)
 	}
 }

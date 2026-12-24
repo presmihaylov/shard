@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -15,6 +16,12 @@ import (
 
 // DefaultAutostartWorkers caps how many sandboxes a daemon start brings back at once when the config names no number.
 const DefaultAutostartWorkers = 8
+
+// DefaultAutostartBudget bounds one sandbox's autostart: its lock wait, its start of up to DefaultStartBudget and its launches.
+const DefaultAutostartBudget = 2 * DefaultStartBudget
+
+// DefaultAutostartStopGrace is how long a stopping daemon waits for the autostarts under way, inside systemd's 90 s stop timeout.
+const DefaultAutostartStopGrace = 60 * time.Second
 
 // Autostart brings back what a daemon start owes, a few sandboxes at a time: each stopped sandbox with a process that start
 // launches, and each such process a running sandbox's guest never got. report may be called from several goroutines at once.
@@ -34,6 +41,13 @@ func (s *Service) autostartAll(ctx context.Context, owed []models.Sandbox, repor
 	reached := make([]bool, len(owed))
 	next := make(chan int)
 
+	// A start cut midway can leave the substrate holding half a container, so the ones handed out outlive the
+	// daemon's stop, but only by autostartStopGrace in all, which keeps the stop inside systemd's 90 s.
+	drain, endDrain := context.WithCancel(context.WithoutCancel(ctx))
+	defer endDrain()
+	stopDrain := context.AfterFunc(ctx, func() { time.AfterFunc(s.autostartStopGrace(), endDrain) })
+	defer stopDrain()
+
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
@@ -43,9 +57,7 @@ func (s *Service) autostartAll(ctx context.Context, owed []models.Sandbox, repor
 					continue
 				}
 				reached[i] = true
-				// A start cut midway can leave the substrate holding half a container (sysbox-mgr keeps its
-				// registration), so one handed out runs to the end of its own start budget.
-				if err := one(context.WithoutCancel(ctx), owed[i].ID, report); err != nil {
+				if err := s.autostartGuarded(drain, owed[i], report, one); err != nil {
 					errs[i] = fmt.Errorf("sandbox %s: %w", nameOf(owed[i].ID, owed[i]), err)
 				}
 			}
@@ -77,6 +89,31 @@ feed:
 		len(owed), failed, missed, time.Since(began).Seconds(), workers))
 
 	return errors.Join(errs...)
+}
+
+// autostartGuarded bounds one sandbox's lock wait, start and launches by one deadline, and makes a panic in them that
+// sandbox's failure, its stack in the log, so neither a hang nor a bug costs the rest or the daemon.
+func (s *Service) autostartGuarded(ctx context.Context, sb models.Sandbox, report func(string), one func(context.Context, string, func(string)) error) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, s.autostartBudget())
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			report(fmt.Sprintf("sandbox %s: the autostart panicked: %v\n%s", nameOf(sb.ID, sb), r, debug.Stack()))
+			err = fmt.Errorf("the autostart panicked: %v", r)
+		}
+	}()
+
+	return one(ctx, sb.ID, report)
+}
+
+// autostartBudget is the configured bound on one sandbox's autostart, or DefaultAutostartBudget.
+func (s *Service) autostartBudget() time.Duration {
+	return cmp.Or(s.cfg.AutostartBudget, DefaultAutostartBudget)
+}
+
+// autostartStopGrace is the configured wait for the starts under way once the daemon stops, or DefaultAutostartStopGrace.
+func (s *Service) autostartStopGrace() time.Duration {
+	return cmp.Or(s.cfg.AutostartStopGrace, DefaultAutostartStopGrace)
 }
 
 // autostartWorkers is the configured number, or one per CPU up to DefaultAutostartWorkers.
