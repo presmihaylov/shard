@@ -586,8 +586,10 @@ func TestANewLogKeepsTheLogsUnderTheirBound(t *testing.T) {
 			}
 		}
 		at := old.Add(time.Duration(i) * time.Second)
-		if err := os.Chtimes(path, at, at); err != nil {
-			t.Fatal(err)
+		for _, file := range []string{path, path + ".1"} {
+			if err := os.Chtimes(file, at, at); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
@@ -735,5 +737,47 @@ func TestARotatedLogCountsTowardTheBound(t *testing.T) {
 	}
 	if got := lost(); len(got) != 0 {
 		t.Fatalf("lost = %v", got)
+	}
+}
+
+// A delete that fails while making room is refused at once, which loses the sandbox, and the name keeps its log, so no cursor outlives it.
+func TestAFailedDeleteRefusesTheNewLog(t *testing.T) {
+	dir := t.TempDir()
+	logs := filepath.Join(dir, supervisor.ProcessLogs)
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	for i := range supervisor.MaxProcessLogs {
+		path := supervisor.ProcessLogPath(dir, fmt.Sprintf("old%d", i))
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := old.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A cursor no delete removes: a directory with a file in it.
+	if err := os.MkdirAll(filepath.Join(logs, "old0.cursor", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
+	h, lost := newHost(t, dir, guest.dial)
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(report("web", 1, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitLost(t, lost); !strings.Contains(err.Error(), "delete the log of process old0") {
+		t.Fatalf("lost %v, want the failed delete of old0", err)
+	}
+	if _, err := os.Stat(supervisor.ProcessLogPath(dir, "old0")); err != nil {
+		t.Fatalf("old0 lost its log while its cursor stayed: %v", err)
+	}
+	if _, err := os.Stat(supervisor.ProcessLogPath(dir, "web")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("web opened a log past the bound: %v", err)
 	}
 }

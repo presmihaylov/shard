@@ -416,9 +416,9 @@ func (h *Host) follow(name string, f *follower) {
 	if err != nil {
 		// A follower the table let go of while it waited for room loses nothing.
 		h.mu.Lock()
-		stopped := f.stopped
+		gone := h.gone(name, f)
 		h.mu.Unlock()
-		if !stopped {
+		if !gone {
 			h.cfg.Lost(err)
 		}
 
@@ -507,6 +507,7 @@ func (h *Host) gone(name string, f *follower) bool {
 func (h *Host) leave(name string, f *follower) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	f.quit()
 	if h.follows[name] == f {
 		delete(h.follows, name)
 	}
@@ -526,11 +527,14 @@ func (h *Host) openLog(name string) (*FileLog, error) {
 	}
 	for try := 0; ; try++ {
 		room, err := h.prune(name)
+		if err != nil {
+			return nil, fmt.Errorf("make room for the log of process %s: %w", name, err)
+		}
 		if room {
 			break
 		}
 		if try == slotTries || h.ctx.Err() != nil {
-			return nil, fmt.Errorf("make room for the log of process %s: %w", name, cmp.Or(err, fmt.Errorf("the sandbox holds %d process logs, the most it keeps", MaxProcessLogs)))
+			return nil, fmt.Errorf("make room for the log of process %s: the sandbox holds %d process logs, the most it keeps", name, MaxProcessLogs)
 		}
 		select {
 		case <-h.ctx.Done():
@@ -574,7 +578,8 @@ func (h *Host) prune(name string) (bool, error) {
 	}
 	for _, gone := range stale[:excess] {
 		path := ProcessLogPath(dir, gone)
-		for _, file := range []string{path, logfile.Rotated(path), processCursor(dir, gone)} {
+		// The cursor first, so a delete that fails leaves the name counted, and never a cursor a later log of the name would resume from.
+		for _, file := range []string{processCursor(dir, gone), logfile.Rotated(path), path} {
 			if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return false, fmt.Errorf("delete the log of process %s, which the sandbox no longer holds: %w", gone, err)
 			}
@@ -601,7 +606,10 @@ func logNames(dir string) (map[string]time.Time, error) {
 			continue
 		}
 		info, err := entry.Info()
+		// A rotation renamed it since the listing, so the name still has a log, written just now.
 		if errors.Is(err, fs.ErrNotExist) {
+			names[name] = time.Now()
+
 			continue
 		}
 		if err != nil {
