@@ -669,6 +669,63 @@ func TestAConnectionPastThePortCapIsRefused(t *testing.T) {
 }
 
 // The cap over every forward refuses a port still under its own.
+// A dial that finishes after a refusal keeps the refusal in the status, and a client retrying past the cap logs it once.
+func TestARefusalOutlivesAnEarlierDialThatLands(t *testing.T) {
+	g := newGuests(t, 8100)
+	gate, dialing := make(chan struct{}), make(chan struct{}, 1)
+	var mu sync.Mutex
+	var reports []string
+	f := portforward.New(func(ctx context.Context, id string, port uint16) (net.Conn, error) {
+		dialing <- struct{}{}
+		<-gate
+		return g.dial(ctx, id, port)
+	}, func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reports = append(reports, line)
+	}, "shard0", portforward.Limits{MaxConnsPerPort: 1})
+	t.Cleanup(func() {
+		if err := f.CloseSandbox("sb-1"); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	host := freePort(t)
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	refusals := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(slices.DeleteFunc(slices.Clone(reports), func(l string) bool { return !strings.Contains(l, "refuse a connection") }))
+	}
+
+	a, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host))), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	<-dialing
+	if got, _ := roundTrip(t, host, "b"); got == "B" || refusals() != 1 {
+		t.Fatalf("a connection while the first one dialed answered %q with %d refusal lines, want a refusal", got, refusals())
+	}
+
+	close(gate)
+	waitFor(t, func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.dials) == 1
+	}, "the first dial to land")
+	if status := f.Status(host); !strings.Contains(status.Error, "--max-forward-conns-per-port") {
+		t.Errorf("after the earlier dial landed the status says %q, want the refusal", status.Error)
+	}
+	if got, _ := roundTrip(t, host, "c"); got == "C" {
+		t.Fatal("a second connection over a cap of 1 was carried")
+	}
+	if got := refusals(); got != 1 {
+		t.Errorf("the log has %d refusal lines for one run of refusals, want 1", got)
+	}
+}
+
 func TestAConnectionPastTheDaemonCapIsRefused(t *testing.T) {
 	g := newGuests(t, 8100, 8101)
 	f, _ := limited(t, g, portforward.Limits{MaxConns: 1})

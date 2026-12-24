@@ -2,6 +2,7 @@
 package portforward
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,6 +88,8 @@ type forward struct {
 	listener net.Listener
 	// reason is why listener is nil, or why the last dial failed while it is up; the daemon log has the cause.
 	reason string
+	// refusal is the cap the last connection met, kept apart from reason so a dial that finishes later cannot clear it; the next admission does.
+	refusal string
 	// ctx ends every dial still in flight when the forward goes.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -273,7 +276,7 @@ func (f *Forwarder) Status(hostPort uint16) Status {
 		return Status{}
 	}
 
-	return Status{Sandbox: fw.id, Listening: fw.listener != nil, Error: fw.reason}
+	return Status{Sandbox: fw.id, Listening: fw.listener != nil, Error: cmp.Or(fw.refusal, fw.reason)}
 }
 
 // cut closes every connection the forward carries and keeps the forward; a close that fails goes to the report, since the listener change it serves already took.
@@ -383,13 +386,14 @@ func (f *Forwarder) track(fw *forward, l net.Listener, conn net.Conn) (uint16, e
 	fw.conns[conn] = struct{}{}
 	fw.clients++
 	f.clients++
+	fw.refusal = ""
 
 	return fw.spec.GuestPort, nil
 }
 
 // refuse closes a connection past a cap, and reports the cap once per run of refusals.
 func (f *Forwarder) refuse(fw *forward, conn net.Conn, err error) {
-	if f.note(fw, err.Error()) {
+	if f.noteRefusal(fw, err.Error()) {
 		f.report(fmt.Sprintf("sandbox %s: refuse a connection: %v", fw.id, err))
 	}
 	if err := quiet(conn.Close()); err != nil {
@@ -436,6 +440,19 @@ func (f *Forwarder) note(fw *forward, reason string) bool {
 		return false
 	}
 	fw.reason = reason
+
+	return true
+}
+
+// noteRefusal keeps the cap a connection met and says whether it changed, so a client retrying past a cap logs one line.
+func (f *Forwarder) noteRefusal(fw *forward, refusal string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if fw.refusal == refusal {
+		return false
+	}
+	fw.refusal = refusal
 
 	return true
 }

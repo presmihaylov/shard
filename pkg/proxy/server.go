@@ -133,13 +133,15 @@ type Server struct {
 	// log bounds each source's fault and deny lines; the line of an answered request is written whole (SHARD-347).
 	log       *lograte.Log
 	transport *http.Transport
-	goneGrace time.Duration
-	held      budget
-	idle      time.Duration
-	conns     *conns
-	requests  *conns
-	h2conns   *conns
-	h2streams int
+	// dialUpstream opens the TCP connection under the transport; a test swaps it for one that stalls.
+	dialUpstream func(ctx context.Context, network, addr string) (net.Conn, error)
+	goneGrace    time.Duration
+	held         budget
+	idle         time.Duration
+	conns        *conns
+	requests     *conns
+	h2conns      *conns
+	h2streams    int
 	// open is every request being forwarded, which a Recheck judges again.
 	open *streams
 }
@@ -152,40 +154,45 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("the proxy needs an address to listen on")
 	}
 
-	dialer := net.Dialer{Timeout: upstreamDialTimeout}
+	s := &Server{
+		cfg:          cfg,
+		log:          lograte.New(cfg.Log, "proxy"),
+		goneGrace:    clientGoneGrace,
+		held:         budget{limit: heldBudget, by: map[netip.Addr]int{}},
+		idle:         idleTimeout,
+		conns:        &conns{limit: MaxSourceConns, open: map[netip.Addr]int{}},
+		requests:     &conns{limit: MaxSourceRequests, open: map[netip.Addr]int{}},
+		h2conns:      &conns{limit: guestH2Conns, open: map[netip.Addr]int{}},
+		h2streams:    guestH2Streams,
+		open:         &streams{open: map[*stream]struct{}{}},
+		dialUpstream: (&net.Dialer{}).DialContext,
+	}
+	s.transport = &http.Transport{
+		DialContext: s.dialPinned,
+		// A pooled connection would outlive the decision that opened it, so every request dials afresh.
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+		// A custom TLS config turns h2 off unless forced; a guest's h2 request goes on as h2 where the origin speaks it (SHARD-797).
+		ForceAttemptHTTP2:      true,
+		HTTP2:                  &http.HTTP2Config{MaxReceiveBufferPerConnection: upstreamH2Window, MaxReceiveBufferPerStream: upstreamH2Window},
+		TLSHandshakeTimeout:    upstreamHandshakeTimeout,
+		ResponseHeaderTimeout:  responseHeaderTimeout,
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+	}
 
-	return &Server{
-		cfg:       cfg,
-		log:       lograte.New(cfg.Log, "proxy"),
-		goneGrace: clientGoneGrace,
-		held:      budget{limit: heldBudget, by: map[netip.Addr]int{}},
-		idle:      idleTimeout,
-		conns:     &conns{limit: MaxSourceConns, open: map[netip.Addr]int{}},
-		requests:  &conns{limit: MaxSourceRequests, open: map[netip.Addr]int{}},
-		h2conns:   &conns{limit: guestH2Conns, open: map[netip.Addr]int{}},
-		h2streams: guestH2Streams,
-		open:      &streams{open: map[*stream]struct{}{}},
-		transport: &http.Transport{
-			// The director resolved the name once and judged that address, so that address is what is dialed.
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				upstream, ok := ctx.Value(upstreamKey{}).(netip.AddrPort)
-				if !ok {
-					return nil, errors.New("no upstream was pinned for this request")
-				}
+	return s, nil
+}
 
-				return dialer.DialContext(ctx, "tcp", upstream.String())
-			},
-			// A pooled connection would outlive the decision that opened it, so every request dials afresh.
-			DisableKeepAlives: true,
-			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
-			// A custom TLS config turns h2 off unless forced; a guest's h2 request goes on as h2 where the origin speaks it (SHARD-797).
-			ForceAttemptHTTP2:      true,
-			HTTP2:                  &http.HTTP2Config{MaxReceiveBufferPerConnection: upstreamH2Window, MaxReceiveBufferPerStream: upstreamH2Window},
-			TLSHandshakeTimeout:    upstreamHandshakeTimeout,
-			ResponseHeaderTimeout:  responseHeaderTimeout,
-			MaxResponseHeaderBytes: maxResponseHeaderBytes,
-		},
-	}, nil
+// dialPinned dials the address the director resolved once and judged, within upstreamDialTimeout.
+func (s *Server) dialPinned(ctx context.Context, _, _ string) (net.Conn, error) {
+	upstream, ok := ctx.Value(upstreamKey{}).(netip.AddrPort)
+	if !ok {
+		return nil, errors.New("no upstream was pinned for this request")
+	}
+	ctx, cancel := context.WithTimeout(ctx, upstreamDialTimeout)
+	defer cancel()
+
+	return s.dialUpstream(ctx, "tcp", upstream.String())
 }
 
 type upstreamKey struct{}
