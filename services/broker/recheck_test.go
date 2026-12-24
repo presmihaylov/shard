@@ -1,0 +1,61 @@
+package broker
+
+import (
+	"net/netip"
+	"testing"
+
+	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/proxy"
+)
+
+// A recheck follows the sandbox's policy through attach, detach and tighten, against the address the stream reached, and logs a refusal alone.
+func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(t *testing.T) {
+	domain := func(host string) models.Rule {
+		return models.Rule{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: host}, Protocol: "tcp", Ports: []int{80, 443}}
+	}
+	wide := models.Policy{Name: "wide", Rules: []models.Rule{domain("api.example.com"), domain("other.example.com")}}
+	narrow := models.Policy{Name: "narrow", Rules: []models.Rule{domain("other.example.com")}}
+	holding := func(policy string) []models.Sandbox {
+		return []models.Sandbox{{ID: "sb", Policy: policy, Address: netip.MustParsePrefix("10.87.0.2/16")}}
+	}
+	records := &countingRecords{sandboxes: holding("")}
+	b, log := newBrokerLog(t, records, fakeSecrets{}, wide, narrow)
+
+	stream := proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true}
+	reached := netip.AddrPortFrom(upstream, 443)
+	kept := proxy.Request{Source: source, Host: "other.example.com", Port: 443, TLS: true}
+
+	for _, step := range []struct {
+		name   string
+		policy string
+		allow  bool
+	}{
+		{"attach narrow", "narrow", false},
+		{"detach", "", true},
+		{"attach wide", "wide", true},
+		{"tighten to narrow", "narrow", false},
+	} {
+		records.bump(holding(step.policy))
+		before := len(log.records)
+
+		got, err := b.Recheck(t.Context(), stream, reached)
+		if err != nil {
+			t.Fatalf("%s: Recheck: %v", step.name, err)
+		}
+		if got.Allowed != step.allow {
+			t.Errorf("%s: the stream to api.example.com got %+v, want allowed %v", step.name, got, step.allow)
+		}
+		still, err := b.Recheck(t.Context(), kept, reached)
+		if err != nil || !still.Allowed {
+			t.Errorf("%s: the stream to other.example.com got %+v, %v, want it kept", step.name, still, err)
+		}
+
+		logged := log.records[before:]
+		switch {
+		case step.allow && len(logged) != 0:
+			t.Errorf("%s: a recheck that cut nothing logged %+v", step.name, logged)
+		case !step.allow && (len(logged) != 1 || logged[0].Verdict != string(models.ActionDeny) || logged[0].Host != "api.example.com" || logged[0].Address != upstream.String()):
+			t.Errorf("%s: the recheck logged %+v, want one deny for api.example.com at %s", step.name, logged, upstream)
+		}
+	}
+}

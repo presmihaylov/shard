@@ -228,6 +228,34 @@ func (b *Broker) Untrusted(_ context.Context, req proxy.Request, upstream netip.
 	return b.record(sb.ID, req, models.ActionDeny, egress.Record{Address: upstream.Addr().String(), Rule: network.RuleCertificate, Reason: reason})
 }
 
+// Recheck judges a request already forwarding again under the rules now, against the address it reached, and records the refusal alone, so a request still allowed adds no line.
+func (b *Broker) Recheck(_ context.Context, req proxy.Request, upstream netip.AddrPort) (proxy.Decision, error) {
+	sb, err := b.sandbox(req.Source)
+	if err != nil {
+		return proxy.Decision{}, err
+	}
+	decision, final, err := b.egress.Unresolved(sb, req.Host, req.Port)
+	if err != nil {
+		return proxy.Decision{}, err
+	}
+	if !final {
+		if decision, err = b.egress.Decide(sb, req.Host, req.Port, upstream.Addr()); err != nil {
+			return proxy.Decision{}, err
+		}
+	}
+
+	rule := ""
+	if decision.Rule.Destination.Kind != "" {
+		rule = egress.FormatRule(decision.Rule.Rule)
+	}
+	out := proxy.Decision{Allowed: decision.Action == models.ActionAllow, Upstream: upstream, Rule: cmp.Or(rule, decision.ID), Reason: decision.Reason}
+	if out.Allowed {
+		return out, nil
+	}
+
+	return out, b.record(sb.ID, req, models.ActionDeny, egress.Record{Address: upstream.Addr().String(), Rule: decision.ID, RuleText: rule, Reason: decision.Reason})
+}
+
 // Rewrite puts the value of every secret granted to the host where the guest wrote its placeholder in a request header, on TLS only.
 func (b *Broker) Rewrite(_ context.Context, req proxy.Request, out *http.Request, body []byte, reserve proxy.Reserve) ([]byte, error) {
 	sb, err := b.sandbox(req.Source)

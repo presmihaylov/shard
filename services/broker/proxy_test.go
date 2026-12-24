@@ -118,6 +118,12 @@ func (p *pinned) Untrusted(ctx context.Context, req proxy.Request, upstream neti
 	return p.Broker.Untrusted(ctx, req, upstream, reason)
 }
 
+func (p *pinned) Recheck(ctx context.Context, req proxy.Request, upstream netip.AddrPort) (proxy.Decision, error) {
+	req.Source = p.source
+
+	return p.Broker.Recheck(ctx, req, upstream)
+}
+
 // last is the Authorization header of the last request the broker let out, and false when none reached it.
 func (p *pinned) last() (string, bool) {
 	p.mu.Lock()

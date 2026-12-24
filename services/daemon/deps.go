@@ -68,6 +68,8 @@ type deps struct {
 	runnerSvc *runsc.Runner
 	// forwardSvc holds the host port listeners, one set for the daemon's life.
 	forwardSvc *portforward.Forwarder
+	// proxyRecheck judges again what the running proxy forwards, after every reapply; nil while no proxy serves.
+	proxyRecheck func(context.Context)
 
 	unreadableLogSvc *sandboxstate.UnreadableLog
 	// states is the supervisor's live task registry, set once before the tasks run, so GET /v0/daemon reports it.
@@ -864,7 +866,7 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		Repo:          repo,
 		Images:        images,
 		Snapshots:     snaps,
-		Network:       net,
+		Network:       rechecked{Network: net, deps: d},
 		Provider:      provider,
 		Secrets:       secrets,
 		Owned:         owned,
@@ -917,13 +919,20 @@ func (d *deps) stores() (*sandbox.Stores, error) {
 	}
 
 	return sandbox.NewStores(sandbox.StoresConfig{
-		Repo:        repo,
-		Policies:    policies,
-		Compiler:    compiler,
-		Secrets:     secrets,
-		Images:      images,
-		Snapshots:   snaps,
-		Network:     func() (sandbox.Reapplier, error) { return d.net() },
+		Repo:      repo,
+		Policies:  policies,
+		Compiler:  compiler,
+		Secrets:   secrets,
+		Images:    images,
+		Snapshots: snaps,
+		Network: func() (sandbox.Reapplier, error) {
+			net, err := d.net()
+			if err != nil {
+				return nil, err
+			}
+
+			return rechecked{Network: net, deps: d}, nil
+		},
 		PullTimeout: d.cfg.PullTimeout,
 	}), nil
 }

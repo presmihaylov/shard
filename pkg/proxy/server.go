@@ -106,6 +106,8 @@ type Director interface {
 	Rewrite(ctx context.Context, req Request, out *http.Request, body []byte, reserve Reserve) ([]byte, error)
 	// Untrusted records an allowed request the proxy never sent, because the upstream failed the certificate check; reason is fixed text, never the error.
 	Untrusted(ctx context.Context, req Request, upstream netip.AddrPort, reason string) error
+	// Recheck judges a request already forwarding again under the rules now, against the upstream it reached, and records a refusal alone.
+	Recheck(ctx context.Context, req Request, upstream netip.AddrPort) (Decision, error)
 }
 
 // Config is what a Server is built from.
@@ -130,6 +132,8 @@ type Server struct {
 	requests  *conns
 	h2conns   *conns
 	h2streams int
+	// open is every request being forwarded, which a Recheck judges again.
+	open *streams
 }
 
 func New(cfg Config) (*Server, error) {
@@ -152,6 +156,7 @@ func New(cfg Config) (*Server, error) {
 		requests:  &conns{limit: MaxSourceRequests, open: map[netip.Addr]int{}},
 		h2conns:   &conns{limit: guestH2Conns, open: map[netip.Addr]int{}},
 		h2streams: guestH2Streams,
+		open:      &streams{open: map[*stream]struct{}{}},
 		transport: &http.Transport{
 			// The director resolved the name once and judged that address, so that address is what is dialed.
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -294,6 +299,8 @@ func (s *Server) handle(stopped context.Context, w http.ResponseWriter, r *http.
 	afterStop := context.AfterFunc(stopped, cancel)
 	defer afterStop()
 
+	// Read before the decision, so a Recheck that begins after it judges this request again when it is tracked.
+	epoch := s.open.now()
 	decision, err := s.cfg.Director.Decide(ctx, req)
 	if err != nil {
 		s.log.Printf(req.Source, "proxy: %s %s %s:%d: %v", req.Source, clip(r.Method), req.Host, req.Port, err)
@@ -316,6 +323,19 @@ func (s *Server) handle(stopped context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	defer s.held.give(req.Source, charged)
+
+	st := &stream{req: req, upstream: decision.Upstream, cancel: cancel}
+	if refused, ok, err := s.track(ctx, st, epoch); !ok {
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, undecided(req, err))
+
+			return
+		}
+		deny(w, req, refused)
+
+		return
+	}
+	defer s.open.remove(st)
 
 	// An h2 pool hands its connection to any request for the same host, whatever address that request's decision pinned, so no request shares one.
 	transport := s.transport.Clone()

@@ -92,12 +92,17 @@ type fakeDirector struct {
 	fail     error
 	// resolve is how long a decision takes, as a lookup that waits on external DNS does.
 	resolve time.Duration
-	// deciding gets the context of each decision as it starts.
+	// deciding gets the context of each decision as it starts, and release, when set, holds the decision until it closes.
 	deciding chan context.Context
+	release  chan struct{}
 	// grow is what each rewrite reserves, as a value longer than its placeholder does.
 	grow int
 	// unlogged is what each Untrusted returns, as a full disk would.
 	unlogged error
+	// refused is the hosts a Recheck now refuses, as a policy change would; rechecks counts the calls, and rechecking gets each as it starts.
+	refused    map[string]bool
+	rechecks   int
+	rechecking chan Request
 
 	mu        sync.Mutex
 	seen      []Request
@@ -111,6 +116,9 @@ func (d *fakeDirector) Decide(ctx context.Context, req Request) (Decision, error
 
 	if d.deciding != nil {
 		d.deciding <- ctx
+	}
+	if d.release != nil {
+		<-d.release
 	}
 	if d.fail != nil {
 		return Decision{}, d.fail
@@ -152,6 +160,38 @@ func (d *fakeDirector) Untrusted(_ context.Context, req Request, upstream netip.
 	d.untrusted = append(d.untrusted, fmt.Sprintf("%s %s %s", req.Host, upstream, reason))
 
 	return d.unlogged
+}
+
+func (d *fakeDirector) Recheck(_ context.Context, req Request, upstream netip.AddrPort) (Decision, error) {
+	d.mu.Lock()
+	d.rechecks++
+	refused := d.refused[req.Host]
+	ch := d.rechecking
+	d.mu.Unlock()
+	if ch != nil {
+		ch <- req
+	}
+	if refused {
+		return Decision{Upstream: upstream, Rule: "deny " + req.Host, Reason: "the policy changed"}, nil
+	}
+
+	return Decision{Allowed: true, Upstream: upstream}, nil
+}
+
+func (d *fakeDirector) refuse(host string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.refused == nil {
+		d.refused = map[string]bool{}
+	}
+	d.refused[host] = true
+}
+
+func (d *fakeDirector) recheckCalls() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.rechecks
 }
 
 func (d *fakeDirector) untrustedSeen() []string {
