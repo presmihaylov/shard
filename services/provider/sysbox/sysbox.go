@@ -64,9 +64,7 @@ type Provider struct {
 	cgroupRoot string
 	// procRoot is where a reopen finds PID 1's fd 0. A test points it at a directory it wrote.
 	procRoot string
-	// sockets reach sysbox-mgr and sysbox-fs, which a create cut short needs to free its id.
-	sockets sockets
-	exits   exitChannels
+	exits    exitChannels
 }
 
 func New(runner *runc.Runner, bundles *bundle.Service, dirs StateDirs) (*Provider, error) {
@@ -74,7 +72,7 @@ func New(runner *runc.Runner, bundles *bundle.Service, dirs StateDirs) (*Provide
 		return nil, errors.New("the sysbox provider needs a sysbox-runc runner, a bundle service and a state directory lookup")
 	}
 
-	return &Provider{NoCheckpoints: models.NoCheckpoints{Provider: Name}, runner: runner, bundles: bundles, dirs: dirs, cgroupRoot: cgroup.Root, procRoot: "/proc", sockets: sockets{mgr: mgrSocket, fs: fsSocket}}, nil
+	return &Provider{NoCheckpoints: models.NoCheckpoints{Provider: Name}, runner: runner, bundles: bundles, dirs: dirs, cgroupRoot: cgroup.Root, procRoot: "/proc"}, nil
 }
 
 func (p *Provider) Name() string { return Name }
@@ -161,12 +159,7 @@ func (p *Provider) create(ctx context.Context, spec models.SandboxSpec, b bundle
 		return errors.Join(err, exit.Close())
 	}
 
-	create := func() error {
-		return p.runner.Create(ctx, spec.ID, runc.CreateOptions{Bundle: b.Dir, Stdout: out, Stderr: out, Stdin: exit})
-	}
-	// A create cut short leaves sysbox-mgr holding the id, and it refuses every create of it after.
-	forget := func() error { return forgetKept(ctx, p.sockets, b, spec.ID) }
-	if err := createOnce(create, forget); err != nil {
+	if err := p.runner.Create(ctx, spec.ID, runc.CreateOptions{Bundle: b.Dir, Stdout: out, Stderr: out, Stdin: exit}); err != nil {
 		return errors.Join(err, exit.Close())
 	}
 

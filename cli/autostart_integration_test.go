@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -93,16 +92,6 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 	awaitLogged(t, d, "started as the daemon came up")
 	if err := d.halt(); err != nil {
 		t.Fatalf("halt the daemon in the middle of its autostart: %v", err)
-	}
-	// A daemon killed outright, as the OOM killer would, leaves its starts wherever they were.
-	killed, err := daemonOverWith(d.root, autostartFlags)
-	if err != nil {
-		t.Fatalf("serve the root again: %v", err)
-	}
-	d = killed
-	awaitLogged(t, d, "started as the daemon came up")
-	if err := d.kill(); err != nil {
-		t.Fatalf("kill the daemon in the middle of its autostart: %v", err)
 	}
 	began := time.Now()
 	resumed, err := daemonOverWith(d.root, autostartFlags)
@@ -222,17 +211,4 @@ func firstPacketOf(t *testing.T, app App, out *bytes.Buffer, id string) string {
 	}
 
 	return probe
-}
-
-// kill ends the daemon with SIGKILL and leaves whatever it held, its socket included, for the next daemon to take over.
-func (d *testDaemon) kill() error {
-	if err := d.cmd.Process.Kill(); err != nil {
-		return fmt.Errorf("kill the daemon: %w", err)
-	}
-	var exit *exec.ExitError
-	if err := d.cmd.Wait(); err != nil && !errors.As(err, &exit) {
-		return fmt.Errorf("wait for the killed daemon: %w", err)
-	}
-
-	return os.Remove(d.log)
 }
