@@ -214,17 +214,22 @@ A sandbox gets one IPv4 address and no IPv6 route. The host drops every IPv6 pac
 
 ## Other firewalls on the host
 
-`ufw` and `firewalld` drop the bridge's traffic by default, so shard lets it through them, as Docker does. Every packet must pass each firewall on the host, so these accepts never weaken a policy: shard's own table still drops what a policy refuses.
+`ufw` and `firewalld` drop the bridge's traffic by default, so shard lets it through them. Every packet must pass each firewall on the host, so these accepts never weaken a policy: shard's own table still drops what a policy refuses. A drop you wrote yourself still applies to sandboxes.
 
 - **iptables, which `ufw` uses.** When `INPUT` or `FORWARD` in the `filter` table holds a rule, or has a policy other than `ACCEPT`, the daemon adds rules with the comment `managed-by-shard`.
 
-  In `INPUT` they accept only the resolver and the proxy ports on the bridge address. In `FORWARD` they accept the traffic out of the bridge and its replies. The daemon checks them every 5 seconds, so rules that a `ufw reload` flushed come back within 5 seconds.
+  In `INPUT` they accept only the resolver and the proxy ports on the bridge address. In `FORWARD` they accept the traffic out of the bridge and its replies. They go after every rule of your own in the chain, so a `DROP` or `REJECT` of yours, in `DOCKER-USER` or from `ufw route deny` for example, stops a sandbox too. The one exception is a rule with no match that drops or rejects every packet, such as `-A FORWARD -j REJECT`. That is the chain's default written as a rule, so shard's rules go just before it, as they go before a default policy of `DROP`.
+
+  The daemon checks them every 5 seconds. Rules that a `ufw reload` flushed come back within 5 seconds. When you append a rule after shard's, shard moves its own behind it within 5 seconds, and until then your rule does not apply to sandboxes; insert it with `iptables -I` to apply it at once. With `ufw` logging on, `ufw` logs a sandbox's new connections as `[UFW BLOCK]` before shard's rules accept them. `ufw route allow in on shard0` keeps routed traffic out of that log.
 - **`firewalld`.** The daemon puts the bridge in a zone named `shard` with the target `ACCEPT`. On `firewalld` 1.0 or later, it also adds a policy named `shard-forwarding` that accepts traffic from that zone to any zone. Both have the description `managed-by-shard` and are permanent, so they come back after a reload.
 
   If a zone `shard` or a policy `shard-forwarding` already exists without that description, the daemon refuses to start a sandbox and changes neither. Rename yours, or remove it if nothing uses it.
 - **No firewall.** When `INPUT` and `FORWARD` hold no rule and accept by default, and `firewalld` does not run, the daemon adds nothing.
+- **nftables.** A ruleset of your own in nftables, such as `/etc/nftables.conf`, judges every packet too, so a drop in it stops a sandbox. shard adds nothing to it.
 
-The daemon never removes these rules, so a daemon restart never cuts off a running sandbox. Uninstall removes them with the bridge, and removes only what carries `managed-by-shard`.
+  `nft flush ruleset`, which a restart of the `nftables` service runs, also deletes shard's tables `inet shard` and `bridge shard`. On a host whose iptables runs on nftables, it deletes the rules of `ufw`, Docker and shard in iptables too. The daemon checks its tables every 5 seconds, loads them again when one is gone or changed, and logs each time it does. If the load fails, it takes the bridge `shard0` down, so no sandbox has network until the tables are back, and it tries again every 5 seconds. For up to 5 seconds after a flush, before the check, sandbox traffic is not judged by shard's tables.
+
+A daemon restart keeps these rules, so it never cuts off a running sandbox. Uninstall removes them with the bridge, and removes only what carries `managed-by-shard`.
 
 ## On a Mac
 

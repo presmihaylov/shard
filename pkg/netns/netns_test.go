@@ -123,6 +123,63 @@ func TestEnsureBridgeAcceptsABridgeThatExists(t *testing.T) {
 	}
 }
 
+// The bridge waits for its caller to bring it up, so it carries nothing before the rules that judge it are in.
+func TestEnsureBridgeLeavesTheBridgeDown(t *testing.T) {
+	m, argvFile := fake(t, "", "", 0)
+
+	if err := m.EnsureBridge(t.Context(), "shard0", netip.MustParsePrefix("10.87.0.1/16")); err != nil {
+		t.Fatalf("EnsureBridge: %v", err)
+	}
+	if got := strings.Join(argv(t, argvFile), " "); got != "addr add 10.87.0.1/16 dev shard0" {
+		t.Errorf("the last call was %q, want the address and no link set up", got)
+	}
+}
+
+func TestSetDownTakesTheLinkDown(t *testing.T) {
+	m, argvFile := fake(t, "", "", 0)
+
+	if err := m.SetDown(t.Context(), "shard0"); err != nil {
+		t.Fatalf("SetDown: %v", err)
+	}
+	if got := strings.Join(argv(t, argvFile), " "); got != "link set shard0 down" {
+		t.Errorf("argv = %q", got)
+	}
+}
+
+// The listing leaves out set elements, whose timeouts count down, so two listings of an untouched table match.
+func TestListTableReadsTheTableWithoutSetElements(t *testing.T) {
+	m, argvFile := fake(t, "table inet shard {\n}", "", 0)
+
+	listed, found, err := m.ListTable(t.Context(), "inet", "shard")
+	if err != nil || !found {
+		t.Fatalf("ListTable = %v, %v", found, err)
+	}
+	if listed != "table inet shard {\n}" {
+		t.Errorf("listed %q", listed)
+	}
+	if got := strings.Join(argv(t, argvFile), " "); got != "--terse list table inet shard" {
+		t.Errorf("argv = %q", got)
+	}
+}
+
+func TestListTableReportsATableThatIsGone(t *testing.T) {
+	m, _ := fake(t, "", "Error: No such file or directory; did you mean table 'filter' in family inet?", 1)
+
+	_, found, err := m.ListTable(t.Context(), "inet", "shard")
+	if err != nil || found {
+		t.Fatalf("ListTable = %v, %v, want a table that is gone and no error", found, err)
+	}
+}
+
+// A listing that failed says nothing about the table, so the caller sees the failure rather than a table that is gone.
+func TestListTableReturnsAFailure(t *testing.T) {
+	m, _ := fake(t, "", "Error: Operation not permitted", 1)
+
+	if _, found, err := m.ListTable(t.Context(), "inet", "shard"); err == nil || found {
+		t.Fatalf("ListTable = %v, %v, want the failure", found, err)
+	}
+}
+
 // Everything else must still surface, or a broken host would look like an idempotent call.
 func TestAFailureThatIsNeitherReachesTheCaller(t *testing.T) {
 	m, _ := fake(t, "", "RTNETLINK answers: Operation not permitted", 2)
