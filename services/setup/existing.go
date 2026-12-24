@@ -181,13 +181,32 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 		problems = append(problems, apiProblems...)
 	}
 
+	// An upgrade run by a CLI from before the rotation step records the new version and keeps the old file, so repair moves it over too.
+	rotation, err := ownedRotation(s.Host, m)
+	if err != nil {
+		return err
+	}
+	if rotation.rewrite {
+		problems = append(problems, rotation.problem())
+	}
+
 	if len(problems) == 0 {
 		return s.UI.Print("✓ No problems found", "", "Installed correctly: shard "+m.Version+" with "+providerTitle(m.Provider)+".")
 	}
 
-	steps, err := s.localSteps(ctx, l)
-	if err != nil {
-		return err
+	// The rotation file alone needs only its own step, for the installed account.
+	steps := []Step{{Title: "Update the log rotation file", Do: func(ctx context.Context) error { return rewriteRotation(ctx, s.Host, rotation) }}}
+	review := rotation
+	if len(problems) > 1 || !rotation.rewrite {
+		// The install steps run as the person: the service, its check and the HTTP API. On a Mac they would move another account's daemon to this one, so stop first.
+		if err := s.sameMacAccount(); err != nil {
+			return err
+		}
+		p := newLocalPlan(s.Host, l)
+		if steps, err = s.planSteps(ctx, p); err != nil {
+			return err
+		}
+		review = p.rotation
 	}
 	// A running daemon built its provider already, and puts the runtime files back only when it builds it again; it gives a new shard group its socket only at a start too.
 	if (len(runtime) > 0 || account) && service == ServiceActive {
@@ -205,6 +224,7 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 	for _, st := range steps {
 		lines = append(lines, "  "+st.Title)
 	}
+	lines = append(lines, rotationReview(review)...)
 	if removal != "" {
 		lines = append(lines, "", "Then setup will:", removal)
 	}
@@ -230,6 +250,25 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 		done = "shard " + m.Version + " is repaired, and the daemon is running."
 	}
 	return s.UI.Print("", done)
+}
+
+// sameMacAccount refuses a full repair on a Mac by someone other than the account shard was installed for, before any change: its steps install, check and serve as the person running setup.
+func (s *Setup) sameMacAccount() error {
+	if s.Host.OS != "darwin" {
+		return nil
+	}
+	account, err := macAccount(s.Host)
+	if err != nil {
+		return err
+	}
+	if person := daemonUser(s.Host); account != person {
+		return &Problem{Lines: []string{
+			"shard on this Mac was set up for " + account + ", and setup now runs for " + person + ".",
+			"Run shard setup as " + account + " to repair it. No installation changes were made.",
+		}}
+	}
+
+	return nil
 }
 
 // runtimeFiles are what the daemon of provider writes under its root when it builds the provider: the vz shim and guest init, and a microVM's kernel.
@@ -364,6 +403,14 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	}
 	latest, _ := stableVersion(rel.Tag)
 	if installed, ok := stableVersion(m.Version); ok && !newer(latest, installed) {
+		// An older CLI's upgrade can record this version without the rotation step it lacked, so point to repair, which has it.
+		rotation, err := ownedRotation(h, m)
+		if err != nil {
+			return err
+		}
+		if rotation.rewrite {
+			return s.UI.Print("", "Up to date: shard "+m.Version+".", rotation.problem(), "Run shard setup again and choose to check or repair the installation.")
+		}
 		return s.UI.Print("", "Up to date: shard "+m.Version+".")
 	}
 	// Refused before any file is replaced, so the daemon that runs keeps the runsc it works with.
@@ -374,6 +421,10 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	}
 
 	targets, err := upgradeTargets(h, m)
+	if err != nil {
+		return err
+	}
+	rotation, err := ownedRotation(h, m)
 	if err != nil {
 		return err
 	}
@@ -407,6 +458,11 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	for _, t := range targets {
 		lines = append(lines, "  "+t.path)
 	}
+	// The old file had root's newsyslog signal a pid the daemon's user can write; the new one sends no signal.
+	if rotation.rewrite {
+		lines = append(lines, "  "+newsyslog)
+	}
+	lines = append(lines, rotationReview(rotation)...)
 	if removal != "" {
 		lines = append(lines, "", "Then setup will:", removal)
 	}
@@ -433,11 +489,14 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 
 	steps := []Step{
 		{Title: "Replace the shard binaries", Do: func(ctx context.Context) error { return replaceAll(ctx, h, targets) }},
-		{Title: "Record shard " + rel.Tag, Do: func(ctx context.Context) error {
-			m.Version = rel.Tag
-			return saveManifest(ctx, h, m)
-		}},
 	}
+	if rotation.rewrite {
+		steps = append(steps, Step{Title: "Update the log rotation file", Do: func(ctx context.Context) error { return rewriteRotation(ctx, h, rotation) }})
+	}
+	steps = append(steps, Step{Title: "Record shard " + rel.Tag, Do: func(ctx context.Context) error {
+		m.Version = rel.Tag
+		return saveManifest(ctx, h, m)
+	}})
 	done := "Upgraded to shard " + rel.Tag + "."
 	if service == ServiceActive {
 		steps = append(steps,

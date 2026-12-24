@@ -131,8 +131,10 @@ type localPlan struct {
 	missing missing
 	// initAsset is the release file shard-init comes from, and "" on a Mac, where the daemon embeds it.
 	initAsset string
-	// user runs the daemon on a Mac and owns its root there.
+	// user runs the daemon on a Mac and owns its root there; repair refuses to run these steps for anyone but the installed account.
 	user string
+	// rotation is the Mac's newsyslog file for user, planned with the service step.
+	rotation rotationChange
 	// stage holds the verified downloads between the download step and the install step.
 	stage string
 	// progress reports how far a download got onto the live checklist; it is a no-op outside apply.
@@ -180,7 +182,20 @@ func socketSudo(h Host) string {
 
 // localSteps are the steps that set up l on this host, in checklist order; each is safe to run again.
 func (s *Setup) localSteps(ctx context.Context, l Local) ([]Step, error) {
-	p := newLocalPlan(s.Host, l)
+	return s.planSteps(ctx, newLocalPlan(s.Host, l))
+}
+
+// planSteps are the steps that carry out p, for a caller that also reads the plan, such as repair's review of p.rotation.
+func (s *Setup) planSteps(ctx context.Context, p *localPlan) ([]Step, error) {
+	l := p.local
+	// Only the service step writes the rotation file, so only a plan with a service reads it.
+	if s.Host.OS == "darwin" && l.StartAtBoot {
+		rotation, err := planRotation(s.Host, p.user, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		p.rotation = rotation
+	}
 	p.progress = func(detail ...string) error {
 		if s.step == nil {
 			return nil
@@ -603,14 +618,15 @@ func (p *localPlan) launchdService(ctx context.Context, dir string) error {
 	if _, err := run(ctx, p.h, "plutil", "-lint", plist); err != nil {
 		return &Problem{Lines: []string{fmt.Sprintf("launchd refused the service definition: %v.", err)}}
 	}
-	rotate := filepath.Join(dir, "shard.conf")
-	if err := os.WriteFile(rotate, []byte(newsyslogText(p.user)), 0o600); err != nil {
-		return err
+	if err := installFile(ctx, p.h, plist, launchdPlist, "0644"); err != nil {
+		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", launchdPlist, err)}}
 	}
-	for _, f := range []struct{ src, dst string }{{plist, launchdPlist}, {rotate, newsyslog}} {
-		if err := installFile(ctx, p.h, f.src, f.dst, "0644"); err != nil {
-			return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", f.dst, err)}}
+	// The same plan and write as upgrade and repair: the installed account, and a copy of an edited file first.
+	if err := rewriteRotation(ctx, p.h, p.rotation); err != nil {
+		if _, ok := errors.AsType[*Problem](err); ok {
+			return err
 		}
+		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", newsyslog, err)}}
 	}
 
 	return RecordOwned(ctx, p.h, p.local, Owned{Path: launchdPlist, Kind: KindService}, Owned{Path: newsyslog, Kind: KindConfig})

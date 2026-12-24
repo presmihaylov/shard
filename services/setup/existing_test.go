@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -132,7 +133,10 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 			return []byte(hostMarker + "\n"), nil
 		}
 		return nil, nil
-	case "mkdir", "install", "mv", "rm", "rmdir", "find", "sh":
+	case "install":
+		// A test cannot chown to root, so the owner flags go and the mode and copy stay.
+		return exec.CommandContext(ctx, name, withoutOwner(args)...).CombinedOutput()
+	case "mkdir", "mv", "rm", "rmdir", "find", "sh":
 		return exec.CommandContext(ctx, name, args...).CombinedOutput()
 	}
 	if filepath.IsAbs(name) {
@@ -589,6 +593,8 @@ func TestRepairFindsADeletedVMShimAndKernel(t *testing.T) {
 		{Path: launchdPlist, Kind: KindService},
 	}}
 	f.installed(t, m)
+	// The service was installed for u, who runs this repair.
+	f.write(t, launchdPlist, launchdPlistText("u"))
 	f.write(t, "/var/lib/shard/vz/shard-init", "init")
 	k, err := kernel.Path(DataDir, "arm64")
 	if err != nil {
@@ -1409,5 +1415,173 @@ func TestTheExistingMenuOffersToDropASavedRemote(t *testing.T) {
 				t.Errorf("the saved connection is %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A Mac upgrade replaces the newsyslog file that had root signal a pid the daemon's user can write, and keeps a copy of one setup never wrote.
+func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
+	old := strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u")
+	cases := map[string]struct {
+		held     string
+		owned    bool
+		rewrite  bool
+		backedUp bool
+		service  string
+	}{
+		"the old line":         {held: old, owned: true, rewrite: true},
+		"an admin's own lines": {held: old + "/var/log/other.log  root:wheel 644 3 100 * -\n", owned: true, rewrite: true, backedUp: true},
+		"already current":      {held: newsyslogText("u"), owned: true},
+		"not setup's file":     {held: old},
+		// Alice installed the service and u runs the upgrade: the line keeps naming the account the daemon runs as.
+		"another admin's service": {held: strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice"), owned: true, rewrite: true, service: "alice"},
+		// With no UserName in the plist, the data directory's owner or else the person running setup is the account.
+		"a service that names no one": {held: old, owned: true, rewrite: true, service: "-"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			rs := newReleaseServer(t)
+			rs.add("v0.2.0", false, false, true, map[string]string{"shard-darwin-arm64": "#!/bin/sh\necho client v0.2.0\n"})
+			f := newFakeHost(t)
+			m := Manifest{Version: "v0.1.0", Provider: VZ, StartAtBoot: true, Files: []Owned{
+				{Path: "/usr/local/bin/shard", Kind: KindBinary},
+				{Path: launchdPlist, Kind: KindService},
+			}}
+			if c.owned {
+				m.Files = append(m.Files, Owned{Path: newsyslog, Kind: KindConfig})
+			}
+			f.installed(t, m)
+			f.write(t, newsyslog, c.held)
+			service := cmp.Or(c.service, "u")
+			plist := launchdPlistText(service)
+			if service == "-" {
+				plist = "<plist><dict></dict></plist>"
+			}
+			f.write(t, launchdPlist, plist)
+			h := f.host(rs)
+			h.OS, h.Arch = "darwin", "arm64"
+			ui := confirming(true)
+
+			if err := (&Setup{Host: h, UI: ui}).upgrade(t.Context(), m, ServiceInactive, ""); err != nil {
+				t.Fatalf("upgrade: %v", err)
+			}
+			want := c.held
+			if account := map[bool]string{true: "u", false: service}[service == "-"]; c.rewrite {
+				want = newsyslogText(account)
+			}
+			if got, _ := f.read(t, newsyslog); got != want {
+				t.Errorf("%s holds %q, want %q", newsyslog, got, want)
+			}
+			if listed := slices.Contains(ui.printed, "  "+newsyslog); listed != c.rewrite {
+				t.Errorf("the review lists %s: %v, want %v", newsyslog, listed, c.rewrite)
+			}
+			copies, err := filepath.Glob(filepath.Join(f.root, newsyslog+".bak-*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(copies) != map[bool]int{true: 1, false: 0}[c.backedUp] {
+				t.Fatalf("copies %v, want one only when the file held lines setup did not write", copies)
+			}
+			if c.backedUp {
+				if got, _ := os.ReadFile(copies[0]); string(got) != c.held {
+					t.Errorf("the copy holds %q, want the admin's file %q", got, c.held)
+				}
+				if !slices.ContainsFunc(ui.printed, func(l string) bool { return strings.Contains(l, "setup keeps a copy at "+newsyslog+".bak-") }) {
+					t.Errorf("the review does not name the copy: %q", ui.printed)
+				}
+			}
+		})
+	}
+}
+
+// macInstall is a current VZ install on a Mac whose service runs as u, with the vz files the daemon wrote, so only the rotation file can be wrong.
+func macInstall(t *testing.T, f *fakeHost, rs *releaseServer, held string) (Host, Manifest) {
+	t.Helper()
+	m := Manifest{Version: "v0.2.0", Provider: VZ, StartAtBoot: true, Files: []Owned{
+		{Path: "/usr/local/bin/shard", Kind: KindBinary},
+		{Path: launchdPlist, Kind: KindService},
+		{Path: newsyslog, Kind: KindConfig},
+	}}
+	f.installed(t, m)
+	f.write(t, launchdPlist, launchdPlistText("u"))
+	f.write(t, newsyslog, held)
+	h := f.host(rs)
+	h.OS, h.Arch, h.Env = "darwin", "arm64", func(string) string { return "u" }
+	runtime, err := runtimeFiles(h, VZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range runtime {
+		f.write(t, p, "x")
+	}
+
+	return h, m
+}
+
+// v0.1.21's own upgrade records the new version and keeps the old file: repair finds it and replaces it alone, and an upgrade that is up to date points there.
+func TestRepairReplacesTheOldMacRotationFile(t *testing.T) {
+	old := strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u")
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, nil, old)
+	ui := confirming(true)
+
+	if err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	said(t, ui, rotationChange{}.problem(), "  Update the log rotation file")
+	if got, _ := f.read(t, newsyslog); got != newsyslogText("u") {
+		t.Errorf("%s holds %q, want the current file", newsyslog, got)
+	}
+	if slices.Contains(ui.printed, "  "+verifyDaemonTitle) {
+		t.Errorf("repair runs the install steps again for the rotation file alone: %q", ui.printed)
+	}
+	if again := (&fakeUI{}); (&Setup{Host: h, UI: again}).repair(t.Context(), m, ServiceActive, "") != nil || !slices.Contains(again.printed, "✓ No problems found") {
+		t.Errorf("a second repair still finds a problem: %q", again.printed)
+	}
+}
+
+func TestAnUpToDateUpgradePointsToRepairForTheOldMacRotationFile(t *testing.T) {
+	rs := newReleaseServer(t)
+	rs.add("v0.2.0", false, false, true, map[string]string{"shard-darwin-arm64": "#!/bin/sh\necho client v0.2.0\n"})
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, rs, strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u"))
+	ui := &fakeUI{}
+
+	if err := (&Setup{Host: h, UI: ui}).upgrade(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	said(t, ui, "Up to date: shard v0.2.0.", "Run shard setup again and choose to check or repair the installation.")
+}
+
+// An edit made while the review waits is never overwritten: the rewrite checks the file against what the review showed.
+func TestTheRotationRewriteStopsIfTheFileChangedAfterTheReview(t *testing.T) {
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, nil, strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u"))
+	c, err := ownedRotation(h, m)
+	if err != nil || !c.rewrite || c.backup != "" {
+		t.Fatalf("plan = %+v, %v; want a rewrite without a copy", c, err)
+	}
+	edited := c.held + "/var/log/other.log  root:wheel 644 3 100 * -\n"
+	f.write(t, newsyslog, edited)
+
+	var p *Problem
+	if err := rewriteRotation(t.Context(), h, c); !errors.As(err, &p) {
+		t.Fatalf("rewrite = %v, want a Problem", err)
+	}
+	if got, _ := f.read(t, newsyslog); got != edited {
+		t.Errorf("%s holds %q, want the edit kept", newsyslog, got)
+	}
+}
+
+// A shard.conf the manifest does not record is never read, so a hand-managed one root alone can read blocks no upgrade.
+func TestAnUnrecordedRotationFileIsNotRead(t *testing.T) {
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, nil, "managed by hand\n")
+	m.Files = slices.DeleteFunc(m.Files, func(o Owned) bool { return o.Path == newsyslog })
+	if err := os.Chmod(filepath.Join(f.root, newsyslog), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if c, err := ownedRotation(h, m); err != nil || c.rewrite {
+		t.Fatalf("ownedRotation = %+v, %v; want nothing to do and no read", c, err)
 	}
 }
