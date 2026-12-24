@@ -52,6 +52,7 @@ shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
 | Command | Description |
 | --- | --- |
 | [`shard daemon status`](#shard-daemon-status) | show daemon status |
+| [`shard daemon park`](#shard-daemon-park) | stop every sandbox for a host shutdown |
 
 **Options**
 
@@ -119,6 +120,30 @@ shard daemon status --format json
 | `--format <format>` | output format: json or table | `table` |
 
 Shows the version, provider, process details and background tasks.
+
+Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
+
+### shard daemon park
+
+Stop every sandbox for a host shutdown.
+
+```text
+shard daemon park
+```
+
+**Example**
+
+```sh
+shard daemon park
+```
+
+shard-shutdown.service runs this as the host goes down. Outside a queued reboot, poweroff, halt or kexec it does nothing.
+
+Each running sandbox gets 5 seconds after SIGTERM, then SIGKILL, and lets go of its runtime, cgroup and mounts. Its files stay.
+
+The daemon start after the reboot brings back each sandbox with a process under `--restart` always, or unless-stopped that no kill ended. A sandbox with no such process stays stopped: start it with shard start.
+
+Once parked, the daemon refuses every start, create, resume and fork until it restarts. After a cancelled shutdown, systemctl restart shard shard-shutdown brings the same sandboxes back and arms the unit again.
 
 Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
 

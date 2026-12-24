@@ -341,6 +341,19 @@ func (c *Client) Daemon(ctx context.Context) (api.Daemon, error) {
 	return out, nil
 }
 
+// ParkBound outwaits the daemon's whole park, which sandbox.DefaultParkBudget bounds.
+const ParkBound = sandbox.DefaultParkBudget + 20*time.Second
+
+// Park has the daemon stop every running sandbox for a host shutdown, and answers what it did to each.
+func (c *Client) Park(ctx context.Context) (sandbox.ParkResult, error) {
+	var out sandbox.ParkResult
+	if err := c.call(ctx, http.MethodPost, "/v0/daemon/park", nil, &out, ParkBound); err != nil {
+		return sandbox.ParkResult{}, err
+	}
+
+	return out, nil
+}
+
 // ListSandboxes answers the public records, and names the ones the daemon could not read.
 func (c *Client) ListSandboxes(ctx context.Context, all bool) (ListResult, error) {
 	path := "/v0/sandboxes"

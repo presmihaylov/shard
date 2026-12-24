@@ -180,3 +180,12 @@ func readXattr(path, name string) ([]byte, error) {
 
 	return value[:n], nil
 }
+
+// guestID is the id the guest knows a host id of the namespace by; an id outside it is the guest's own already.
+func (s idShift) guestID(id uint32) uint32 {
+	if !s.mapsHost(id) {
+		return id
+	}
+
+	return id - s.HostID
+}

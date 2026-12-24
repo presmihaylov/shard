@@ -107,3 +107,11 @@ func (s *Service) HoldSnapshot(id string, bytes int64) func() {
 func (s *Service) AutostartEach(ctx context.Context, sandboxes []models.Sandbox, report func(string), one func(context.Context, string, func(string)) error) error {
 	return s.autostartAll(ctx, autostartOrder(sandboxes), report, one)
 }
+
+// AutostartOne is the start a daemon start gives one owed sandbox, past the fleet's own check.
+func (s *Service) AutostartOne(ctx context.Context, id string) error {
+	return s.autostart(ctx, id, func(string) {})
+}
+
+// SetParkBudget shortens a park, so a test outlasts its drain in milliseconds.
+func (s *Service) SetParkBudget(budget time.Duration) { s.cfg.ParkBudget = budget }

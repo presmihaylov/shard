@@ -138,6 +138,7 @@ shard run web --name site --restart on-failure --restart-retries 5 \
 - **A run of a name that has ended replaces it.** So the same `run` works again after `shard kill web site`.
 - **`always` comes back on every start.** A process with `--restart always` starts again when the sandbox starts, even after a `kill`.
 - **A daemon start brings them back.** After a reboot or a daemon restart, the daemon starts each sandbox these processes need, one per CPU at once and at most 8. Sandboxes that were running go first. `shard daemon --autostart-workers` sets how many start at once.
+- **A reboot stops them cleanly first.** On Linux, `shard setup` installs `shard-shutdown.service`. When the host reboots or powers off, it gives each running sandbox 5 seconds after SIGTERM, then kills it, and lets go of its runtime state, so the start after the reboot has nothing to repair. The files stay. The daemon start after it brings back the sandboxes whose processes these policies restart; start any other with `shard start`. If the shutdown is cancelled, `sudo systemctl restart shard shard-shutdown` does the same and arms the unit for the next one.
 
 ## Watch the process
 

@@ -103,6 +103,8 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 			return []byte("state = spawn scheduled\n"), nil
 		}
 		return []byte(f.launchd), nil
+	case "systemd-analyze":
+		return nil, nil
 	case "id":
 		return []byte(serveUID + "\n"), nil
 	case "ss":
@@ -206,8 +208,17 @@ func linuxInstall(version string) Manifest {
 		{Path: "/usr/local/bin/shard", Kind: KindBinary},
 		{Path: "/usr/local/bin/shard-init", Kind: KindBinary},
 		{Path: "/etc/systemd/system/shard.service", Kind: KindService},
+		{Path: shutdownUnit, Kind: KindService},
 		{Path: "/etc/shard/serve.env", Kind: KindConfig},
 	}}
+}
+
+// preShutdownInstall is an installation from before the shutdown unit, which an upgrade or a repair adds.
+func preShutdownInstall(version string) Manifest {
+	m := linuxInstall(version)
+	m.Files = slices.DeleteFunc(m.Files, func(o Owned) bool { return o.Path == shutdownUnit })
+
+	return m
 }
 
 // watchUI records the default of each Confirm and calls onPrint before it keeps a printed line.
@@ -742,7 +753,7 @@ func TestUpgradeVerifiesBeforeItReplaces(t *testing.T) {
 		"shard-init-linux-amd64": "new init",
 	})
 	f := newFakeHost(t)
-	m := linuxInstall("v0.1.0")
+	m := preShutdownInstall("v0.1.0")
 	f.installed(t, m)
 	ui := &watchUI{fakeUI: confirming(true)}
 	ui.onPrint = func(lines []string) {
@@ -769,8 +780,16 @@ func TestUpgradeVerifiesBeforeItReplaces(t *testing.T) {
 	if err != nil || got.Version != "v0.2.0" || got.Provider != "gvisor" {
 		t.Fatalf("manifest = %+v, %v", got, err)
 	}
-	if !f.called("systemctl restart shard") || f.called("systemctl enable") {
-		t.Fatalf("calls = %v, want one restart and no unit change", f.calls)
+	if !f.called("systemctl restart shard") || f.called("systemctl enable shard.service") {
+		t.Fatalf("calls = %v, want one restart and no change to shard.service", f.calls)
+	}
+	// An installation from before the shutdown unit gets it, owned, so uninstall takes it away again.
+	unit, ok := f.read(t, shutdownUnit)
+	if !ok || unit != shutdownUnitTemplate || !f.called("systemctl enable --now shard-shutdown.service") {
+		t.Fatalf("the shutdown unit is %q (present %t) with calls %v, want it installed and started", unit, ok, f.calls)
+	}
+	if !slices.ContainsFunc(got.Files, func(o Owned) bool { return o.Path == shutdownUnit && o.Kind == KindService }) {
+		t.Fatalf("the manifest owns %+v, want the shutdown unit among them", got.Files)
 	}
 	// The review names the removal the switch question agreed to (SHARD-741).
 	said(t, ui.fakeUI, "Your sandboxes keep running while the daemon restarts.", "Upgraded to shard v0.2.0, and the daemon is running.", removal)
@@ -1033,8 +1052,10 @@ func TestUninstallRunsAgainAfterAHalfDoneOne(t *testing.T) {
 	f := newFakeHost(t)
 	m := linuxInstall("v0.1.0")
 	f.installed(t, m)
-	if err := os.Remove(filepath.Join(f.root, "/etc/systemd/system/shard.service")); err != nil {
-		t.Fatalf("remove: %v", err)
+	for _, unit := range []string{"/etc/systemd/system/shard.service", shutdownUnit} {
+		if err := os.Remove(filepath.Join(f.root, unit)); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
 	}
 
 	if err := (&Setup{Host: f.host(nil), UI: confirming(true)}).uninstall(t.Context(), m); err != nil {
@@ -1583,5 +1604,44 @@ func TestAnUnrecordedRotationFileIsNotRead(t *testing.T) {
 
 	if c, err := ownedRotation(h, m); err != nil || c.rewrite {
 		t.Fatalf("ownedRotation = %+v, %v; want nothing to do and no read", c, err)
+	}
+}
+
+// An upgrade an older CLI ran records the new version without the shutdown unit, so the up-to-date answer points to repair.
+func TestUpToDateWithoutTheShutdownUnitPointsToRepair(t *testing.T) {
+	rs := newReleaseServer(t)
+	rs.add("v0.2.0", false, false, true, map[string]string{"shard-linux-amd64": "#!/bin/sh\necho client v0.2.0\n", "shard-init-linux-amd64": "new init"})
+	f := newFakeHost(t)
+	m := preShutdownInstall("v0.2.0")
+	f.installed(t, m)
+	ui := confirming(true)
+
+	if err := (&Setup{Host: f.host(rs), UI: ui}).upgrade(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	said(t, ui, "Up to date: shard v0.2.0.", shutdownUnitProblem, "Run shard setup again and choose to check or repair the installation.")
+}
+
+// A repair of an installation that lacks only the shutdown unit installs it, owns it, and touches nothing else.
+func TestRepairAddsAMissingShutdownUnit(t *testing.T) {
+	f := newFakeHost(t)
+	f.isActive = "active"
+	m := preShutdownInstall("v0.2.0")
+	f.installed(t, m)
+	ui := confirming(true)
+
+	if err := (&Setup{Host: f.host(nil), UI: ui}).repair(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	said(t, ui, "  "+shutdownUnitProblem, "  "+shutdownStepTitle)
+	if unit, ok := f.read(t, shutdownUnit); !ok || unit != shutdownUnitTemplate || !f.called("systemctl enable --now shard-shutdown.service") {
+		t.Fatalf("the unit is %q (present %t) with calls %v, want it installed and started", unit, ok, f.calls)
+	}
+	if f.called("systemctl restart") || f.called("systemctl enable shard.service") {
+		t.Fatalf("calls = %v, want shard.service left alone", f.calls)
+	}
+	got, _, err := LoadManifest(f.host(nil))
+	if err != nil || !slices.ContainsFunc(got.Files, func(o Owned) bool { return o.Path == shutdownUnit }) {
+		t.Fatalf("manifest = %+v, %v, want the shutdown unit owned", got, err)
 	}
 }

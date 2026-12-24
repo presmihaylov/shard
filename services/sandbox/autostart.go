@@ -26,6 +26,10 @@ const DefaultAutostartStopGrace = 60 * time.Second
 // Autostart brings back what a daemon start owes, a few sandboxes at a time: each stopped sandbox with a process that start
 // launches, and each such process a running sandbox's guest never got. report may be called from several goroutines at once.
 func (s *Service) Autostart(ctx context.Context, sandboxes []models.Sandbox, report func(string)) error {
+	if err := s.refuseParked(); err != nil {
+		return err
+	}
+
 	return s.autostartAll(ctx, autostartOrder(sandboxes), report, s.autostart)
 }
 
@@ -136,13 +140,13 @@ func autostartOrder(sandboxes []models.Sandbox) []models.Sandbox {
 	return owed
 }
 
-// autostartRank puts a running sandbox first, as it needs only its processes, then one the daemon found lost, which was
-// running when the host or the daemon went down, then one shard or the operator stopped.
+// autostartRank puts a running sandbox first, as it needs only its processes, then one the daemon found lost or a host
+// shutdown parked, which was running when the host or the daemon went down, then one shard or the operator stopped.
 func autostartRank(sb models.Sandbox) int {
 	switch {
 	case sb.State == models.StateRunning:
 		return 0
-	case sb.StoppedReason == LostReason:
+	case sb.StoppedReason == LostReason, sb.StoppedReason == HostShutdownReason:
 		return 1
 	default:
 		return 2

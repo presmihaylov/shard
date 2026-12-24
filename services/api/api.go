@@ -240,6 +240,7 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/capabilities", AnyToken, operation("meta", "get-capabilities", "List the lifecycle verbs and whether this server supports each", 0), typed(h.getCapabilities)),
 		public("GET", "/v0/scopes", AnyToken, operation("meta", "list-scopes", "List the scopes a token can carry", 0), typed(h.getScopes)),
 		local("GET", "/v0/daemon", h.getDaemon),
+		local("POST", "/v0/daemon/park", h.park),
 		public("GET", "/v0/sandboxes", SandboxRead, operation("sandboxes", "list-sandboxes", "List active sandboxes", 0), typed(h.listSandboxes)),
 		public("GET", "/v0/sandboxes/{id}", SandboxRead, operation("sandboxes", "get-sandbox", "Read a sandbox and the egress rules the host enforces for it", 0), typed(h.getSandbox)),
 		public("POST", "/v0/sandboxes", SandboxWrite, operation("sandboxes", "create-sandbox", "Create a sandbox", http.StatusCreated), documented(describeCreate, typed(h.createSandbox))),
@@ -396,6 +397,32 @@ func (h *Handler) getDaemon(w http.ResponseWriter, r *http.Request) {
 	d.Version = h.version
 
 	h.writeJSON(w, http.StatusOK, d)
+}
+
+// Parker is a lifecycle that can park every sandbox for a host shutdown.
+type Parker interface {
+	Park(ctx context.Context, report func(string)) (sandbox.ParkResult, error)
+}
+
+// park stops every running sandbox for a host shutdown; only the shutdown unit on this host calls it, over the socket.
+func (h *Handler) park(w http.ResponseWriter, r *http.Request) {
+	parker, ok := h.lifecycle.(Parker)
+	if !ok {
+		h.writeError(w, r, models.ErrUnsupported)
+
+		return
+	}
+
+	result, err := parker.Park(r.Context(), func(line string) { h.log.Print(line) })
+	// A sandbox that would not park is counted and logged already; an error is a list that failed, so the sweep is
+	// incomplete whatever it parked before, and the unit must fail. The counts are in the log either way.
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	h.writeJSON(w, http.StatusOK, result)
 }
 
 type listSandboxesInput struct {
@@ -815,6 +842,7 @@ func classify(err error) (int, models.Code) {
 	var incompatible *models.CheckpointIncompatibleError
 	var lockedSession *models.CheckpointLockedSessionError
 	var cleanup *sandbox.CleanupError
+	var parked *sandbox.ParkedError
 
 	switch {
 	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
@@ -850,7 +878,8 @@ func classify(err error) (int, models.Code) {
 		return http.StatusTooManyRequests, models.CodeExecLimit
 	case errors.As(err, &followLimit):
 		return http.StatusTooManyRequests, models.CodeConnectionLimit
-	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse):
+	// A parked daemon holds the host for its shutdown, which no client can wait out on this daemon.
+	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse), errors.As(err, &parked):
 		return http.StatusConflict, models.CodeInUse
 	case errors.Is(err, models.ErrUnsupported):
 		return http.StatusConflict, models.CodeUnsupported
