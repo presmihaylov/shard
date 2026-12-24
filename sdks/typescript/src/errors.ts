@@ -20,6 +20,16 @@ export class ShardConnectionError extends ShardError {}
 /** ProtocolError is an answer from the daemon that the SDK cannot read. */
 export class ProtocolError extends ShardError {}
 
+/** ResponseTooLargeError is an answer past maxResponseBytes, which the SDK stops reading; files.download streams a file of any size. */
+export class ResponseTooLargeError extends ProtocolError {
+  constructor(
+    what: string,
+    readonly limit: number,
+  ) {
+    super(`${what}: the answer runs past the ${limit} bytes maxResponseBytes lets the SDK hold in memory`);
+  }
+}
+
 /** UnknownLengthError is an upload whose size is unknown, or whose source changed size while it was sent; the daemon refuses a body without a Content-Length. */
 export class UnknownLengthError extends ShardError {}
 

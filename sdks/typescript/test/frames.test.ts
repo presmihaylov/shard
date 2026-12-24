@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ProtocolError } from "../src/errors.js";
-import { MessageReader, acceptFor, encodeClose, encodeFrame, messageLimit, opBinary, opClose, opContinuation, opPing, opText } from "../src/frames.js";
+import { MessageReader, acceptFor, encodeClose, encodeFrame, fragmentLimit, messageLimit, opBinary, opClose, opContinuation, opPing, opText } from "../src/frames.js";
 import { decodeClientFrames, serverFrame } from "./helpers/daemon.js";
 
 test("the accept key is the RFC 6455 example's", () => {
@@ -73,4 +73,19 @@ test("fragments over the limit together are refused", () => {
   const half = Buffer.alloc(messageLimit / 2 + 1);
   reader.feed(serverFrame(opBinary, half, false));
   assert.throws(() => reader.feed(serverFrame(opContinuation, half)), ProtocolError);
+});
+
+test("a message in more fragments than the limit is refused, empty ones counted", () => {
+  const reader = new MessageReader();
+  reader.feed(serverFrame(opBinary, Buffer.alloc(0), false));
+  for (let i = 1; i < fragmentLimit - 1; i++) {
+    reader.feed(serverFrame(opContinuation, Buffer.alloc(i % 2), false));
+  }
+  const [message] = reader.feed(serverFrame(opContinuation, Buffer.from("end")));
+  assert.equal(message?.payload.length, fragmentLimit / 2 - 1 + 3);
+  reader.feed(serverFrame(opBinary, Buffer.alloc(0), false));
+  for (let i = 1; i < fragmentLimit; i++) {
+    reader.feed(serverFrame(opContinuation, Buffer.alloc(0), false));
+  }
+  assert.throws(() => reader.feed(serverFrame(opContinuation, Buffer.alloc(0))), /more than 1024 fragments/);
 });

@@ -48,6 +48,8 @@ export class WebSocket {
   private closeFrame: Buffer | undefined;
   private dropped = false;
   private closeSent = false;
+  // At most one pong waits to be written; RFC 6455 lets a client skip a ping while an earlier one is unanswered.
+  private ponging = false;
   // An ES private field: an upgraded TLS socket keeps its connect options, the Authorization header among them.
   readonly #socket: Duplex;
 
@@ -172,8 +174,14 @@ export class WebSocket {
       return;
     }
     for (const message of messages) {
-      if (message.opcode === opPing && !this.closeSent) {
-        this.write(encodeFrame(opPong, message.payload)).catch((err: unknown) => this.drop(err instanceof Error ? err : undefined));
+      if (message.opcode === opPing && !this.closeSent && !this.ponging) {
+        this.ponging = true;
+        this.write(encodeFrame(opPong, message.payload)).then(
+          () => {
+            this.ponging = false;
+          },
+          (err: unknown) => this.drop(err instanceof Error ? err : undefined),
+        );
         continue;
       }
       if (message.opcode === opPing || message.opcode === opPong) {

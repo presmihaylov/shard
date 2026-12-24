@@ -15,6 +15,8 @@ const acceptGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const controlLimit = 125;
 // The daemon sends a stream id and at most 1 MiB, so four times that is a broken peer, not a message.
 export const messageLimit = 4 * 1024 * 1024;
+// The daemon sends each message as one frame, so a message in more pieces than this is a broken peer.
+export const fragmentLimit = 1024;
 
 export function handshakeKey(): string {
   return randomBytes(16).toString("base64");
@@ -63,6 +65,7 @@ export class MessageReader {
   private opcode: number | undefined;
   private fragments: Buffer[] = [];
   private fragmented = 0;
+  private pieces = 0;
 
   feed(data: Buffer): Message[] {
     this.buffer = this.buffer.length === 0 ? data : Buffer.concat([this.buffer, data]);
@@ -143,7 +146,13 @@ export class MessageReader {
     if (this.fragmented > messageLimit) {
       throw new ProtocolError(`the daemon sent a WebSocket message of more than ${messageLimit} bytes`);
     }
-    this.fragments.push(payload);
+    if (++this.pieces > fragmentLimit) {
+      throw new ProtocolError(`the daemon sent a WebSocket message in more than ${fragmentLimit} fragments`);
+    }
+    // A copy, so a fragment held until its message ends pins no read buffer of the socket's.
+    if (payload.length > 0) {
+      this.fragments.push(Buffer.from(payload));
+    }
     if (!fin) {
       this.opcode = kind;
 
@@ -154,6 +163,7 @@ export class MessageReader {
     this.opcode = undefined;
     this.fragments = [];
     this.fragmented = 0;
+    this.pieces = 0;
 
     return message;
   }

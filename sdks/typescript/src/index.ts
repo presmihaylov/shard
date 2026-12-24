@@ -59,6 +59,7 @@ export {
   NotFoundError,
   PermissionDeniedError,
   ProtocolError,
+  ResponseTooLargeError,
   ServerError,
   ShardConnectionError,
   ShardError,

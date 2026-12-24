@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { ProtocolError, ServerError, ShardConnectionError } from "../src/errors.js";
+import { ProtocolError, ResponseTooLargeError, ServerError, ShardConnectionError } from "../src/errors.js";
 import { Transport } from "../src/transport.js";
 import { FakeDaemon } from "./helpers/daemon.js";
 import { certificate } from "./helpers/tls.js";
@@ -94,4 +94,28 @@ test("https trusts the CA it is given", async () => {
     untrusted.close();
     await daemon.close();
   }
+});
+
+test("an answer read whole stops past maxResponseBytes, declared up front or not, and a stream is not cut", async () => {
+  const daemon = await FakeDaemon.start();
+  const transport = new Transport({ baseUrl: daemon.url, apiKey: "test-key", ca: undefined, maxResponseBytes: 10 });
+  opened.push({ daemon, transport });
+  daemon.route = (request) => {
+    const query = request.url.searchParams;
+    const headers: Record<string, string> = query.has("chunked") ? { "transfer-encoding": "chunked" } : {};
+
+    return { status: Number(query.get("status") ?? 200), headers, raw: "x".repeat(Number(query.get("size"))) };
+  };
+  const big = (err: unknown) => err instanceof ResponseTooLargeError && err.limit === 10 && /^GET \/f: the answer runs past the 10 bytes/.test(err.message);
+  assert.equal((await transport.fetch("GET", "/f", { query: { size: "10" } })).body.length, 10);
+  assert.equal((await transport.fetch("GET", "/f", { query: { size: "3", chunked: "1" } })).body.length, 3);
+  await assert.rejects(transport.fetch("GET", "/f", { query: { size: "11" } }), big);
+  await assert.rejects(transport.fetch("GET", "/f", { query: { size: "11", chunked: "1" } }), big);
+  await assert.rejects(transport.fetch("GET", "/f", { query: { size: "11", status: "500" } }), big);
+  const { body } = await transport.open("GET", "/f", { query: { size: "1000", chunked: "1" } });
+  let streamed = 0;
+  for await (const chunk of body) {
+    streamed += chunk.length;
+  }
+  assert.equal(streamed, 1000);
 });
