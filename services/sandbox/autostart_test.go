@@ -274,14 +274,14 @@ func TestAutostartBringsBackTheRestPastASandboxThatHangs(t *testing.T) {
 	}
 }
 
-// A daemon stopping mid-way ends the starts under way through ctx and hands out no further sandbox.
-func TestAutostartHandsOutNoSandboxOnceTheDaemonStops(t *testing.T) {
+// A daemon stopping mid-way lets the starts under way finish, since a cut one can strand half a container, and hands out no more.
+func TestAutostartFinishesTheStartsUnderWayAndHandsOutNoMoreOnceTheDaemonStops(t *testing.T) {
 	svc := workers(t, 2)
 	ctx, cancel := context.WithCancel(t.Context())
 	var mu sync.Mutex
 	var started []string
 	var reports []string
-	one := func(ctx context.Context, id string, _ func(string)) error {
+	one := func(startCtx context.Context, id string, _ func(string)) error {
 		mu.Lock()
 		started = append(started, id)
 		if len(started) == 2 {
@@ -289,19 +289,22 @@ func TestAutostartHandsOutNoSandboxOnceTheDaemonStops(t *testing.T) {
 		}
 		mu.Unlock()
 		<-ctx.Done()
+		if startCtx.Err() != nil {
+			return fmt.Errorf("the start of %s was cut: %w", id, startCtx.Err())
+		}
 
-		return ctx.Err()
+		return nil
 	}
 
 	err := svc.AutostartEach(ctx, owedFleet(10), func(line string) { reports = append(reports, line) }, one)
 
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("autostart returned %v, want the cancel the starts under way ended with", err)
+	if err != nil {
+		t.Errorf("autostart returned %v, want the two under way finished", err)
 	}
 	if len(started) != 2 {
 		t.Errorf("the autostart started %v after the daemon stopped, want the two under way alone", started)
 	}
-	if len(reports) != 1 || !strings.Contains(reports[0], "2 failed, 8 not reached before the daemon stopped") {
+	if len(reports) != 1 || !strings.Contains(reports[0], "0 failed, 8 not reached before the daemon stopped") {
 		t.Errorf("the autostart reported %v, want the eight it never reached counted", reports)
 	}
 }
