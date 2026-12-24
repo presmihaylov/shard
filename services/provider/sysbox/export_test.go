@@ -1,6 +1,8 @@
 package sysbox
 
 import (
+	"context"
+
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/runc"
 	"github.com/presmihaylov/shard/services/bundle"
@@ -23,3 +25,12 @@ func ExecOptions(b bundle.Bundle, guest string, spec models.ExecSpec) (runc.Exec
 
 // NotStarted is the refusal an exec gets when its launch never took.
 var NotStarted = notStarted
+
+// CreateOnce exposes the create that frees an id sysbox-mgr kept and tries again.
+var CreateOnce = createOnce
+
+// Unregister asks the sysbox-mgr behind socket to forget id.
+func Unregister(ctx context.Context, socket, id string) error { return unregister(ctx, socket, id) }
+
+// UnregisterPath is the gRPC method a fake sysbox-mgr answers.
+const UnregisterPath = unregisterPath

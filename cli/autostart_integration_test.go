@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,12 @@ import (
 
 // autostartFleet is past the most a daemon start brings back at once, so some sandboxes wait for a worker.
 const autostartFleet = 24
+
+// autostartWorkers is set on the daemon, so the test runs four at a time whatever the box's CPU count.
+const autostartWorkers = 4
+
+// autostartFlags gives every daemon of the test the same number of workers.
+var autostartFlags = []string{"--autostart-workers", strconv.Itoa(autostartWorkers)}
 
 // autostartBudget covers 24 sysbox starts four at a time on a slow box.
 const autostartBudget = 5 * time.Minute
@@ -77,7 +85,7 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 		t.Fatalf("halt the daemon: %v", err)
 	}
 	// A daemon stopped while its start brings the fleet back must go down cleanly and leave nothing the next one cannot start.
-	cut, err := daemonOver(d.root)
+	cut, err := daemonOverWith(d.root, autostartFlags)
 	if err != nil {
 		t.Fatalf("serve the root again: %v", err)
 	}
@@ -86,8 +94,18 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 	if err := d.halt(); err != nil {
 		t.Fatalf("halt the daemon in the middle of its autostart: %v", err)
 	}
+	// A daemon killed outright, as the OOM killer would, leaves its starts wherever they were.
+	killed, err := daemonOverWith(d.root, autostartFlags)
+	if err != nil {
+		t.Fatalf("serve the root again: %v", err)
+	}
+	d = killed
+	awaitLogged(t, d, "started as the daemon came up")
+	if err := d.kill(); err != nil {
+		t.Fatalf("kill the daemon in the middle of its autostart: %v", err)
+	}
 	began := time.Now()
-	resumed, err := daemonOver(d.root)
+	resumed, err := daemonOverWith(d.root, autostartFlags)
 	if err != nil {
 		t.Fatalf("serve the root again: %v", err)
 	}
@@ -97,8 +115,8 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 
 	// The records read running a moment before the summary, which comes once the last start has returned.
 	awaitLogged(t, d, fmt.Sprintf("autostart: %d sandboxes owed a start, 0 failed, 0 not reached", autostartFleet))
-	if strings.Contains(d.logged(), ", 1 at a time") {
-		t.Error("the daemon start brought the sandboxes back one at a time, want several at once")
+	if !strings.Contains(d.logged(), fmt.Sprintf(", %d at a time", autostartWorkers)) {
+		t.Errorf("the daemon start logged no %d at a time:\n%s", autostartWorkers, d.logged())
 	}
 
 	ruleset, err := exec.Command("nft", "list", "table", "inet", "shard").CombinedOutput()
@@ -204,4 +222,17 @@ func firstPacketOf(t *testing.T, app App, out *bytes.Buffer, id string) string {
 	}
 
 	return probe
+}
+
+// kill ends the daemon with SIGKILL and leaves whatever it held, its socket included, for the next daemon to take over.
+func (d *testDaemon) kill() error {
+	if err := d.cmd.Process.Kill(); err != nil {
+		return fmt.Errorf("kill the daemon: %w", err)
+	}
+	var exit *exec.ExitError
+	if err := d.cmd.Wait(); err != nil && !errors.As(err, &exit) {
+		return fmt.Errorf("wait for the killed daemon: %w", err)
+	}
+
+	return os.Remove(d.log)
 }
