@@ -74,7 +74,7 @@ func (s *Service) movePolicy(ctx context.Context, id, was, want string) (models.
 	// The host took the rules and only the cut of open flows failed, so the record that names them stays.
 	var uncut *network.UncutError
 	if errors.As(err, &uncut) {
-		return models.Sandbox{}, fmt.Errorf("the record and the host hold the new policy: %w", err)
+		return models.Sandbox{}, &CauseError{Text: "the policy change took effect, but the flows the sandbox had open were not cut; its next start cuts them", Err: err}
 	}
 	// The revert is honest only because Reapply lands one ruleset through one nft -f: all of it or none.
 	if err != nil {

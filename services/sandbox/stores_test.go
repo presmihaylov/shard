@@ -70,8 +70,9 @@ func TestSetPolicySaysTheHostEnforcesItWhenOnlyTheCutFails(t *testing.T) {
 	if !errors.Is(err, uncut) {
 		t.Fatalf("SetPolicy answered %v, want the cut's own error", err)
 	}
-	if !strings.Contains(err.Error(), "the host enforces it") || strings.Contains(err.Error(), "still enforces the rules it had") {
-		t.Errorf("the error says the old rules hold, which the host no longer has: %v", err)
+	public, ok := sandbox.PublicText(err)
+	if !ok || !strings.Contains(public, "the host enforces it") || strings.Contains(public, "netlink") {
+		t.Errorf("the edit tells the caller %q, want that the host enforces the new rules and no netlink detail", public)
 	}
 }
 

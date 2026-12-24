@@ -235,17 +235,42 @@ func TestAttachPolicyPutsTheRecordBackWhenTheHostRefusesTheRules(t *testing.T) {
 }
 
 // The host took the rules and only the cut of open flows failed, so a revert would leave the record naming rules the host no longer holds.
-func TestAttachPolicyKeepsTheRecordWhenOnlyTheCutFails(t *testing.T) {
-	r := &recorder{fail: []string{"net.Reapply"}, cause: &network.UncutError{Err: errors.New("netlink: no buffer space")}}
-	svc, l, _ := attachable(t, r, stopped())
+func TestAPolicyChangeKeepsTheRecordWhenOnlyTheCutFails(t *testing.T) {
+	for _, tc := range []struct {
+		verb string
+		want string
+		move func(*sandbox.Service) error
+	}{
+		{"attach", "locked", func(svc *sandbox.Service) error {
+			_, err := svc.AttachPolicy(context.Background(), "web", "locked")
 
-	_, err := svc.AttachPolicy(context.Background(), "web", "locked")
-	var uncut *network.UncutError
-	if !errors.As(err, &uncut) {
-		t.Fatalf("the attach answered %v, want the cut's own error", err)
-	}
-	if l.repo.sb.Policy != "locked" {
-		t.Errorf("the stored record holds %q, want the policy the host enforces", l.repo.sb.Policy)
+			return err
+		}},
+		{"detach", "", func(svc *sandbox.Service) error {
+			_, err := svc.DetachPolicy(context.Background(), "web")
+
+			return err
+		}},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			sb := stopped()
+			sb.Policy = "open"
+			r := &recorder{fail: []string{"net.Reapply"}, cause: &network.UncutError{Err: errors.New("netlink receive: no buffer space available")}}
+			svc, l, _ := attachable(t, r, sb)
+
+			err := tc.move(svc)
+			var uncut *network.UncutError
+			if !errors.As(err, &uncut) {
+				t.Fatalf("the %s answered %v, want the cut's own error", tc.verb, err)
+			}
+			if l.repo.sb.Policy != tc.want {
+				t.Errorf("the stored record holds %q, want %q, which the host enforces", l.repo.sb.Policy, tc.want)
+			}
+			public, ok := sandbox.PublicText(err)
+			if !ok || !strings.Contains(public, "the policy change took effect") || strings.Contains(public, "netlink") {
+				t.Errorf("the %s tells the caller %q, want that the change took effect and no netlink detail", tc.verb, public)
+			}
+		})
 	}
 }
 
