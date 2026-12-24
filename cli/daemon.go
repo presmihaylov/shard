@@ -17,8 +17,10 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	logPath := flags.String("log", "", "")
 	provider := flags.String("provider", "", "")
 	timeout := flags.Duration("timeout", DefaultTimeout, "")
-	var insecure []string
+	var insecure, private, allowed []string
 	flags.Var((*hostList)(&insecure), "insecure-registry", "")
+	flags.Var((*hostList)(&private), "private-registry", "")
+	flags.Var((*hostList)(&allowed), "allowed-registry", "")
 	var storage *int64
 	flags.Var(optionalMiB{&storage}, "storage-size", "")
 	var allowPrivate, nameservers []string
@@ -43,18 +45,20 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	}
 
 	return daemon.Run(ctx, daemon.Config{
-		Version:      a.Version,
-		Root:         a.Root,
-		Out:          a.Out,
-		Insecure:     insecure,
-		PullTimeout:  *timeout,
-		InitPath:     a.InitPath,
-		Provider:     *provider,
-		LogPath:      *logPath,
-		StorageMiB:   storage,
-		AllowPrivate: allowPrivate,
-		Nameservers:  nameservers,
-		ImageLimits:  limits,
+		Version:           a.Version,
+		Root:              a.Root,
+		Out:               a.Out,
+		Insecure:          insecure,
+		PrivateRegistries: private,
+		AllowedRegistries: allowed,
+		PullTimeout:       *timeout,
+		InitPath:          a.InitPath,
+		Provider:          *provider,
+		LogPath:           *logPath,
+		StorageMiB:        storage,
+		AllowPrivate:      allowPrivate,
+		Nameservers:       nameservers,
+		ImageLimits:       limits,
 	})
 }
 

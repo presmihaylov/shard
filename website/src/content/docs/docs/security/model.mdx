@@ -188,6 +188,7 @@ Put an HTTPS proxy or a tunnel in front of shard serve before any token crosses 
 
 - **A bad token never reaches the daemon.** `shard serve` answers `401` to a token that is forged, expired or revoked, before it opens the socket.
 - **Scopes limit the routes.** A request outside the token's scopes gets `403`, and so does a create that names a secret, a policy or a port forward the token has no scope for.
+- **A remote create never makes the host pull from a private address.** The daemon refuses every connection the pull makes to loopback, private, link-local and shared address space, after DNS and on every redirect, unless `--private-registry` opens that host. `--allowed-registry` narrows remote creates to the registries you name.
 - **A revoke takes effect at once.** The next request with the token gets `401`, and `shard serve` closes its open connections within a second.
 - **A token without `--duration` never expires.** Nothing rotates the signing key.
 

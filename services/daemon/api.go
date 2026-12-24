@@ -20,6 +20,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/kmsg"
 	"github.com/presmihaylov/shard/pkg/proxy"
+	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/pkg/size"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/broker"
@@ -39,6 +40,10 @@ type Config struct {
 	Out     io.Writer
 	// Insecure lists the registry hosts the daemon may reach over plaintext http. Every other host is https.
 	Insecure []string
+	// PrivateRegistries are the hosts a remote create may still pull from on a private address.
+	PrivateRegistries []string
+	// AllowedRegistries limits the registries a remote create may name; empty allows every one.
+	AllowedRegistries []string
 	// PullTimeout bounds one pull; zero is no bound.
 	PullTimeout time.Duration
 	// InitPath is the host path of the guest supervisor; empty on a Mac boots the linux one the daemon embeds.
@@ -385,6 +390,10 @@ func (l *lifecycle) create(ctx context.Context, req sandbox.CreateRequest) (mode
 
 	// A create outlives the request, so it runs under base and ends with the daemon, but reports to the caller's progress.
 	detached := image.WithProgress(l.base, image.ProgressFrom(ctx))
+	// The guard moves with it, so a remote caller's pull in the background still refuses a private address.
+	if registry.Guarded(ctx) {
+		detached = registry.WithGuard(detached)
+	}
 	// A create from a snapshot never pulls, so it has nothing to wait on in the background.
 	if req.Snapshot != "" {
 		sb, err := svc.Create(detached, req)
@@ -394,6 +403,11 @@ func (l *lifecycle) create(ctx context.Context, req sandbox.CreateRequest) (mode
 
 	images, err := l.deps.images()
 	if err != nil {
+		return models.Sandbox{}, nil, err
+	}
+
+	// Before the record exists, so a registry the daemon refuses answers the request and leaves nothing behind.
+	if err := images.Admit(ctx, req.Image); err != nil {
 		return models.Sandbox{}, nil, err
 	}
 

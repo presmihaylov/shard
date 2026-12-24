@@ -60,6 +60,8 @@ shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
 | `--provider <name>` | sandbox provider: gvisor, sysbox, runc, vz or firecracker |  |
 | `--timeout <duration>` | image download timeout | `30m` |
 | `--insecure-registry <host>` | allow HTTP for a registry; repeatable |  |
+| `--private-registry <host>` | let remote creates pull from a registry on a private address; repeatable |  |
+| `--allowed-registry <host>` | limit remote creates to images on a registry; repeatable |  |
 | `--log <path>` | daemon log file (macOS only) |  |
 | `--storage-size <size>` | size of a new Firecracker data image |  |
 | `--egress-allow-private <cidr>[,...]` | open a private range to policy rules that name it; repeatable |  |
@@ -76,6 +78,8 @@ The daemon manages local sandboxes and stays active until stopped. An existing d
 Sandboxes never reach private ranges by default. `--egress-allow-private` opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and \* never open it. Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked. With a private `--nameserver`, sandboxes resolve through the daemon.
 
 A pull stops at the first `--image-max` cap the image passes, and leaves nothing of it on disk. The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file. The file count also caps the length of every path together, at 256 bytes a file.
+
+A create through shard serve never pulls from a private address: loopback, RFC 1918, link-local, 100.64.0.0/10, unique-local or multicast. The check runs on every connection the pull makes, including token servers and redirects. `--private-registry` opens one host to it, a host:port only that port; an `--insecure-registry` host is open too. `--allowed-registry` limits those creates to images on the registries it names, and docker.io covers index.docker.io and registry-1.docker.io. A create on the daemon host itself pulls from any registry.
 
 Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
 

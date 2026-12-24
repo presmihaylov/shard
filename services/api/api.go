@@ -18,6 +18,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -586,8 +587,17 @@ func (h *Handler) createSandbox(ctx context.Context, in *createInput) (*rawReply
 
 	return &rawReply{Body: func(hctx huma.Context) {
 		r, w := humago.Unwrap(hctx)
-		h.create(w, r, in.Wait, req)
+		h.create(w, guardRemote(r), in.Wait, req)
 	}}, nil
+}
+
+// guardRemote marks a create the front forwarded, so its pull keeps to the daemon's registries and never reaches a private address.
+func guardRemote(r *http.Request) *http.Request {
+	if _, stamped := r.Context().Value(scopesKey{}).([]string); !stamped {
+		return r
+	}
+
+	return r.WithContext(registry.WithGuard(r.Context()))
 }
 
 // create answers the new record at once, or with wait once it leaves pending, streaming the pull when asked.
@@ -777,6 +787,7 @@ func classify(err error) (int, models.Code) {
 	var substrateTimeout *sandbox.SubstrateTimeoutError
 	var tooLarge *http.MaxBytesError
 	var scope *scopeError
+	var registryRefused *image.RegistryNotAllowedError
 	var fileNotFound *sandbox.FileNotFoundError
 	var notStarted *models.CommandNotStartedError
 	var fileInvalid *sandbox.FileInvalidError
@@ -792,7 +803,7 @@ func classify(err error) (int, models.Code) {
 	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
 	case errors.As(err, &cleanup):
 		return http.StatusInternalServerError, models.CodeInternal
-	case errors.As(err, &scope):
+	case errors.As(err, &scope), errors.As(err, &registryRefused):
 		return http.StatusForbidden, models.CodeForbidden
 	case errors.As(err, &tooLarge):
 		return http.StatusRequestEntityTooLarge, models.CodeBodyTooLarge
