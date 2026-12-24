@@ -624,3 +624,116 @@ func TestANewLogKeepsTheLogsUnderTheirBound(t *testing.T) {
 		t.Fatalf("lost = %v", got)
 	}
 }
+
+// A report decided on an older table never stops the follower a newer replay started: both reconcile under one lock.
+func TestAReportAndAReplayTogetherLeaveTheReplayedNameFollowed(t *testing.T) {
+	for i := range 50 {
+		dir := t.TempDir()
+		guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
+		h, _ := newHost(t, dir, guest.dial)
+		if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
+			t.Fatal(err)
+		}
+		state := supervisor.Message{
+			Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion,
+			Processes: []models.ProcessReport{*report("cron", 1, models.ProcessRunning), *report("web", 2, models.ProcessRunning)},
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if err := h.Report(report("cron", 1, models.ProcessRunning)); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			if err := h.Replay(state); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Wait()
+		if got := states(t, dir); !strings.Contains(got, "web:2:running") {
+			t.Fatalf("run %d: table = %q, want web", i, got)
+		}
+		await(t, "web to stay followed", func() bool { return guest.holding() == 1 })
+		h.Close()
+	}
+}
+
+// A new log waits for a follower the table let go of to leave, and is refused once every other name stays held, which loses the sandbox; no log goes past the bound.
+func TestANewLogNeedsRoomUnderTheBound(t *testing.T) {
+	dir := t.TempDir()
+	guest := &logsGuest{output: map[string]string{}, opens: map[string]int{}}
+	h, lost := newHost(t, dir, guest.dial)
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
+		t.Fatal(err)
+	}
+	// Runs the table has yet to hear of: their followers hold every name, and no report lets one go.
+	for i := range supervisor.MaxProcessLogs {
+		name := fmt.Sprintf("p%d", i)
+		guest.hold(name, name+" says hi\n")
+		h.Follow(name)
+	}
+	await(t, "every log to open", func() bool { return guest.holding() == supervisor.MaxProcessLogs })
+
+	guest.hold("late", "late says hi\n")
+	h.Follow("late")
+	err := awaitLost(t, lost)
+	if !strings.Contains(err.Error(), "make room for the log of process late") {
+		t.Fatalf("lost %v, want no room for late", err)
+	}
+	if logs := processLogs(t, dir); len(logs) != supervisor.MaxProcessLogs || slices.Contains(logs, supervisor.ProcessLogPath(dir, "late")) {
+		t.Fatalf("logs = %d, late among them: %v", len(logs), slices.Contains(logs, supervisor.ProcessLogPath(dir, "late")))
+	}
+
+	// A report lets go of every run the table does not hold, so their logs make room for the next new name.
+	guest.hold("later", "later says hi\n")
+	if err := h.Report(report("later", 1, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	awaitLog(t, supervisor.ProcessLogPath(dir, "later"), "later says hi\n")
+	if logs := processLogs(t, dir); len(logs) > supervisor.MaxProcessLogs {
+		t.Fatalf("the host keeps %d logs, past %d", len(logs), supervisor.MaxProcessLogs)
+	}
+}
+
+// A name whose log a rotation renamed counts toward the bound, and goes with the rest when it is the least recently written.
+func TestARotatedLogCountsTowardTheBound(t *testing.T) {
+	dir := t.TempDir()
+	logs := filepath.Join(dir, supervisor.ProcessLogs)
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	write := func(file string, at time.Time) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only its rotated file, as between a rotation's rename and its next open, and the oldest of all.
+	write(supervisor.ProcessLogPath(dir, "rotating")+".1", old)
+	for i := range supervisor.MaxProcessLogs - 1 {
+		write(supervisor.ProcessLogPath(dir, fmt.Sprintf("old%d", i)), old.Add(time.Duration(i+1)*time.Second))
+	}
+
+	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
+	h, lost := newHost(t, dir, guest.dial)
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(report("web", 1, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	awaitLog(t, supervisor.ProcessLogPath(dir, "web"), "web says hi\n")
+	if _, err := os.Stat(supervisor.ProcessLogPath(dir, "rotating") + ".1"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the rotated log is still there: %v", err)
+	}
+	if _, err := os.Stat(supervisor.ProcessLogPath(dir, "old0")); err != nil {
+		t.Fatalf("old0 went before the older rotated log: %v", err)
+	}
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v", got)
+	}
+}
