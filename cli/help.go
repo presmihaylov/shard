@@ -793,6 +793,7 @@ var helps = map[string]verbHelp{
 			{"--max-log-followers <n>", "log follows open at once, across all sandboxes", strconv.FormatInt(daemon.DefaultExecLimits().Followers, 10)},
 			{"--max-log-followers-per-sandbox <n>", "log follows one sandbox has open at once", strconv.FormatInt(daemon.DefaultExecLimits().FollowersPerSandbox, 10)},
 			{"--snapshot-max-total-size <size>", "most host disk all snapshots take together", shownBytes(daemon.DefaultSnapshotBudget)},
+			{"--autostart-workers <n>", "sandboxes a daemon start brings back at once; 1 starts them one by one", fmt.Sprintf("one per CPU, at most %d", daemon.DefaultAutostartWorkers)},
 		},
 		notes: []note{
 			para(

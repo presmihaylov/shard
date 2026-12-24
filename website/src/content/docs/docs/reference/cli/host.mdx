@@ -81,6 +81,7 @@ shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
 | `--max-log-followers <n>` | log follows open at once, across all sandboxes | `1024` |
 | `--max-log-followers-per-sandbox <n>` | log follows one sandbox has open at once | `64` |
 | `--snapshot-max-total-size <size>` | most host disk all snapshots take together | `100GiB` |
+| `--autostart-workers <n>` | sandboxes a daemon start brings back at once; 1 starts them one by one | `one per CPU, at most 8` |
 
 The daemon manages local sandboxes and stays active until stopped. An existing data directory must use its original provider. Use `shard info` to see the default provider for this host. A new Firecracker data image takes half the free space, at most 100GiB, unless `--storage-size` sets it. An existing one keeps its size, and the daemon refuses any other `--storage-size`. A snapshot create counts its source's disk bound against `--snapshot-max-total-size` and is refused if that could pass it; shard never removes a snapshot to make room.
 
