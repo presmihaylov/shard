@@ -64,19 +64,18 @@ func listen(root, group string) (_ net.Listener, _ fs.FileMode, _ string, err er
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("listen on %s: %w", path, err)
 	}
-	// The socket moves, so Close unlinks its final name instead of the one it was bound at.
-	bound.SetUnlinkOnClose(false)
-	listener := &movedListener{UnixListener: bound, path: path}
-
+	// Until the move, Close unlinks the staged name, so a failure leaves the bind directory empty.
 	mode, owner, err := restrictSocket(staged, root, group)
 	if err != nil {
-		return nil, 0, "", errors.Join(err, listener.Close())
+		return nil, 0, "", errors.Join(err, bound.Close())
 	}
 	if err := os.Rename(staged, path); err != nil {
-		return nil, 0, "", errors.Join(fmt.Errorf("move the socket to %s: %w", path, err), listener.Close())
+		return nil, 0, "", errors.Join(fmt.Errorf("move the socket to %s: %w", path, err), bound.Close())
 	}
+	// The socket moved, so Close unlinks its final name instead of the one it was bound at.
+	bound.SetUnlinkOnClose(false)
 
-	return listener, mode, owner, nil
+	return &movedListener{UnixListener: bound, path: path}, mode, owner, nil
 }
 
 // bindDir is short, so the staged socket path is no longer than the socket's own name under the root.

@@ -249,6 +249,24 @@ func TestListenClearsOnlyACrashedDaemonsBindDirectory(t *testing.T) {
 	})
 }
 
+// A failure before the move closes the socket at its staged name, so neither it nor the bind directory is left behind.
+func TestListenLeavesNothingWhenSettingTheModeFails(t *testing.T) {
+	root := shortRoot(t)
+	refused := errors.New("chown refused")
+	old := restrictSocket
+	t.Cleanup(func() { restrictSocket = old })
+	restrictSocket = func(string, string, string) (fs.FileMode, string, error) { return 0, "", refused }
+
+	if _, _, _, err := listen(root, "no-such-group-on-any-host"); !errors.Is(err, refused) {
+		t.Fatalf("listen = %v, want %v", err, refused)
+	}
+	for _, name := range []string{bindDir, SocketFile} {
+		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is left behind after the failure: %v", name, err)
+		}
+	}
+}
+
 func TestListenRemovesAStaleSocket(t *testing.T) {
 	root := shortRoot(t)
 	path := filepath.Join(root, SocketFile)
