@@ -78,6 +78,9 @@ type deps struct {
 	// floor and nameservers are the operator's egress settings, parsed once at start; zero is the default of each.
 	floor       network.Floor
 	nameservers []netip.Addr
+
+	// ports are the gateway ports held since before the reconcile.
+	ports heldPorts
 }
 
 // parseEgress checks the operator's egress settings and says in the log what they open.
@@ -423,19 +426,28 @@ func (d *deps) frontLocked() (front, error) {
 		return nil, err
 	}
 
-	return gatewayFront{address: hostNet.Gateway()}, nil
+	return gatewayFront{address: hostNet.Gateway(), held: &d.ports}, nil
 }
 
 // gatewayFront listens on the bridge gateway, which the bridge must carry first.
 type gatewayFront struct {
 	address netip.Addr
+	held    *heldPorts
 }
 
 func (f gatewayFront) ListenTCP(port uint16) (net.Listener, error) {
+	if ln, ok := f.held.takeTCP(port); ok {
+		return ln, nil
+	}
+
 	return net.Listen("tcp", netip.AddrPortFrom(f.address, port).String())
 }
 
 func (f gatewayFront) ListenPacket(port uint16) (net.PacketConn, error) {
+	if conn, ok := f.held.takeUDP(port); ok {
+		return conn, nil
+	}
+
 	return net.ListenPacket("udp", netip.AddrPortFrom(f.address, port).String())
 }
 

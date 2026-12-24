@@ -147,13 +147,22 @@ func Run(ctx context.Context, cfg Config) error {
 	tasks := []Task{apiTask{deps: d, lifecycle: life, process: self}, proxyTask{deps: d, up: proxyUp}, dnsTask{deps: d, up: dnsUp}, egressLogTailer{deps: d}, heldLogRotation{deps: d}, diskTrim{deps: d, interval: diskTrimInterval}, liveness{deps: d, lifecycle: life, interval: livenessInterval}, hostFirewall{deps: d, interval: firewallInterval, up: firewallUp}, processTick{deps: d, lifecycle: life, interval: processInterval}, hostPorts{deps: d, lifecycle: life, interval: portsInterval}, autostart{deps: d, lifecycle: life, after: []*gate{proxyUp, dnsUp, firewallUp}, wait: autostartWait}}
 	dmn := New(cfg.Root, cfg.Out, append(tasks, extra...)...)
 	// vz has no bridge, and a daemon that is not root cannot write the host's netfilter, so neither has the table to share.
-	if cfg.Provider != vzvm.Name && os.Geteuid() == 0 {
+	ownsHost := cfg.Provider != vzvm.Name && os.Geteuid() == 0
+	if ownsHost {
 		dmn = dmn.WithHostLock(HostLock)
 	}
 	// One registry, shared before any task runs, so process.Daemon reports the state supervise keeps.
 	d.states = dmn.states
 	// The background creates end under the locks, so no daemon on another root renders the host while one rolls back.
-	return dmn.WithReconciler(reconciler{deps: d, lifecycle: life}).WithDrain(life.wait).Run(ctx)
+	// The ports go back under the locks too, so the next daemon finds them free.
+	drain := func() {
+		life.wait()
+		if err := d.ports.release(); err != nil {
+			d.logger().Printf("give back the held ports: %v", err)
+		}
+	}
+
+	return dmn.WithReconciler(reconciler{deps: d, lifecycle: life, holdPorts: ownsHost}).WithDrain(drain).Run(ctx)
 }
 
 // reconciler checks the records against the substrate at start. An empty root needs no provider, so a
@@ -161,9 +170,16 @@ func Run(ctx context.Context, cfg Config) error {
 type reconciler struct {
 	deps      *deps
 	lifecycle *lifecycle
+	// holdPorts is set only under the host lock, which makes this the one daemon to serve the bridge.
+	holdPorts bool
 }
 
 func (r reconciler) Reconcile(ctx context.Context, report func(string)) error {
+	if r.holdPorts {
+		if err := r.deps.holdPorts(); err != nil {
+			return err
+		}
+	}
 	// Under the lock every exec scratch under the root is the last daemon's, and its drivers died with it.
 	if err := sweepExecs(filepath.Join(r.deps.cfg.Root, execDir), report); err != nil {
 		return err
