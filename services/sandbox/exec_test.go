@@ -1806,18 +1806,30 @@ func TestAnAwaitedExecPastTheBudgetGoesOnceItsFirstAttachEnds(t *testing.T) {
 	}
 }
 
-// An awaited exec nobody attaches to keeps its output only for the handoff, then the budget drops it on its own.
+// An awaited exec nobody attaches to keeps its output only for the handoff, then the budget drops it on its own, on
+// the pipe path and the terminal path alike.
 func TestAnAwaitedExecPastTheBudgetGoesWhenTheHandoffEnds(t *testing.T) {
-	svc, l := newService(t, &recorder{}, running(), func(cfg *sandbox.Config) { cfg.ExecOutputBudget = 1 })
-	svc.SetExecHandoff(50 * time.Millisecond)
-	l.provider.execOut = strings.Repeat("o", 10)
+	for _, tty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tty=%v", tty), func(t *testing.T) {
+			svc, l := newService(t, &recorder{}, running(), func(cfg *sandbox.Config) { cfg.ExecOutputBudget = 1 })
+			svc.SetExecHandoff(50 * time.Millisecond)
+			l.provider.serve = func(spec models.ExecSpec) (models.ExitStatus, error) {
+				spec.Report(42)
+				_, err := spec.Stdout.WriteString(strings.Repeat("o", 10))
+				// A macOS pty drops what the master has not read when the replica closes, so the copier gets a moment first.
+				time.Sleep(20 * time.Millisecond)
 
-	if _, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"echo"}, Attach: true}); err != nil {
-		t.Fatalf("CreateExec: %v", err)
-	}
-	waitForRunningExecs(t, svc, 0)
+				return models.ExitStatus{}, err
+			}
 
-	if got := waitForExecCount(t, svc, "sandbox1", 0); got != 0 {
-		t.Errorf("the sandbox keeps %d exited execs past a 1 byte budget after the handoff, want 0", got)
+			if _, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"echo"}, Attach: true, TTY: tty}); err != nil {
+				t.Fatalf("CreateExec: %v", err)
+			}
+			waitForRunningExecs(t, svc, 0)
+
+			if got := waitForExecCount(t, svc, "sandbox1", 0); got != 0 {
+				t.Errorf("the sandbox keeps %d exited execs past a 1 byte budget after the handoff, want 0", got)
+			}
+		})
 	}
 }

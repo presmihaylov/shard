@@ -998,9 +998,14 @@ func (s *Service) endPipes(session *execSession, stdin *os.File, exit models.Exi
 		stdinErr = errors.Join(session.closeStdin(), stdin.Close())
 	}
 
-	combined := errors.Join(err, stdinErr)
-	session.settleBuffer(combined)
-	session.setResult(exit, combined)
+	s.endExec(session, exit, errors.Join(err, stdinErr))
+}
+
+// endExec is where every exec ends, pipes or terminal: it settles the output, records the exit, runs the budgets, and
+// for an exec still owed its first attach, runs the output budget again once the handoff is over.
+func (s *Service) endExec(session *execSession, exit models.ExitStatus, err error) {
+	session.settleBuffer(err)
+	session.setResult(exit, err)
 	// Cap on exit too, so execs that exit with no following create still settle at the retained cap.
 	s.capExitedExecs(session.sandboxID)
 	if session.awaited.Load() {
@@ -1034,10 +1039,7 @@ func (s *Service) runTerminal(ctx context.Context, id string, session *execSessi
 
 	masterErr := session.closeTerminalMaster()
 
-	combined := errors.Join(execErr, closeErr, drainErr, masterErr)
-	session.settleBuffer(combined)
-	session.setResult(exit, combined)
-	s.capExitedExecs(id)
+	s.endExec(session, exit, errors.Join(execErr, closeErr, drainErr, masterErr))
 }
 
 // drain waits for the output copiers while output still moves or a write waits on a client; ended is false once a whole budget passed with neither.
