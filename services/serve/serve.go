@@ -164,6 +164,8 @@ func Run(ctx context.Context, cfg Config) error {
 		server.log.Printf("serve: a connection from %s must open with a PROXY protocol header, and counts as the client it names", strings.Join(cfg.TrustedProxies, ", "))
 	}
 
+	go capLog(ctx, cfg.Out, logCap, logCapEvery, server.log)
+
 	return server.Serve(ctx, listener)
 }
 
