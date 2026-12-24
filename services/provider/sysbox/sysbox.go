@@ -116,6 +116,7 @@ func (p *Provider) Create(ctx context.Context, spec models.SandboxSpec) error {
 		return errors.Join(err, existing.Unmount())
 	}
 
+	b.Userns = Userns
 	if err := b.Mount(spec.RootFS); err != nil {
 		return errors.Join(err, b.Unmount())
 	}
@@ -271,6 +272,8 @@ func (p *Provider) recreate(ctx context.Context, id, dir string, b bundle.Bundle
 		return fmt.Errorf("sweep the cgroup of sandbox %s: %w", id, err)
 	}
 
+	// The mount gives the layer its guest owners back, which sysbox-mgr never did if the host went down under the sandbox.
+	b.Userns = Userns
 	if err := b.Mount(rt.RootFS); err != nil {
 		return err
 	}
