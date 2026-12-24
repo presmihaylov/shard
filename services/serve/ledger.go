@@ -384,6 +384,14 @@ func (l *ledger) refresh() (err error) {
 	return nil
 }
 
+// entries is one consistent view of the ledger: a refresh replaces the map and never writes into it.
+func (l *ledger) entries() map[string]ledgerEntry {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	return l.byJTI
+}
+
 // lookup answers the record for jti and whether the ledger holds it.
 func (l *ledger) lookup(jti string) (ledgerEntry, bool) {
 	l.mu.RLock()

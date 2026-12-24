@@ -109,6 +109,7 @@ const codeStatus: ReadonlyMap<string, number> = new Map([
   ["body_too_large", 413],
   ["unauthorized", 401],
   ["forbidden", 403],
+  ["connection_limit", 429],
   ["not_found", 404],
   ["sandbox_not_running", 409],
   ["sandbox_not_stopped", 409],
