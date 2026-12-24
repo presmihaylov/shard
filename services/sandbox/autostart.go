@@ -38,6 +38,10 @@ func (s *Service) autostartAll(ctx context.Context, owed []models.Sandbox, repor
 	for range workers {
 		wg.Go(func() {
 			for i := range next {
+				// select picks at random between a free worker and the cancel, so the worker checks again.
+				if ctx.Err() != nil {
+					continue
+				}
 				reached[i] = true
 				if err := one(ctx, owed[i].ID, report); err != nil {
 					errs[i] = fmt.Errorf("sandbox %s: %w", nameOf(owed[i].ID, owed[i]), err)

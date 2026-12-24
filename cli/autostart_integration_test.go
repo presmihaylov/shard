@@ -21,6 +21,9 @@ const autostartFleet = 24
 // autostartBudget covers 24 sysbox starts four at a time on a slow box.
 const autostartBudget = 5 * time.Minute
 
+// firstPacket is the process every sandbox runs: its first act dials out past the proxy and notes whether it got through.
+const firstPacket = "if nc -w 3 1.1.1.1 853 </dev/null; then echo open; else echo shut; fi >/first-packet; exec sleep 1000000"
+
 // TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy restarts the daemon over 24 stopped sandboxes,
 // which it starts several at once, and checks that each came back with what it had.
 func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *testing.T) {
@@ -60,7 +63,7 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 		if i%2 == 0 {
 			create = []string{"--policy", "autostart-deny"}
 		}
-		id := runDetachedWith(t, app, out, create, []string{"--restart", "always"}, "sleep", "1000000")
+		id := runDetachedWith(t, app, out, create, []string{"--restart", "always"}, "sh", "-c", firstPacket)
 		guest(t, app, out, id, "sh", "-c", "touch /mine && chown 65534:65534 /mine")
 		if err := app.Run(t.Context(), []string{"stop", id}); err != nil {
 			t.Fatalf("stop %s: %v", id, err)
@@ -72,6 +75,16 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 
 	if err := d.halt(); err != nil {
 		t.Fatalf("halt the daemon: %v", err)
+	}
+	// A daemon stopped while its start brings the fleet back must go down cleanly and leave nothing the next one cannot start.
+	cut, err := daemonOver(d.root)
+	if err != nil {
+		t.Fatalf("serve the root again: %v", err)
+	}
+	d = cut
+	awaitLogged(t, d, "started as the daemon came up")
+	if err := d.halt(); err != nil {
+		t.Fatalf("halt the daemon in the middle of its autostart: %v", err)
 	}
 	began := time.Now()
 	resumed, err := daemonOver(d.root)
@@ -93,6 +106,7 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 		t.Fatalf("nft list table inet shard: %v: %s", err, ruleset)
 	}
 	var addresses []string
+	opened := 0
 	for _, id := range ids {
 		sb, was := record(t, app, id), before[id]
 		address := sb.Address.Addr().String()
@@ -106,10 +120,21 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 		if got := guest(t, app, out, id, "ip", "-4", "-o", "addr"); !strings.Contains(got, " "+address+"/") {
 			t.Errorf("sandbox %s has %q, want its address %s", id, got, address)
 		}
+		probe := guest(t, app, out, id, "cat", "/first-packet")
+		if sb.Policy != "" && probe != "shut" {
+			t.Errorf("sandbox %s under a deny-all policy got its first packet out: %q", id, probe)
+		}
+		if sb.Policy == "" {
+			opened += strings.Count(probe, "open")
+		}
 		jump := "ip saddr " + address + " jump "
 		if has := strings.Contains(string(ruleset), jump); has != (sb.Policy != "") {
 			t.Errorf("sandbox %s under policy %q: its policy chain is in the ruleset %t, want %t", id, sb.Policy, has, sb.Policy != "")
 		}
+	}
+	// Without one sandbox getting out, the shut ones would say nothing about the policy.
+	if opened == 0 {
+		t.Error("no sandbox without a policy got its first packet out, so the probe proves nothing")
 	}
 	slices.Sort(addresses)
 	if len(slices.Compact(addresses)) != autostartFleet {
