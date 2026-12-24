@@ -15,15 +15,15 @@ Connect to `shard serve` on a server.
 <TabItem label="TypeScript">
 
 ```ts
-new Shard(options?: { remote?: string; apiKey?: string; caFile?: string })
+new Shard(options?: { remote?: string; apiKey?: string; caFile?: string; maxResponseBytes?: number })
 ```
 
 </TabItem>
 <TabItem label="Python">
 
 ```python
-Shard(remote=None, api_key=None, *, ca_file=None, timeout=60)
-AsyncShard(remote=None, api_key=None, *, ca_file=None, timeout=60)
+Shard(remote=None, api_key=None, *, ca_file=None, timeout=60, max_response_bytes=67108864)
+AsyncShard(remote=None, api_key=None, *, ca_file=None, timeout=60, max_response_bytes=67108864)
 ```
 
 </TabItem>
@@ -64,6 +64,7 @@ other = Shard(remote="https://shard.example.com", api_key=os.environ["MY_SHARD_K
 | `apiKey` | `api_key` | `SHARD_API_KEY` | API key |
 | `caFile` | `ca_file` | `SHARD_CA_FILE` | PEM file of the CA that signed the server's certificate, for an `https` remote only |
 | | `timeout` | | seconds each plain request waits for the server; 60 by default, `None` removes the bound |
+| `maxResponseBytes` | `max_response_bytes` | | most bytes of one answer the SDK holds in memory, such as a `files.read`; 64 MiB by default. Past it the call raises `ResponseTooLargeError`. Downloads stream to disk and have no such bound |
 
 Each option left out is read from its environment variable. The SDK talks to `shard serve` on your server, never to the daemon's local socket, and it ignores the connection that `shard setup` saves.
 

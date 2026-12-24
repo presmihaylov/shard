@@ -23,7 +23,7 @@ from .._generated.api.files import delete_file, list_dir, make_dir, read_file, s
 from .._generated.types import UNSET, File
 from .._types import FileEntry, FileInfo, file_entry, file_info
 from .._wire import path as route
-from ..errors import APIError, ProtocolError, UnknownLengthError
+from ..errors import APIError, ProtocolError, ResponseTooLargeError, UnknownLengthError
 from . import _backend
 from ._transport import CHUNK, Transport, body
 
@@ -98,6 +98,8 @@ class Files:
                 models.EntriesResponse,
                 lambda: list_dir.sync_detailed(self._sandbox, client=self._transport.api, path=path),
             )
+        except ResponseTooLargeError:
+            raise
         except ProtocolError:
             # The daemon closes the JSON only once the guest sent every entry, so a cut listing never parses.
             raise ProtocolError(f"the daemon cut the listing of {path} short") from None

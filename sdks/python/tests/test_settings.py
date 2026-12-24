@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import tracemalloc
 import warnings
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from useshards import AsyncShard, Shard
 from useshards._capture import OutputCapture
-from useshards._config import PLAIN_WARNING, resolve
+from useshards._config import DEFAULT_MAX_RESPONSE_BYTES, PLAIN_WARNING, resolve
 from useshards._wire import STDERR, STDOUT
 from useshards.errors import (
     APIError,
@@ -208,3 +210,39 @@ def test_capture_off_and_refused() -> None:
     assert capture.output() == (b"", b"")
     with pytest.raises(ValueError, match="0 or more"):
         OutputCapture(-1)
+
+
+def test_capture_holds_the_bytes_kept_not_a_flood_of_chunks() -> None:
+    tracemalloc.start()
+    try:
+        capture = OutputCapture(8 * 1024 * 1024)
+        for i in range(300_000):
+            capture.add(STDOUT if i % 2 == 0 else STDERR, bytes([i % 256]))
+        held, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # A tuple and a bytes object per chunk would hold about 30 MB.
+    assert held < 8 * 1024 * 1024, f"the capture holds {held} bytes"
+    out, err = capture.output()
+    assert (len(out), len(err), out[1], err[1]) == (150_000, 150_000, 2, 3)
+
+
+def test_capture_keeps_exactly_the_newest_bytes_over_many_chunks() -> None:
+    capture = OutputCapture(70_000)
+    sent = b""
+    for i in range(3000):
+        chunk = bytes([97 + i % 26]) * (1 + (i * 7919) % 200)
+        sent += chunk
+        capture.add(STDOUT, chunk)
+    assert capture.output() == (sent[-70_000:], b"")
+
+
+def test_max_response_bytes_takes_a_whole_number_of_1_or_more() -> None:
+    assert resolve(None, None, None, env=ENV).max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES == 64 * 1024 * 1024
+    assert resolve(None, None, None, env=ENV, max_response_bytes=1).max_response_bytes == 1
+    refused: list[Any] = [0, -1, 1.5, True, "1"]
+    for value in refused:
+        with pytest.raises(ConfigurationError, match="^max_response_bytes must be a whole number of 1 or more$"):
+            resolve(None, None, None, env=ENV, max_response_bytes=value)
+    with pytest.raises(ConfigurationError, match="max_response_bytes"):
+        Shard("https://shard.example.com", "k", max_response_bytes=0)

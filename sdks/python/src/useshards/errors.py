@@ -45,6 +45,16 @@ class ProtocolError(ShardError):
     """The daemon answered something the SDK cannot read."""
 
 
+class ResponseTooLargeError(ProtocolError):
+    """An answer past max_response_bytes, which the SDK stops reading; files.download streams a file of any size."""
+
+    def __init__(self, what: str, limit: int) -> None:
+        super().__init__(
+            f"{what}: the answer runs past the {limit} bytes max_response_bytes lets the SDK hold in memory"
+        )
+        self.limit = limit
+
+
 class UnknownLengthError(ShardError):
     """An upload whose size is unknown, or whose source changed size while it was sent; the daemon refuses a body
     without a Content-Length."""

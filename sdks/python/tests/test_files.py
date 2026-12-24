@@ -20,7 +20,14 @@ from useshards._async._transport import AsyncTransport
 from useshards._config import Settings
 from useshards._sync._files import Files
 from useshards._sync._transport import CHUNK, Transport
-from useshards.errors import ConflictError, NotFoundError, ProtocolError, ShardConnectionError, UnknownLengthError
+from useshards.errors import (
+    ConflictError,
+    NotFoundError,
+    ProtocolError,
+    ResponseTooLargeError,
+    ShardConnectionError,
+    UnknownLengthError,
+)
 
 BASE = "http://shard.test"
 STAT = {"type": "file", "size": 5, "mode": 0o640, "uid": 0, "gid": 0, "mtime": "2026-10-04T10:00:00.123456789Z"}
@@ -203,6 +210,71 @@ def test_download_refused(tmp_path: Path) -> None:
     with pytest.raises(NotFoundError, match="no such file"):
         files(Daemon(answer)).download("/tmp/f", tmp_path / "down.bin")
     assert list(tmp_path.iterdir()) == []
+
+
+class Pieces(httpx.SyncByteStream):
+    """A chunked body, which declares no length up front."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield from self._chunks
+
+
+def test_an_answer_read_whole_stops_past_max_response_bytes() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = request.url.params["body"].encode()
+        if "chunked" in request.url.params:
+            return httpx.Response(200, stream=Pieces([body[:3], body[3:]]))
+        return httpx.Response(int(request.url.params.get("status", 200)), content=body)
+
+    settings = Settings(base_url=BASE, api_key="k", verify=True, max_response_bytes=4)
+    transport = Transport(settings, 5.0, httpx.MockTransport(answer))
+    over = ResponseTooLargeError
+    assert transport.http.get("/f", params={"body": "four"}).content == b"four"
+    assert transport.http.get("/f", params={"body": "abc", "chunked": "1"}).content == b"abc"
+    with pytest.raises(over, match="^GET /f: the answer runs past the 4 bytes max_response_bytes") as caught:
+        transport.http.get("/f", params={"body": "hello"})
+    assert caught.value.limit == 4
+    with pytest.raises(over):
+        transport.http.get("/f", params={"body": "hello", "chunked": "1"})
+    with pytest.raises(over):
+        transport.http.get("/f", params={"body": "a long refusal", "status": "500"})
+
+
+def test_read_and_list_stop_past_max_response_bytes_and_a_stat_or_download_does_not(tmp_path: Path) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/ls"):
+            return httpx.Response(200, json={"entries": []})
+        if request.method == "HEAD":
+            # A HEAD declares the length of the body it leaves out.
+            return httpx.Response(200, headers={"X-Shard-Stat": json.dumps(STAT), "Content-Length": "5"})
+        return httpx.Response(200, headers={"X-Shard-Stat": json.dumps(STAT)}, stream=Pieces([b"by", b"tes"]))
+
+    settings = Settings(base_url=BASE, api_key="k", verify=True, max_response_bytes=4)
+    small = Files(Transport(settings, 5.0, httpx.MockTransport(answer)), "sb")
+    with pytest.raises(ResponseTooLargeError):
+        small.read("/tmp/f")
+    with pytest.raises(ResponseTooLargeError):
+        small.list("/tmp")
+    assert small.stat("/tmp/f").type == "file"
+    small.download("/tmp/f", tmp_path / "down.bin")
+    assert (tmp_path / "down.bin").read_bytes() == b"bytes"
+
+
+def test_async_read_stops_past_max_response_bytes() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=Chunks([b"by", b"tes"]))
+
+    async def run() -> None:
+        settings = Settings(base_url=BASE, api_key="k", verify=True, max_response_bytes=4)
+        transport = AsyncTransport(settings, 5.0, httpx.MockTransport(answer))
+        with pytest.raises(ResponseTooLargeError):
+            await AsyncFiles(transport, "sb").read("/tmp/f")
+        await transport.aclose()
+
+    asyncio.run(run())
 
 
 def test_stat_names_the_path_a_head_cannot() -> None:

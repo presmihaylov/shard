@@ -314,3 +314,76 @@ def test_unreadable_tar(tmp_path: Path) -> None:
     dst.mkdir()
     with pytest.raises(ProtocolError, match="cannot read"):
         _archive.unpack(io.BytesIO(b"not a tar" * 100), str(dst), "top")
+
+
+def raw(kind: bytes, data: bytes = b"", name: str = "meta") -> bytes:
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.size = len(data)
+    return info.tobuf(tarfile.USTAR_FORMAT) + data + bytes(-len(data) % tarfile.BLOCKSIZE)
+
+
+def record(key: str, value: str) -> bytes:
+    body = f" {key}={value}\n"
+    length = len(body) + 1
+    while len(f"{length}{body}") != length:
+        length += 1
+    return f"{length}{body}".encode()
+
+
+def stream(*parts: bytes) -> io.BytesIO:
+    return io.BytesIO(raw(tarfile.DIRTYPE, name="top") + b"".join(parts) + bytes(2 * tarfile.BLOCKSIZE))
+
+
+PAX = raw(tarfile.XHDTYPE, record("comment", "c" * (600 << 10)))
+GLOBAL = raw(tarfile.XGLTYPE, record("comment", "g" * (600 << 10)))
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [PAX, PAX, raw(tarfile.REGTYPE, b"x", "top/a")],
+        [GLOBAL, raw(tarfile.REGTYPE, b"x", "top/a"), GLOBAL, raw(tarfile.REGTYPE, b"y", "top/b")],
+        [*[raw(tarfile.GNUTYPE_LONGNAME, b"top/a\0")] * 17, raw(tarfile.REGTYPE, b"x", "top/a")],
+    ],
+    ids=["one entry's headers", "global headers across entries", "a chain of headers"],
+)
+def test_extended_headers_past_their_bound_refused(tmp_path: Path, parts: list[bytes]) -> None:
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    with pytest.raises(ProtocolError, match="extended headers"):
+        _archive.unpack(stream(*parts), str(dst), "top")
+
+
+def test_extended_headers_within_their_bound_per_entry(tmp_path: Path) -> None:
+    long = raw(tarfile.GNUTYPE_LONGNAME, b"top/" + b"n" * 200 + b"\0")
+    dst = unpacked(tmp_path, stream(PAX, raw(tarfile.REGTYPE, b"x", "top/a"), PAX, long, raw(tarfile.REGTYPE, b"y")))
+    assert sorted(p.name for p in dst.iterdir()) == ["a", "n" * 200]
+
+
+def test_a_huge_extended_header_refused_before_it_is_read(tmp_path: Path) -> None:
+    header = bytearray(raw(tarfile.XHDTYPE))
+    header[124:136] = b"%011o\0" % (1 << 32)
+    header[148:156] = b"        "
+    header[148:156] = b"%06o\0 " % sum(header)
+    dst = tmp_path / "dst"
+    dst.mkdir()
+    with pytest.raises(ProtocolError, match="extended headers"):
+        _archive.unpack(stream(bytes(header)), str(dst), "top")
+
+
+def test_gnu_sparse_refused(tmp_path: Path) -> None:
+    refused(tmp_path, stream(raw(tarfile.GNUTYPE_SPARSE, b"", "top/s")), "GNU sparse")
+
+
+def test_an_unpack_holds_one_entry_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    held: list[int] = []
+    read = _archive._Tar.next
+
+    def next(self: _archive._Tar) -> tarfile.TarInfo | None:
+        held.append(len(self.members))
+        return read(self)
+
+    monkeypatch.setattr(_archive._Tar, "next", next)
+    unpacked(tmp_path, top(*(entry(f"top/{i}", data=b"x") for i in range(50))))
+    assert max(held) <= 1

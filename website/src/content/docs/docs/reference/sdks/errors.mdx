@@ -63,6 +63,7 @@ Both SDKs export the same classes from `useshards`. Every error from the server,
 | `ConfigurationError` | The constructor raises it when a setting is missing or refused. The message never shows the API key. | |
 | `ShardConnectionError` | The server is not reachable, it did not answer in time, or a stream ended before the command did. | |
 | `ProtocolError` | The server sent an answer the SDK cannot read. | |
+| `ResponseTooLargeError` | A subclass of `ProtocolError`: an answer the SDK reads into memory, such as a `files.read`, ran past the client's `maxResponseBytes` (Python `max_response_bytes`). | `limit` |
 | `CommandNotStartedError` | The command never ran. | TS `exitCode`, `reason`. Python `exit_code`, `reason`. |
 | `APIError` | The server refused the request. | `status`, `code`, `holders`, and the daemon's message: TS `detail`, Python `message`. |
 | `UnknownLengthError` | The size of an upload is not known before it starts, for example because the file is not a regular file, or the source changed size while it was sent. In Python, pass `size=` to `files.write()` when you write a stream. | |
