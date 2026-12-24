@@ -75,6 +75,11 @@ shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
 | `--max-forward-conns <n>` | connections all port forwards hold at once | `4096` |
 | `--max-forward-conns-per-port <n>` | connections one forwarded host port holds at once | `512` |
 | `--forward-idle-timeout <duration>` | close a forwarded connection that carries no byte for this long | `off` |
+| `--max-execs <n>` | execs run at once across all sandboxes; file operations have a pool of the same size | `512` |
+| `--max-execs-per-sandbox <n>` | execs one sandbox runs at once; file operations have a pool of the same size | `32` |
+| `--exec-output-budget <size>` | output that exited execs keep, across all sandboxes | `1GiB` |
+| `--max-log-followers <n>` | log follows open at once, across all sandboxes | `1024` |
+| `--max-log-followers-per-sandbox <n>` | log follows one sandbox has open at once | `64` |
 
 The daemon manages local sandboxes and stays active until stopped. An existing data directory must use its original provider. Use `shard info` to see the default provider for this host. A new Firecracker data image takes half the free space, at most 100GiB, unless `--storage-size` sets it. An existing one keeps its size, and the daemon refuses any other `--storage-size`.
 
@@ -85,6 +90,8 @@ Sandboxes never reach private ranges by default. `--egress-allow-private` opens 
 A pull stops at the first `--image-max` cap the image passes, and leaves nothing of it on disk. The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file. The file count also caps the length of every path together, at 256 bytes a file.
 
 A create through shard serve never pulls from a private address: loopback, RFC 1918, link-local, 100.64.0.0/10, unique-local or multicast. The check runs on every connection the pull makes, including token servers and redirects. `--private-registry` opens one host to it, a host:port only that port; an `--insecure-registry` host is open too. `--allowed-registry` limits those creates to images on the registries it names, and docker.io covers index.docker.io and registry-1.docker.io. A create on the daemon host itself pulls from any registry.
+
+An exec or a log follow past its cap answers 429 and names the flag that sets it; nothing running is ended to make room. Once exited execs keep more output than `--exec-output-budget`, the oldest is dropped as if deleted; one created to be attached keeps its output for a minute or until that attach. Output a process the command left behind keeps open is cut 2s after the last byte moved, and stderr says so.
 
 Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
 

@@ -1,6 +1,9 @@
 package sandbox
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // ExitedExecCap exposes the retention cap to the external test package, so a test pins to the real value.
 const ExitedExecCap = exitedExecCap
@@ -48,8 +51,8 @@ func (s *Service) ExecsHeld(id string) int {
 
 // The running-exec bounds, so a test pins to the real values.
 const (
-	MaxRunningExecsPerSandbox = maxRunningExecsPerSandbox
-	MaxRunningExecs           = maxRunningExecs
+	MaxRunningExecsPerSandbox = DefaultMaxExecsPerSandbox
+	MaxRunningExecs           = DefaultMaxExecs
 )
 
 // AdmitExec takes a running slot as a create does, so a test fills the daemon bound with sandboxes the fake repository does not hold.
@@ -63,8 +66,17 @@ func (s *Service) RunningExecs(id string) (int, int) {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 
-	return s.running[id], s.runningAll
+	return s.execSlots.per[id], s.execSlots.all
 }
+
+// AdmitFile takes a file operation slot as a write does.
+func (s *Service) AdmitFile(id string) error { return s.takeFile(false)(context.Background(), id, id) }
+
+// ReleaseFile frees a slot that AdmitFile took.
+func (s *Service) ReleaseFile(id string) { s.releaseFile(id) }
 
 // OOMBackoff exposes the wait after a kill in a row, so a test pins the doubling and the cap.
 var OOMBackoff = oomBackoff
+
+// SetExecHandoff shortens how long an awaited exec keeps its output; call it before any exec.
+func (s *Service) SetExecHandoff(d time.Duration) { s.handoff = d }

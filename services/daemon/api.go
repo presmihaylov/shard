@@ -63,6 +63,24 @@ type Config struct {
 	ImageLimits ImageLimits
 	// ForwardLimits caps the connections the port forwards hold; zero fields are the defaults.
 	ForwardLimits ForwardLimits
+	// ExecLimits caps the execs, the output exited ones keep and the log follows; a zero field keeps its DefaultExecLimits value.
+	ExecLimits ExecLimits
+}
+
+// ExecLimits are the caps on what callers hold of the daemon through execs and log follows, named here so the CLI sets them without reaching into those layers.
+type ExecLimits struct {
+	Execs, ExecsPerSandbox int64
+	// ExecOutput is the output, in bytes, that exited execs keep across every sandbox.
+	ExecOutput                     int64
+	Followers, FollowersPerSandbox int64
+}
+
+// DefaultExecLimits is what the daemon holds when no flag sets a cap.
+func DefaultExecLimits() ExecLimits {
+	return ExecLimits{
+		Execs: sandbox.DefaultMaxExecs, ExecsPerSandbox: sandbox.DefaultMaxExecsPerSandbox, ExecOutput: sandbox.DefaultExecOutputBudget,
+		Followers: api.DefaultMaxFollowers, FollowersPerSandbox: api.DefaultMaxFollowersPerSandbox,
+	}
 }
 
 // ImageLimits are the caps of one pull, named here so the CLI sets them without reaching into the image layer.
@@ -312,7 +330,7 @@ func (t apiTask) Run(ctx context.Context) error {
 	}
 	log.New(cfg.Out, "", log.LstdFlags).Printf("api listening on %s, mode %04o, %s", filepath.Join(cfg.Root, api.SocketFile), mode, owner)
 
-	handler := api.NewHandler(cfg.Version, t.process, repo, enforcer, t.lifecycle, stores, decisions, t.deps.redact, cfg.Out)
+	handler := api.NewHandler(cfg.Version, t.process, repo, enforcer, t.lifecycle, stores, decisions, t.deps.redact, cfg.Out, api.WithFollowLimits(int(cfg.ExecLimits.FollowersPerSandbox), int(cfg.ExecLimits.Followers)))
 
 	return api.Serve(ctx, listener, handler)
 }

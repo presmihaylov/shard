@@ -71,7 +71,7 @@ func (s *Service) StatFile(ctx context.Context, ref, guestPath string) (models.F
 		return models.FileStat{}, err
 	}
 
-	conn, err := s.openFiles(ctx, ref, "")
+	conn, err := s.openFiles(ctx, ref, "", true)
 	if err != nil {
 		return models.FileStat{}, err
 	}
@@ -87,7 +87,7 @@ func (s *Service) ReadFile(ctx context.Context, ref, guestPath string) (models.F
 		return models.FileStat{}, nil, err
 	}
 
-	conn, err := s.openFiles(ctx, ref, "")
+	conn, err := s.openFiles(ctx, ref, "", false)
 	if err != nil {
 		return models.FileStat{}, nil, err
 	}
@@ -130,7 +130,7 @@ func (s *Service) WriteFile(ctx context.Context, ref string, req FileWrite, src 
 		cancel()
 	}()
 
-	conn, err := s.openFiles(execCtx, ref, req.User)
+	conn, err := s.openFiles(execCtx, ref, req.User, false)
 	if err != nil {
 		return err
 	}
@@ -161,7 +161,7 @@ func (s *Service) ReadArchive(ctx context.Context, ref, guestPath string) (model
 		return models.FileStat{}, nil, err
 	}
 
-	conn, err := s.openFiles(ctx, ref, "")
+	conn, err := s.openFiles(ctx, ref, "", false)
 	if err != nil {
 		return models.FileStat{}, nil, err
 	}
@@ -180,7 +180,7 @@ func (s *Service) WriteArchive(ctx context.Context, ref string, req ArchiveWrite
 		return err
 	}
 
-	conn, err := s.openFiles(ctx, ref, req.User)
+	conn, err := s.openFiles(ctx, ref, req.User, false)
 	if err != nil {
 		return err
 	}
@@ -196,7 +196,7 @@ func (s *Service) ListDir(ctx context.Context, ref, guestPath string) (Listing, 
 		return nil, err
 	}
 
-	conn, err := s.openFiles(ctx, ref, "")
+	conn, err := s.openFiles(ctx, ref, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +228,7 @@ func (s *Service) MakeDir(ctx context.Context, ref string, req MkdirRequest) err
 		return err
 	}
 
-	conn, err := s.openFiles(ctx, ref, req.User)
+	conn, err := s.openFiles(ctx, ref, req.User, false)
 	if err != nil {
 		return err
 	}
@@ -263,7 +263,7 @@ func (s *Service) DeleteFile(ctx context.Context, ref, guestPath string, recursi
 		return &RequestError{Err: fmt.Errorf("a delete of %q would remove every file in the sandbox; name a path under it", guestPath)}
 	}
 
-	conn, err := s.openFiles(ctx, ref, "")
+	conn, err := s.openFiles(ctx, ref, "", false)
 	if err != nil {
 		return err
 	}
@@ -274,16 +274,20 @@ func (s *Service) DeleteFile(ctx context.Context, ref, guestPath string, recursi
 }
 
 // openFiles starts one files exec in a running sandbox, as user; every provider runs the same shard-init mode.
-func (s *Service) openFiles(ctx context.Context, ref, user string) (supervisor.FilesConn, error) {
-	id, _, err := s.readyForExec(ctx, ref)
+// A stat waits for a slot rather than be refused.
+func (s *Service) openFiles(ctx context.Context, ref, user string, wait bool) (supervisor.FilesConn, error) {
+	id, _, err := s.admitReady(ctx, ref, s.takeFile(wait), s.releaseFile)
 	if err != nil {
 		return nil, err
 	}
 
+	// The slot frees once the files exec's command ends.
 	conn, err := supervisor.OpenFiles(ctx, func(ctx context.Context, spec models.ExecSpec) (models.ExitStatus, error) {
+		defer s.releaseFile(id)
 		return s.cfg.Provider.Exec(ctx, id, spec)
 	}, user)
 	if err != nil {
+		s.releaseFile(id)
 		return nil, fmt.Errorf("sandbox %s: %w", id, err)
 	}
 

@@ -787,6 +787,11 @@ var helps = map[string]verbHelp{
 			{"--max-forward-conns <n>", "connections all port forwards hold at once", strconv.Itoa(daemon.DefaultForwardLimits().MaxConns)},
 			{"--max-forward-conns-per-port <n>", "connections one forwarded host port holds at once", strconv.Itoa(daemon.DefaultForwardLimits().MaxConnsPerPort)},
 			{"--forward-idle-timeout <duration>", "close a forwarded connection that carries no byte for this long", "off"},
+			{"--max-execs <n>", "execs run at once across all sandboxes; file operations have a pool of the same size", strconv.FormatInt(daemon.DefaultExecLimits().Execs, 10)},
+			{"--max-execs-per-sandbox <n>", "execs one sandbox runs at once; file operations have a pool of the same size", strconv.FormatInt(daemon.DefaultExecLimits().ExecsPerSandbox, 10)},
+			{"--exec-output-budget <size>", "output that exited execs keep, across all sandboxes", shownBytes(daemon.DefaultExecLimits().ExecOutput)},
+			{"--max-log-followers <n>", "log follows open at once, across all sandboxes", strconv.FormatInt(daemon.DefaultExecLimits().Followers, 10)},
+			{"--max-log-followers-per-sandbox <n>", "log follows one sandbox has open at once", strconv.FormatInt(daemon.DefaultExecLimits().FollowersPerSandbox, 10)},
 		},
 		notes: []note{
 			para(
@@ -816,6 +821,11 @@ var helps = map[string]verbHelp{
 				"--private-registry opens one host to it, a host:port only that port; an --insecure-registry host is open too.",
 				"--allowed-registry limits those creates to images on the registries it names, and docker.io covers index.docker.io and registry-1.docker.io.",
 				"A create on the daemon host itself pulls from any registry.",
+			),
+			para(
+				"An exec or a log follow past its cap answers 429 and names the flag that sets it; nothing running is ended to make room.",
+				"Once exited execs keep more output than --exec-output-budget, the oldest is dropped as if deleted; one created to be attached keeps its output for a minute or until that attach.",
+				"Output a process the command left behind keeps open is cut 2s after the last byte moved, and stderr says so.",
 			),
 			hostOnlyNote,
 		},
