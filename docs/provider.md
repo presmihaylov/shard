@@ -687,7 +687,8 @@ caller's uid and pid from `SO_PEERCRED` and the caller's parent from `/proc/<pid
 a request only from root with no parent in the sandbox's PID namespace. Every process born in the
 sandbox has one there, PID 1 at least, so no process the sandbox started can run, stop or replace a
 named process, whatever its uid. Only a process the runtime's exec entered from outside has none.
-PID 1 holds the caller by a pidfd while it reads it, and refuses a caller that exited meanwhile.
+PID 1 holds the caller by a pidfd while it reads it, and refuses a caller that exited meanwhile,
+where the kernel gives it one; the last item below says when it does not.
 It serves at most 64 callers at once, answers a refused one before reading its request, and keeps
 accepting through a failed `accept`, so a guest that floods the socket only delays the host.
 The helper clears its dumpable flag before it dials, so a guest process with no `CAP_SYS_PTRACE`
@@ -705,9 +706,13 @@ Two callers still pass:
   the sandbox can rewrite, or use Firecracker or vz. Checking the caller's executable would not
   help: the helper is undumpable, so PID 1, with no `CAP_SYS_PTRACE`, cannot read its
   `/proc/<pid>/exe`, and such a command can exec the helper itself with a request of its own.
-- On Linux 6.5 and later, runc and Sysbox take the pidfd the kernel recorded at connect, so a
-  caller that exits is refused. gVisor keeps no such pidfd, so PID 1 opens one by pid at accept. A
-  caller that exits, and whose pid a root `exec` takes before PID 1 accepts it, still passes there.
+- How firmly PID 1 holds the caller depends on the kernel. On Linux 6.5 and later, runc and Sysbox
+  take the pidfd the kernel recorded at connect, so a caller that exits at any point is refused.
+  gVisor and older Linux keep no such pidfd, so PID 1 opens one by pid at accept. A caller that
+  exits, and whose pid a root `exec` takes before PID 1 accepts it, still passes there. A kernel
+  or seccomp filter with no `pidfd_open` leaves the caller unpinned: PID 1 reads `/proc` by pid
+  alone, and a pid reused at any time before that read passes. The exit codes of named processes
+  hold against pid reuse only where PID 1 has a pidfd.
 
 So on gVisor the exit code of a named process is host-verified unless an `exec` runs code that the
 sandbox controls. On Sysbox and runc it is guest-attested anyway, as the table says. On vz and

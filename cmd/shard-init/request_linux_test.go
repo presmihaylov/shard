@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -147,9 +148,23 @@ func TestACallerThatEndedBeforeTheCheckIsRefused(t *testing.T) {
 	})
 
 	err := peerIsHost(conn)
+	// With no pidfd API the caller is unpinned, and the reaped caller's /proc entry is simply gone.
+	if !hasPidfd() && errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	if err == nil || !strings.Contains(err.Error(), "ended before its parent was read") {
 		t.Fatalf("a caller that ended gave %v, want the refusal", err)
 	}
+}
+
+// hasPidfd says whether this kernel lets PID 1 pin a caller by pidfd_open.
+func hasPidfd() bool {
+	fd, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		return false
+	}
+
+	return unix.Close(fd) == nil
 }
 
 // A pinned caller that exits after the pin reads as ended, so a status read meanwhile could name another process.
