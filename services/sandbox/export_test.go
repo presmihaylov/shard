@@ -3,6 +3,8 @@ package sandbox
 import (
 	"context"
 	"time"
+
+	"github.com/presmihaylov/shard/models"
 )
 
 // ExitedExecCap exposes the retention cap to the external test package, so a test pins to the real value.
@@ -99,4 +101,9 @@ func (s *Service) HoldSnapshot(id string, bytes int64) func() {
 	s.snapMu.Unlock()
 
 	return func() { s.releaseSnapshot(hold) }
+}
+
+// AutostartEach runs the daemon-start fan-out over sandboxes with one standing in for the start of each.
+func (s *Service) AutostartEach(ctx context.Context, sandboxes []models.Sandbox, report func(string), one func(context.Context, string, func(string)) error) error {
+	return s.autostartAll(ctx, autostartOrder(sandboxes), report, one)
 }

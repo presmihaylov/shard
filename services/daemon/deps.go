@@ -902,6 +902,7 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		MaxExecs:           int(d.cfg.ExecLimits.Execs),
 		MaxExecsPerSandbox: int(d.cfg.ExecLimits.ExecsPerSandbox),
 		ExecOutputBudget:   d.cfg.ExecLimits.ExecOutput,
+		AutostartWorkers:   int(d.cfg.AutostartWorkers),
 	}), nil
 }
 
