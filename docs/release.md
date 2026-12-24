@@ -5,7 +5,7 @@
 | Where | What | Why there |
 |---|---|---|
 | GitHub Linux runner (`ci.yml`) | `go build`, `go vet`, `go test`, the linux cross-compile, `golangci-lint`, `govulncheck` | Every PR. The Linux build has no cgo, so it runs anywhere. |
-| GitHub macOS runner (`ci.yml`, `darwin` job) | `make build-darwin` for arm64 and amd64, `go vet` and `go test` with cgo | Every PR. The Virtualization.framework binding is cgo over an ObjC framework, so the darwin binaries only build on a Mac (`docs/provider-vz.md`). |
+| GitHub Intel macOS runner (`ci.yml`, the `darwin` jobs) | `make build-darwin` and `go vet` for arm64 and amd64, `go test` as amd64, with cgo | Every PR. The Virtualization.framework binding is cgo over an ObjC framework, so the darwin binaries only build on a Mac (`docs/provider-vz.md`). |
 | A Mac with bare metal, by hand | The VZ boot tests and the vz conformance suite | The runner is itself a VM with no nested virtualization, so every test that boots a VM skips there. |
 | The devbox, by hand | `make itest`, `make devbox-e2e` | gVisor, Sysbox and runc need a Linux box with root. |
 | devbox-shard2, by hand | The HTTPS endpoint the SDKs test against (`docs/https-devbox.md`) | A real certificate needs a public name on a public box. |
