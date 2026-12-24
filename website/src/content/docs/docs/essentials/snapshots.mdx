@@ -104,6 +104,14 @@ A snapshot is a copy of a stopped sandbox's files. It holds no memory and no pro
 - **Each create gets its own copy.** Every sandbox made from a snapshot has its own files, ID and address, so many sandboxes can start from one snapshot.
 - **A snapshot names its image.** A create from it needs that image at the same digest on the server, and never downloads one.
 
+## How much room snapshots take
+
+All snapshots on a host share a budget, 100 GiB unless the daemon's `--snapshot-max-total-size` sets another.
+
+- **A create counts its source's whole disk bound while it copies.** The budget covers every stored snapshot at its real size, plus each copy still running at its source's disk bound. A create that could go past the budget fails with `400 invalid_request`. Remove a snapshot with `shard snapshot remove`, or raise the flag.
+- **shard never deletes a snapshot to make room.** A host that already holds more than the budget keeps every snapshot, but takes no new one until some are removed or the flag is raised.
+- **A smaller disk fills before the budget does.** On a host with less free space than the budget, a copy that runs out of room fails and leaves no partial snapshot. Set the flag below the free space to keep room for the sandboxes themselves.
+
 ## What to pass again
 
 A snapshot does not hold secrets or a network policy. Pass `--secret` and `--policy` to each create from it, as you would for an image. See [Credential brokering](/docs/essentials/credential-brokering/) and [Network policy and proxy](/docs/essentials/network-policy/).

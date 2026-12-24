@@ -792,6 +792,7 @@ var helps = map[string]verbHelp{
 			{"--exec-output-budget <size>", "output that exited execs keep, across all sandboxes", shownBytes(daemon.DefaultExecLimits().ExecOutput)},
 			{"--max-log-followers <n>", "log follows open at once, across all sandboxes", strconv.FormatInt(daemon.DefaultExecLimits().Followers, 10)},
 			{"--max-log-followers-per-sandbox <n>", "log follows one sandbox has open at once", strconv.FormatInt(daemon.DefaultExecLimits().FollowersPerSandbox, 10)},
+			{"--snapshot-max-total-size <size>", "most host disk all snapshots take together", shownBytes(daemon.DefaultSnapshotBudget)},
 		},
 		notes: []note{
 			para(
@@ -799,6 +800,7 @@ var helps = map[string]verbHelp{
 				"An existing data directory must use its original provider.",
 				"Use 'shard info' to see the default provider for this host.",
 				"A new Firecracker data image takes half the free space, at most 100GiB, unless --storage-size sets it. An existing one keeps its size, and the daemon refuses any other --storage-size.",
+				"A snapshot create counts its source's disk bound against --snapshot-max-total-size and is refused if that could pass it; shard never removes a snapshot to make room.",
 			),
 			para(
 				"A forwarded connection past --max-forward-conns or --max-forward-conns-per-port is closed as it arrives; open ones are untouched.",

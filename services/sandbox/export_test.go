@@ -80,3 +80,23 @@ var OOMBackoff = oomBackoff
 
 // SetExecHandoff shortens how long an awaited exec keeps its output; call it before any exec.
 func (s *Service) SetExecHandoff(d time.Duration) { s.handoff = d }
+
+// ReserveSnapshot holds bytes against the snapshot budget, as a copy still running does.
+func (s *Service) ReserveSnapshot(source string, bytes int64) (func(), error) {
+	hold, err := s.reserveSnapshot(source, bytes)
+	if err != nil {
+		return nil, err
+	}
+
+	return func() { s.releaseSnapshot(hold) }, nil
+}
+
+// HoldSnapshot holds bytes for a copy already tied to the snapshot id, as one whose record is out but whose create has not returned.
+func (s *Service) HoldSnapshot(id string, bytes int64) func() {
+	hold := &snapshotHold{bytes: bytes, id: id}
+	s.snapMu.Lock()
+	s.snapHolds[hold] = struct{}{}
+	s.snapMu.Unlock()
+
+	return func() { s.releaseSnapshot(hold) }
+}
