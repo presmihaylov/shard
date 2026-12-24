@@ -12,6 +12,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/bundle"
+	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/sandbox"
 )
 
@@ -230,6 +231,21 @@ func TestAttachPolicyPutsTheRecordBackWhenTheHostRefusesTheRules(t *testing.T) {
 	}
 	if l.repo.sb.Policy != "" {
 		t.Errorf("the stored record holds %q after a failed apply", l.repo.sb.Policy)
+	}
+}
+
+// The host took the rules and only the cut of open flows failed, so a revert would leave the record naming rules the host no longer holds.
+func TestAttachPolicyKeepsTheRecordWhenOnlyTheCutFails(t *testing.T) {
+	r := &recorder{fail: []string{"net.Reapply"}, cause: &network.UncutError{Err: errors.New("netlink: no buffer space")}}
+	svc, l, _ := attachable(t, r, stopped())
+
+	_, err := svc.AttachPolicy(context.Background(), "web", "locked")
+	var uncut *network.UncutError
+	if !errors.As(err, &uncut) {
+		t.Fatalf("the attach answered %v, want the cut's own error", err)
+	}
+	if l.repo.sb.Policy != "locked" {
+		t.Errorf("the stored record holds %q, want the policy the host enforces", l.repo.sb.Policy)
 	}
 }
 

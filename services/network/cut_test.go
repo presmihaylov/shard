@@ -1,6 +1,8 @@
 package network
 
 import (
+	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"testing"
@@ -84,5 +86,64 @@ func TestMergedIsEachAddressOnceSorted(t *testing.T) {
 
 	if !slices.Equal(got, []netip.Addr{first, second, third}) {
 		t.Errorf("merged = %v, want %v", got, []netip.Addr{first, second, third})
+	}
+}
+
+// forgetting records every cut the service asks for, and fails the ones a test names by their order.
+type forgetting struct {
+	asked [][]netip.Addr
+	fails map[int]error
+}
+
+func (f *forgetting) forget(_ context.Context, sources []netip.Addr) error {
+	f.asked = append(f.asked, slices.Clone(sources))
+
+	return f.fails[len(f.asked)]
+}
+
+// A cut that fails is kept, so the next apply cuts the same addresses though its own rules changed nothing.
+func TestAFailedCutIsRetriedByTheNextApply(t *testing.T) {
+	cause := errors.New("netlink receive: no buffer space available")
+	f := &forgetting{fails: map[int]error{1: cause}}
+	s := newService(t, Config{})
+	s.forget = f.forget
+	s.applied = []Chain{allowing("amber-otter", first, "203.0.113.0/24"), allowing("quiet-wren", second, "203.0.113.0/24")}
+	narrowed := []Chain{{ID: "amber-otter", Address: first, Policy: true}, allowing("quiet-wren", second, "203.0.113.0/24")}
+
+	err := s.settle(t.Context(), narrowed, nil)
+	var uncut *UncutError
+	if !errors.As(err, &uncut) || !errors.Is(err, cause) || !slices.Equal(uncut.Addrs, []netip.Addr{first}) {
+		t.Fatalf("the failed cut answered %v, want an UncutError for %s over the cause", err, first)
+	}
+	if err := s.settle(t.Context(), narrowed, nil); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	if err := s.settle(t.Context(), narrowed, nil); err != nil {
+		t.Fatalf("the apply after the retry: %v", err)
+	}
+
+	want := [][]netip.Addr{{first}, {first}}
+	if !slices.EqualFunc(f.asked, want, slices.Equal) {
+		t.Errorf("the cuts asked for %v, want %v: the failed one again, then none", f.asked, want)
+	}
+}
+
+// A sandbox about to run cuts its own address, though no chain changed and it may hold none.
+func TestSettleCutsAFreshAddressWhenNoChainChanged(t *testing.T) {
+	f := &forgetting{}
+	s := newService(t, Config{})
+	s.forget = f.forget
+	chains := []Chain{allowing("amber-otter", first, "203.0.113.0/24")}
+	s.applied = chains
+
+	if err := s.settle(t.Context(), chains, []netip.Addr{third}); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if err := s.settle(t.Context(), chains, nil); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+
+	if want := [][]netip.Addr{{third}}; !slices.EqualFunc(f.asked, want, slices.Equal) {
+		t.Errorf("the cuts asked for %v, want only the fresh %s", f.asked, third)
 	}
 }

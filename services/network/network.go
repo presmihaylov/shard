@@ -92,6 +92,8 @@ type Service struct {
 	sets    namedSets
 	// uncut is every address whose open flows the rules in the kernel have yet to judge, under ensure.
 	uncut []netip.Addr
+	// forget deletes what the kernel tracks from the addresses; a test swaps it.
+	forget func(ctx context.Context, sources []netip.Addr) error
 
 	firewall sync.Mutex
 	// zoned is the firewalld zone made by this process, which a reload keeps.
@@ -114,7 +116,7 @@ func New(cfg Config, manager *netns.Manager) (*Service, error) {
 		return nil, err
 	}
 
-	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway, names: &Names{}}, nil
+	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway, names: &Names{}, forget: conntrack.DeleteFrom}, nil
 }
 
 // normalise applies the defaults and refuses a subnet no sandbox could be addressed from.
@@ -218,11 +220,9 @@ func (s *Service) ensureCutting(ctx context.Context, fresh ...netip.Addr) error 
 	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
 		return refused(err, ruleset)
 	}
-	// The first apply of a process changes every chain, since what the kernel held before it is unknown.
-	s.uncut = merged(s.uncut, changed(s.applied, chains), fresh)
-	s.applied, s.sets = chains, sets.loaded(now)
+	s.sets = sets.loaded(now)
 	s.names.Retain(chains)
-	if err := s.cut(ctx); err != nil {
+	if err := s.settle(ctx, chains, fresh); err != nil {
 		return err
 	}
 	if held != nil {
@@ -232,13 +232,28 @@ func (s *Service) ensureCutting(ctx context.Context, fresh ...netip.Addr) error 
 	return nil
 }
 
-// cut drops what the kernel tracks for every uncut address, after the rules are in, so each open flow's next packet is judged by them.
-func (s *Service) cut(ctx context.Context) error {
+// UncutError is an apply the kernel took whose open flows it could not cut: they ride the old rules until an apply cuts them.
+type UncutError struct {
+	Addrs []netip.Addr
+	Err   error
+}
+
+func (e *UncutError) Error() string {
+	return fmt.Sprintf("the host enforces the new rules, but the open flows of %v still ride the old ones until the next apply cuts them: %v", e.Addrs, e.Err)
+}
+
+func (e *UncutError) Unwrap() error { return e.Err }
+
+// settle records the chains the kernel now holds, then cuts the open flows of every address they changed and of fresh.
+func (s *Service) settle(ctx context.Context, chains []Chain, fresh []netip.Addr) error {
+	// The first apply of a process changes every chain, since what the kernel held before it is unknown.
+	s.uncut = merged(s.uncut, changed(s.applied, chains), fresh)
+	s.applied = chains
 	if len(s.uncut) == 0 {
 		return nil
 	}
-	if err := conntrack.DeleteFrom(ctx, s.uncut); err != nil {
-		return fmt.Errorf("cut the open flows of %v under the new rules: %w", s.uncut, err)
+	if err := s.forget(ctx, s.uncut); err != nil {
+		return &UncutError{Addrs: slices.Clone(s.uncut), Err: err}
 	}
 	s.uncut = nil
 
