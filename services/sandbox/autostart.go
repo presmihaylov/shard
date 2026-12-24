@@ -43,14 +43,16 @@ func (s *Service) autostartAll(ctx context.Context, owed []models.Sandbox, repor
 					continue
 				}
 				reached[i] = true
-				if err := one(ctx, owed[i].ID, report); err != nil {
+				// A start cut midway can leave the substrate holding half a container (sysbox-mgr keeps its
+				// registration), so one handed out runs to the end of its own start budget.
+				if err := one(context.WithoutCancel(ctx), owed[i].ID, report); err != nil {
 					errs[i] = fmt.Errorf("sandbox %s: %w", nameOf(owed[i].ID, owed[i]), err)
 				}
 			}
 		})
 	}
 
-	// A daemon on its way down hands out no further sandbox; the ones under way end with ctx.
+	// A daemon on its way down hands out no further sandbox, and waits for the ones under way.
 feed:
 	for i := range owed {
 		select {
