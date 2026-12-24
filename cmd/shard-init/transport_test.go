@@ -75,11 +75,17 @@ func startTransportUnder(t *testing.T, limit uint64) (*supervisorProcess, superv
 	cmd.Stderr = os.Stderr
 	p := startSupervisor(t, cmd)
 
-	// The logs socket is the last the guest binds, so once it is there an exec dial finds its listener.
+	// The forward port listens last, and its socket file is there before it does, so only a dial that lands says every port is up.
 	waitFor(t, 10*time.Second, "the supervisor to listen", func() bool {
-		_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("%d.sock", supervisor.LogsPort)))
+		conn, err := net.Dial("unix", filepath.Join(dir, fmt.Sprintf("%d.sock", supervisor.ForwardPort)))
+		if err != nil {
+			return false
+		}
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the probe: %v", err)
+		}
 
-		return err == nil
+		return true
 	})
 	dial := func(ctx context.Context, port uint32) (net.Conn, error) {
 		var d net.Dialer
