@@ -80,6 +80,8 @@ Sandboxes also keep running while the Mac sleeps. To leave nothing running on th
 
 At 10 MiB, newsyslog moves `daemon.log` aside and keeps seven old files. Within a second the daemon sees the new `daemon.log` and writes to it. An upgrade replaces an older `/etc/newsyslog.d/shard.conf`, which had root signal the process named in a file under `/var/lib/shard`. If you edited that file, setup first keeps a copy beside it as `shard.conf.bak-<time>`. If the upgrade to this version ran from v0.1.21 or older, run `shard setup` again and choose to check or repair the installation, which replaces the file the same way. newsyslog runs once an hour, so the daemon also caps the log itself. Past 64 MiB, it moves the log to `daemon.log.overflow`, which replaces the previous one, and opens a new `daemon.log`.
 
+When launchd runs `shard serve`, its log `/var/log/shard/serve.log` has no newsyslog entry. `shard serve` checks the file once a minute and empties it past 64 MiB, leaving a line that says so.
+
 ## Run the daemon in a terminal
 
 To run the daemon only when you want it, set up without the service:
