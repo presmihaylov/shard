@@ -331,3 +331,76 @@ func TestParkFailsWhenItsCallerWentBeforeAnyList(t *testing.T) {
 		t.Errorf("park answered %+v, %v, want nothing parked and the context's error", got, err)
 	}
 }
+
+// A start whose runtime came up but whose status read failed leaves a stopped record over a live guest; the park asks the runtime.
+func TestParkStopsAGuestAFailedStartLeftRunning(t *testing.T) {
+	svc, l, _ := parking(t, &recorder{fail: []string{"provider.Status#1"}}, stopped())
+	if _, err := svc.Start(t.Context(), "sandbox1"); err == nil {
+		t.Fatal("the start answered nil, want its failed status read")
+	}
+	if l.repo.sb.State != models.StateStopped {
+		t.Fatalf("the record reads %s, want stopped over the guest that runs", l.repo.sb.State)
+	}
+
+	got, err := svc.Park(t.Context(), func(string) {})
+
+	if err != nil || got != (sandbox.ParkResult{Parked: 1}) || !l.provider.stopped {
+		t.Errorf("park answered %+v, %v with the guest stopped %t, want it found and parked", got, err, l.provider.stopped)
+	}
+}
+
+// List nests its joins one record at a time, so every unreadable record is counted, not only the outer pair.
+func TestParkCountsEveryUnreadableRecordInANestedJoin(t *testing.T) {
+	svc, l, _ := parking(t, &recorder{}, supervised())
+	guestOf(l, supervised())
+	bad := func(id string) error {
+		return &sandboxstate.UnreadableError{ID: id, Err: errors.New("unexpected end of JSON input")}
+	}
+	l.repo.listErr = errors.Join(errors.Join(bad("a"), bad("b")), bad("c"))
+
+	got, err := svc.Park(t.Context(), func(string) {})
+
+	if err != nil || got != (sandbox.ParkResult{Parked: 1, Stuck: 3}) {
+		t.Errorf("park answered %+v, %v, want sandbox1 parked and a, b and c stuck", got, err)
+	}
+}
+
+// A create that fails after building its runtime holds the gate until the teardown has let go of it.
+func TestParkWaitsForAFailedCreateToTearDown(t *testing.T) {
+	svc, l, _ := parking(t, &recorder{}, models.Sandbox{})
+	req := sandbox.CreateRequest{Image: "alpine:3.20"}
+	sb, err := svc.Prepare(t.Context(), req)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	l.repo.left = []models.Sandbox{sb}
+	l.provider.startErr = errors.New("the guest never booted")
+	removing, release := make(chan struct{}), make(chan struct{})
+	l.provider.onRemove = func() {
+		close(removing)
+		<-release
+	}
+	completed := make(chan error, 1)
+	go func() { completed <- svc.Complete(t.Context(), sb.ID, req) }()
+	<-removing
+
+	parkedAt := make(chan sandbox.ParkResult, 1)
+	go func() {
+		got, _ := svc.Park(t.Context(), func(string) {})
+		parkedAt <- got
+	}()
+	select {
+	case got := <-parkedAt:
+		t.Fatalf("the park answered %+v while the teardown still held the runtime, want it to wait", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+
+	if err := <-completed; err == nil {
+		t.Error("the create answered nil, want its failed start")
+	}
+	<-parkedAt
+	if !l.provider.removed {
+		t.Error("the park answered before the runtime was removed")
+	}
+}

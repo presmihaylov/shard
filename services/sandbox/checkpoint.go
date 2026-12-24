@@ -229,7 +229,7 @@ func (s *Service) settleLivePause(ctx context.Context, id string, status models.
 }
 
 // Resume continues the run the pause froze, so the record keeps its processes and the checkpoint stays.
-func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error) {
+func (s *Service) Resume(ctx context.Context, ref string) (_ models.Sandbox, err error) {
 	if err := requireVerb(s.cfg.Provider, models.VerbResume); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -274,7 +274,7 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 	if err != nil {
 		return models.Sandbox{}, err
 	}
-	defer done()
+	defer func() { done(err) }()
 
 	// The lease survived the pause, so this hands back the same address over a namespace built again.
 	if _, err := s.cfg.Network.Allocate(ctx, id); err != nil {
@@ -350,7 +350,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 	if err != nil {
 		return models.Sandbox{}, err
 	}
-	defer done()
+	defer func() { done(err) }()
 
 	var td Teardown
 

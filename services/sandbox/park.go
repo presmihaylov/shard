@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -55,11 +56,13 @@ type upGate struct {
 	admitted map[int]string
 	next     int
 	idle     chan struct{}
+	// unsure holds each sandbox whose bring-up failed: its runtime may be up while its record says it is not.
+	unsure map[string]bool
 }
 
 // admit is the one check every path that brings a runtime up passes, under the sandbox's lock, before it builds anything.
-// The caller calls done once its record says what it brought up, so a park that waited for it reads the outcome.
-func (s *Service) admit(id string) (done func(), err error) {
+// The caller calls done with its outcome once its record says what it brought up, so a park that waited for it reads it.
+func (s *Service) admit(id string) (done func(error), err error) {
 	g := &s.up
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -76,13 +79,19 @@ func (s *Service) admit(id string) (done func(), err error) {
 
 	var once sync.Once
 
-	return func() { once.Do(func() { g.leave(token) }) }, nil
+	return func(err error) { once.Do(func() { g.leave(token, err) }) }, nil
 }
 
-func (g *upGate) leave(token int) {
+func (g *upGate) leave(token int, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	if err != nil && g.admitted[token] != "" {
+		if g.unsure == nil {
+			g.unsure = map[string]bool{}
+		}
+		g.unsure[g.admitted[token]] = true
+	}
 	delete(g.admitted, token)
 	if len(g.admitted) == 0 && g.idle != nil {
 		close(g.idle)
@@ -120,6 +129,14 @@ func (g *upGate) underWay() []string {
 	}
 
 	return ids
+}
+
+// unsureIDs answers the sandboxes whose bring-up failed, which a park checks against the runtime before it skips one.
+func (g *upGate) unsureIDs() map[string]bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return maps.Clone(g.unsure)
 }
 
 // refuseParked lets a verb that would leave a record behind before its admit refuse early.
@@ -163,6 +180,7 @@ func (s *Service) Park(ctx context.Context, report func(string)) (ParkResult, er
 		}
 		report(fmt.Sprintf("park: a bring-up of sandbox %q is still under way, so the reboot may cut it", id))
 	}
+	unsure := s.up.unsureIDs()
 
 	var errs []error
 	for pass := range parkPasses {
@@ -200,7 +218,7 @@ func (s *Service) Park(ctx context.Context, report func(string)) (ParkResult, er
 			break
 		}
 
-		got := s.parkAll(ctx, fresh, report)
+		got := s.parkAll(ctx, fresh, unsure, report)
 		result.Parked += got.Parked
 		result.Stuck += got.Stuck
 		result.Skipped += got.Skipped
@@ -236,21 +254,26 @@ func withoutUnreadable(err error) error {
 	return errors.Join(rest...)
 }
 
-// flatten opens the join List builds, one error per record.
+// flatten opens the joins List builds, which nest one per record, down to one error per record.
 func flatten(err error) []error {
 	if err == nil {
 		return nil
 	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		return joined.Unwrap()
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var out []error
+	for _, e := range joined.Unwrap() {
+		out = append(out, flatten(e)...)
 	}
 
-	return []error{err}
+	return out
 }
 
 // parkAll parks ids, DefaultParkWorkers at once, and counts each outcome. It answers by the park's deadline even if a
 // provider call ignores it: a sandbox still being parked then is counted stuck, so the unit never outlasts the budget.
-func (s *Service) parkAll(ctx context.Context, ids []string, report func(string)) ParkResult {
+func (s *Service) parkAll(ctx context.Context, ids []string, unsure map[string]bool, report func(string)) ParkResult {
 	var mu sync.Mutex
 	var result ParkResult
 	finished := 0
@@ -264,7 +287,7 @@ func (s *Service) parkAll(ctx context.Context, ids []string, report func(string)
 		for range min(cmp.Or(s.cfg.ParkWorkers, DefaultParkWorkers), len(ids)) {
 			wg.Go(func() {
 				for id := range next {
-					outcome := s.parkGuarded(ctx, id, report)
+					outcome := s.parkGuarded(ctx, id, unsure[id], report)
 					mu.Lock()
 					finished++
 					switch outcome {
@@ -322,7 +345,7 @@ const (
 )
 
 // parkGuarded makes a panic in one sandbox's park that sandbox's failure, and names each one that would not park.
-func (s *Service) parkGuarded(ctx context.Context, id string, report func(string)) (outcome parkOutcome) {
+func (s *Service) parkGuarded(ctx context.Context, id string, unsure bool, report func(string)) (outcome parkOutcome) {
 	defer func() {
 		if r := recover(); r != nil {
 			report(fmt.Sprintf("park: sandbox %s panicked: %v\n%s", id, r, debug.Stack()))
@@ -330,7 +353,7 @@ func (s *Service) parkGuarded(ctx context.Context, id string, report func(string
 		}
 	}()
 
-	outcome, err := s.park(ctx, id)
+	outcome, err := s.park(ctx, id, unsure)
 	if err != nil {
 		report(fmt.Sprintf("park: park sandbox %s: %v", id, err))
 	}
@@ -338,8 +361,9 @@ func (s *Service) parkGuarded(ctx context.Context, id string, report func(string
 	return outcome
 }
 
-// park stops one live sandbox, read again under its lock so a verb that moved it since the list is seen.
-func (s *Service) park(ctx context.Context, id string) (parkOutcome, error) {
+// park stops one live sandbox, read again under its lock so a verb that moved it since the list is seen. An unsure one
+// is a failed bring-up, whose stopped or paused record may sit over a guest that runs, so the runtime is asked first.
+func (s *Service) park(ctx context.Context, id string, unsure bool) (parkOutcome, error) {
 	// Nothing becomes live without an admit, which the park closed and drained, so a record that is not live stays so.
 	// Reading it unlocked passes over a create that holds its lock through a pull.
 	sb, err := s.cfg.Repo.Get(id)
@@ -349,7 +373,7 @@ func (s *Service) park(ctx context.Context, id string) (parkOutcome, error) {
 	if err != nil {
 		return stuck, err
 	}
-	if !sb.State.Live() {
+	if !sb.State.Live() && !unsure {
 		return skipped, nil
 	}
 
@@ -364,7 +388,17 @@ func (s *Service) park(ctx context.Context, id string) (parkOutcome, error) {
 		return stuck, err
 	}
 	if !sb.State.Live() {
-		return skipped, nil
+		if !unsure || (sb.State != models.StateStopped && sb.State != models.StatePaused) {
+			return skipped, nil
+		}
+		// Reconcile records a guest that runs as running, and says so; one that does not leaves the record alone.
+		err := Reconcile(ctx, s.cfg.Repo, s.cfg.Provider, id, sb.State == models.StatePaused)
+		if err == nil {
+			return skipped, nil
+		}
+		if _, anyway := errors.AsType[*runningAnyway](err); !anyway {
+			return stuck, err
+		}
 	}
 
 	// The record is written only once the stop held, so a sandbox the budget cut short reads live, and a start finds it.

@@ -845,6 +845,10 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	// Past the commit point the sandbox is live, so a later error names it and never marks it failed.
 	committed := false
 
+	// Registered before the fail and the teardown, so the gate holds this create until both are done.
+	leave := func(error) {}
+	defer func() { leave(err) }()
+
 	// A shutdown cancels the work rather than fails the create: the next daemon reconciles the pending
 	// record against the substrate, so an interrupted start that took is found running, not lost.
 	defer func() {
@@ -899,11 +903,11 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	}
 
 	// After the pull, so a park never waits on a download; before the network, so a refused create builds nothing.
-	done, err := s.admit(id)
-	if err != nil {
+	if leave, err = s.admit(id); err != nil {
+		leave = func(error) {}
+
 		return err
 	}
-	defer done()
 
 	dir, err := s.cfg.Repo.Dir(id)
 	if err != nil {
@@ -1339,12 +1343,12 @@ func (s *Service) start(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *Service) startWithin(ctx context.Context, id string) error {
+func (s *Service) startWithin(ctx context.Context, id string) (err error) {
 	done, err := s.admit(id)
 	if err != nil {
 		return err
 	}
-	defer done()
+	defer func() { done(err) }()
 
 	// The lease survived the stop, so this hands back the same address over a namespace built again.
 	if _, err := s.cfg.Network.Allocate(ctx, id); err != nil {
