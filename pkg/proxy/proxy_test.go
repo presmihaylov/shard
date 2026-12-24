@@ -103,6 +103,9 @@ type fakeDirector struct {
 	refused    map[string]bool
 	rechecks   int
 	rechecking chan Request
+	// recheckRelease, when set, holds each recheck until it closes; recheckFail is what each one fails with, as an unreadable record would.
+	recheckRelease chan struct{}
+	recheckFail    error
 
 	mu        sync.Mutex
 	seen      []Request
@@ -166,10 +169,16 @@ func (d *fakeDirector) Recheck(_ context.Context, req Request, upstream netip.Ad
 	d.mu.Lock()
 	d.rechecks++
 	refused := d.refused[req.Host]
-	ch := d.rechecking
+	ch, release, fail := d.rechecking, d.recheckRelease, d.recheckFail
 	d.mu.Unlock()
 	if ch != nil {
 		ch <- req
+	}
+	if release != nil {
+		<-release
+	}
+	if fail != nil {
+		return Decision{}, fail
 	}
 	if refused {
 		return Decision{Upstream: upstream, Rule: "deny " + req.Host, Reason: "the policy changed"}, nil

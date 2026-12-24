@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -324,7 +325,9 @@ func (s *Server) handle(stopped context.Context, w http.ResponseWriter, r *http.
 	}
 	defer s.held.give(req.Source, charged)
 
-	st := &stream{req: req, upstream: decision.Upstream, cancel: cancel}
+	sw := &statusWriter{ResponseWriter: w}
+	st := &stream{req: req, upstream: decision.Upstream, cancel: cancel, w: w}
+	sw.hijacked = st.hijack
 	if refused, ok, err := s.track(ctx, st, epoch); !ok {
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, undecided(req, err))
@@ -336,12 +339,12 @@ func (s *Server) handle(stopped context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	defer s.open.remove(st)
+	defer st.finish()
 
 	// An h2 pool hands its connection to any request for the same host, whatever address that request's decision pinned, so no request shares one.
 	transport := s.transport.Clone()
 	defer transport.CloseIdleConnections()
 
-	sw := &statusWriter{ResponseWriter: w}
 	var reason string
 	s.forward(req, decision.Upstream, transport, &reason).ServeHTTP(sw, out) //nolint:gosec // forwarding the guest's request is the job, and the director pinned where it dials
 	if reason == "" {
@@ -650,6 +653,18 @@ func writeJSON(w http.ResponseWriter, status int, body map[string]string) {
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	// hijacked gets the guest's connection an upgrade takes over, so a Recheck can close it.
+	hijacked func(net.Conn)
+}
+
+// Hijack hands an upgrade the guest's connection and tells the stream, which no deadline on the writer reaches after this.
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil && w.hijacked != nil {
+		w.hijacked(conn)
+	}
+
+	return conn, rw, err
 }
 
 func (w *statusWriter) WriteHeader(status int) {

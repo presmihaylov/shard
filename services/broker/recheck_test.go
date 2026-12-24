@@ -9,6 +9,7 @@ import (
 )
 
 // A recheck follows the sandbox's policy through attach, detach and tighten, against the address the stream reached, and logs a refusal alone.
+// A sandbox beside it whose policy never changes keeps every stream through all of it, with nothing logged.
 func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(t *testing.T) {
 	domain := func(host string) models.Rule {
 		return models.Rule{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: host}, Protocol: "tcp", Ports: []int{80, 443}}
@@ -16,7 +17,10 @@ func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(
 	wide := models.Policy{Name: "wide", Rules: []models.Rule{domain("api.example.com"), domain("other.example.com")}}
 	narrow := models.Policy{Name: "narrow", Rules: []models.Rule{domain("other.example.com")}}
 	holding := func(policy string) []models.Sandbox {
-		return []models.Sandbox{{ID: "sb", Policy: policy, Address: netip.MustParsePrefix("10.87.0.2/16")}}
+		return []models.Sandbox{
+			{ID: "sb", Policy: policy, Address: netip.MustParsePrefix("10.87.0.2/16")},
+			{ID: "steady", Policy: "wide", Address: netip.MustParsePrefix("10.87.0.3/16")},
+		}
 	}
 	records := &countingRecords{sandboxes: holding("")}
 	b, log := newBrokerLog(t, records, fakeSecrets{}, wide, narrow)
@@ -24,6 +28,7 @@ func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(
 	stream := proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true}
 	reached := netip.AddrPortFrom(upstream, 443)
 	kept := proxy.Request{Source: source, Host: "other.example.com", Port: 443, TLS: true}
+	steady := proxy.Request{Source: netip.MustParseAddr("10.87.0.3"), Host: "api.example.com", Port: 443, TLS: true}
 
 	for _, step := range []struct {
 		name   string
@@ -48,6 +53,10 @@ func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(
 		still, err := b.Recheck(t.Context(), kept, reached)
 		if err != nil || !still.Allowed {
 			t.Errorf("%s: the stream to other.example.com got %+v, %v, want it kept", step.name, still, err)
+		}
+		other, err := b.Recheck(t.Context(), steady, reached)
+		if err != nil || !other.Allowed {
+			t.Errorf("%s: the stream of the sandbox whose policy never changed got %+v, %v, want it kept", step.name, other, err)
 		}
 
 		logged := log.records[before:]

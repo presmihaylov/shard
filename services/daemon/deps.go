@@ -933,6 +933,7 @@ func (d *deps) stores() (*sandbox.Stores, error) {
 
 			return rechecked{Network: net, deps: d}, nil
 		},
+		Recheck:     d.recheckProxy,
 		PullTimeout: d.cfg.PullTimeout,
 	}), nil
 }
