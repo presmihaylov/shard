@@ -897,7 +897,6 @@ func TestAReportDuringTheSkipWarningIsNotLost(t *testing.T) {
 	warning, release := make(chan struct{}), make(chan struct{})
 	var warned, released sync.Once
 	free := func() { released.Do(func() { close(release) }) }
-	t.Cleanup(free)
 	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
 	h := supervisor.NewHost(supervisor.HostConfig{
 		Dir:   dir,
@@ -914,14 +913,20 @@ func TestAReportDuringTheSkipWarningIsNotLost(t *testing.T) {
 		},
 		Pace: 10 * time.Millisecond,
 	})
+	// Cleanups run last first, so the warning is released before Close waits for its follower.
 	t.Cleanup(h.Close)
+	t.Cleanup(free)
 	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Report(report("web", 1, models.ProcessRunning)); err != nil {
 		t.Fatal(err)
 	}
-	<-warning
+	select {
+	case <-warning:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the host never warned of web's skipped log")
+	}
 	if err := os.RemoveAll(cursor); err != nil {
 		t.Fatal(err)
 	}
