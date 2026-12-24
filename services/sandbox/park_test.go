@@ -315,7 +315,19 @@ func TestParkAnswersByItsBudgetWhenAStopIgnoresIt(t *testing.T) {
 	if took := time.Since(began); took > 300*time.Millisecond+2*time.Second {
 		t.Errorf("the park took %s, want its budget and the one second overrun at most", took)
 	}
-	if got != (sandbox.ParkResult{Stuck: 1}) || err == nil {
-		t.Errorf("park answered %+v, %v, want the hung sandbox stuck and the deadline's error", got, err)
+	// The sweep reached every sandbox, so the unit gets the counts, and the stuck one fails it.
+	if got != (sandbox.ParkResult{Stuck: 1}) || err != nil {
+		t.Errorf("park answered %+v, %v, want the hung sandbox stuck and no error", got, err)
+	}
+}
+
+// A caller gone before the first list reached no sandbox, which is a failed sweep, not a clean one.
+func TestParkFailsWhenItsCallerWentBeforeAnyList(t *testing.T) {
+	svc, _, _ := parking(t, &recorder{}, supervised())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if got, err := svc.Park(ctx, func(string) {}); err == nil || got != (sandbox.ParkResult{}) {
+		t.Errorf("park answered %+v, %v, want nothing parked and the context's error", got, err)
 	}
 }

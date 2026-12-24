@@ -165,10 +165,12 @@ func (s *Service) Park(ctx context.Context, report func(string)) (ParkResult, er
 	}
 
 	var errs []error
-	for range parkPasses {
-		// Out of budget, or the caller went: the sandboxes not reached yet are not parked, so the sweep failed.
+	for pass := range parkPasses {
+		// Before the first list nothing was reached, so the sweep failed; after it, every listed sandbox is counted, the late ones stuck.
 		if err := ctx.Err(); err != nil {
-			errs = append(errs, fmt.Errorf("park: %w", err))
+			if pass == 0 {
+				errs = append(errs, fmt.Errorf("park: %w", err))
+			}
 
 			break
 		}
@@ -198,10 +200,10 @@ func (s *Service) Park(ctx context.Context, report func(string)) (ParkResult, er
 			break
 		}
 
-		pass := s.parkAll(ctx, fresh, report)
-		result.Parked += pass.Parked
-		result.Stuck += pass.Stuck
-		result.Skipped += pass.Skipped
+		got := s.parkAll(ctx, fresh, report)
+		result.Parked += got.Parked
+		result.Stuck += got.Stuck
+		result.Skipped += got.Skipped
 	}
 
 	report(fmt.Sprintf("park: %d parked, %d stuck, %d skipped, in %.1fs; nothing starts until the daemon restarts",
