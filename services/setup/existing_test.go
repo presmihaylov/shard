@@ -44,6 +44,7 @@ type fakeHost struct {
 
 func newFakeHost(t *testing.T) *fakeHost {
 	t.Helper()
+	servedByServe(t)
 	return &fakeHost{t: t, root: t.TempDir(), isActive: "active"}
 }
 
@@ -101,6 +102,8 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 			return []byte("state = spawn scheduled\n"), nil
 		}
 		return []byte(f.launchd), nil
+	case "id":
+		return []byte(serveUID + "\n"), nil
 	case "ss":
 		return []byte(f.listeners), nil
 	case "nft":

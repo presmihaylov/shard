@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -635,15 +637,24 @@ func verifyAPI(ctx context.Context, h Host, address string) error {
 	if err != nil {
 		return err
 	}
+	uid, err := apiUID(ctx, h)
+	if err != nil {
+		return err
+	}
 	c, err := client.NewRemote("http://"+address, key, nil)
 	if err != nil {
 		return &Problem{Lines: []string{fmt.Sprintf("Could not use the API key in %s: %v.", apiKeyFile(h), err)}}
 	}
+	// Any local user can bind the port while shard serve is down, so the key goes out only on a connection serve's account holds.
+	c.Vet(func(ctx context.Context, conn net.Conn) error { return heldBy(ctx, h, conn, uid) })
 	deadline := time.Now().Add(verifyWait)
 	for {
 		_, err := c.Version(ctx)
 		if err == nil {
 			return nil
+		}
+		if p, ok := errors.AsType[*Problem](err); ok {
+			return p
 		}
 		if refused, ok := errors.AsType[*client.APIError](err); ok && refused.Status == http.StatusUnauthorized {
 			return &Problem{Lines: []string{"The HTTP API refused the key in " + apiKeyFile(h) + ".", "Run shard setup again and replace the API key."}}
@@ -660,6 +671,60 @@ func verifyAPI(ctx context.Context, h Host, address string) error {
 		case <-time.After(verifyPoll):
 		}
 	}
+}
+
+// apiUID is the uid shard serve runs as: the shard account on Linux, and the person on a Mac.
+func apiUID(ctx context.Context, h Host) (int, error) {
+	account := apiAccount
+	if h.OS == "darwin" {
+		account = daemonUser(h)
+	}
+	out, err := run(ctx, h, "id", "-u", account)
+	if err != nil {
+		return 0, fmt.Errorf("look up the uid of %s, which runs the HTTP API: %w", account, err)
+	}
+	uid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, fmt.Errorf("read the uid of %s: %w", account, err)
+	}
+
+	return uid, nil
+}
+
+// heldBy refuses conn unless the process at its server end runs as uid, so a program that took the port never reads the key.
+func heldBy(ctx context.Context, h Host, conn net.Conn, uid int) error {
+	remote, okRemote := conn.RemoteAddr().(*net.TCPAddr)
+	local, okLocal := conn.LocalAddr().(*net.TCPAddr)
+	if !okRemote || !okLocal {
+		return &Problem{Lines: []string{fmt.Sprintf("The HTTP API connection from %s to %s is not TCP, so setup did not send the API key.", conn.LocalAddr(), conn.RemoteAddr())}}
+	}
+	server, ours := unmapped(remote.AddrPort()), unmapped(local.AddrPort())
+	deadline := time.Now().Add(holderWait)
+	for {
+		owner, found, err := holder(ctx, h, server, ours)
+		if err != nil {
+			return &Problem{Lines: []string{fmt.Sprintf("Could not tell which program answers on %s, so setup did not send the API key: %v.", server, err)}}
+		}
+		if found && owner == uid {
+			return nil
+		}
+		if found || time.Now().After(deadline) {
+			return &Problem{Lines: []string{
+				fmt.Sprintf("Setup could not confirm that shard serve answers on %s, so it did not send the API key.", server),
+				"Another program may hold the port. Stop it, or run shard setup again and choose another port.",
+			}}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(holderPoll):
+		}
+	}
+}
+
+// unmapped is ap with an IPv4-mapped address as plain IPv4, the form the socket tables are matched in.
+func unmapped(ap netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 }
 
 // apiFailed ends the wait once systemd gives up on the front; launchd keeps restarting it, so a Mac waits out verifyWait.

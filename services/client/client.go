@@ -211,6 +211,22 @@ func remoteAddress(parsed *url.URL) string {
 // Plain says the client speaks http to a remote, so nothing encrypts what it sends.
 func (c *Client) Plain() bool { return c.plain }
 
+// Vet runs check on each connection the client opens, before any byte of a request, the token among them, goes out on it.
+func (c *Client) Vet(check func(ctx context.Context, conn net.Conn) error) {
+	dial := c.dialer
+	c.dialer = func(ctx context.Context) (net.Conn, error) {
+		conn, err := dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := check(ctx, conn); err != nil {
+			return nil, errors.Join(err, conn.Close())
+		}
+
+		return conn, nil
+	}
+}
+
 // Format prints the target alone, whatever the verb, so a client in a log line never shows its token.
 func (c Client) Format(f fmt.State, _ rune) {
 	fmt.Fprintf(f, "shard client for %s", c.target)

@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
@@ -312,6 +313,35 @@ func TestARemoteThatDoesNotAnswerNamesTheCause(t *testing.T) {
 	want := "cannot connect to the shard server at " + host + ": connection refused; check the URL, and that shard serve or the proxy in front of it runs"
 	if err == nil || err.Error() != want {
 		t.Errorf("Version against a closed port returned %v, want %q", err, want)
+	}
+}
+
+// Vet sees each connection before the key goes out on it, and a refusal ends the call with nothing sent.
+func TestVetRunsBeforeTheKeyIsSent(t *testing.T) {
+	host, seen := plainFront(t, "key-token")
+	refused := errors.New("not the front")
+	for _, c := range []struct {
+		name string
+		err  error
+		sent bool
+	}{{"a refusal", refused, false}, {"a pass", nil, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			remote, err := client.NewRemote(host, "key-token", nil)
+			if err != nil {
+				t.Fatalf("NewRemote: %v", err)
+			}
+			var vetted string
+			remote.Vet(func(_ context.Context, conn net.Conn) error {
+				vetted = conn.RemoteAddr().String()
+				return c.err
+			})
+
+			_, err = remote.Version(t.Context())
+
+			if !errors.Is(err, c.err) || "http://"+vetted != host || sawRequest(seen) != c.sent {
+				t.Fatalf("Version = %v after vetting %q; want %v, and a request sent %t", err, vetted, c.err, c.sent)
+			}
+		})
 	}
 }
 
