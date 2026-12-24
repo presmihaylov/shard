@@ -112,12 +112,14 @@ versions and the notes, wait for green, and merge.
 The merge runs `sdk-publish.yml` on `main`, one run at a time. `release.py plan` takes the top
 heading of each SDK's `CHANGELOG.md` as its release record, fails when it differs from the version,
 and skips an SDK whose GitHub release and registry files are both there already. For each SDK left,
-`sdk-release.yml` builds the commit that set its version. It runs the shared gate (`make sdk-gate`
-against a fresh runc daemon behind a TLS front), the SDK's check, the pack or build, and a clean
-install and import. When the version already has a published GitHub release, the build ships that
-release's files in place of its own, so the registries get the same bytes. The npm job (environment
-`npm`) and the PyPI job (environment `pypi`) then publish those exact files by trusted publishing. Each job gets an OIDC token, and the repository
-holds no registry token.
+`sdk-release.yml` builds the commit that set its version. The shared gate (`make sdk-gate` against a
+fresh runc daemon behind a TLS front) packs both SDKs, installs and tests those archives, and records
+their sha256 digests. The SDK's job runs its check, takes the gate's archives, checks them against
+those digests, and installs and imports them once more in a clean project. No job takes an archive
+from a GitHub release. The npm job (environment `npm`) and the PyPI job (environment `pypi`) check
+the files against the gate's digests once more, and refuse a published GitHub release of the version
+that holds any other file. Then they publish those exact files by trusted publishing. Each job gets
+an OIDC token, and the repository holds no registry token.
 
 Last, the run tags `sdk-typescript-v<version>` or `sdk-python-v<version>`, the latter in PEP 440,
 and creates its GitHub release. The releases/latest link must stay a shard binary release, so an SDK
@@ -129,15 +131,16 @@ A prerelease such as `0.2.0-alpha.0` ships to npm under the dist-tag `alpha`, an
 
 ### Recover from a partial failure
 
-Every publish step checks before it writes. A version already on its registry with the same files
-is skipped, and one with different files fails the run. An existing tag or release is reused. To
-retry, re-run the failed jobs, or run `gh workflow run sdk-publish.yml --ref main`. If npm took a
-version and PyPI failed, the retry publishes only to PyPI. A failure on different files means the
-registry holds another build of that version. A registry never replaces a version, so release a new
-one with a changeset.
+Every publish step checks before it writes. A version already on its registry with the same files is
+skipped, and one with different files fails the run. An existing tag is reused, and so is an
+existing release that holds the tested files. To retry, re-run the failed jobs, or run
+`gh workflow run sdk-publish.yml --ref main`. If npm took a version and PyPI failed, the retry
+publishes only to PyPI. A failure on different files means the registry holds another build of that
+version. A registry never replaces a version, so release a new one with a changeset.
 
-The first release, 0.1.0, ships the files of the GitHub releases `sdk-typescript-v0.1.0` and
-`sdk-python-v0.1.0`, and keeps those tags and releases as they are.
+The first release, 0.1.0, shipped the files of the GitHub releases `sdk-typescript-v0.1.0` and
+`sdk-python-v0.1.0`, and those tags and releases stay as they are. A GitHub release that holds
+other files than the gate tested stops the run before it publishes: delete that release, then re-run.
 
 ### Setup
 

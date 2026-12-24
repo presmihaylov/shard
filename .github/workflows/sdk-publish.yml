@@ -123,6 +123,8 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ needs.plan.outputs.typescript_version }}
+      TAG: ${{ needs.plan.outputs.typescript_tag }}
+      TESTED: ${{ needs.build-typescript.outputs.typescript_sums }}
     steps:
       - uses: actions/checkout@v4
 
@@ -134,17 +136,28 @@ jobs:
       - name: npm
         run: npm install -g npm@11.21.0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sdk-typescript
           path: ${{ runner.temp }}/sdk
 
+      # The gate's digests, not the artifact's own sums, say which bytes may ship.
       - name: the tested files
         working-directory: ${{ runner.temp }}/sdk
         run: |
+          printf '%s\n' "$TESTED" >"$RUNNER_TEMP/tested.sums"
+          tested=$(awk '{print $2}' "$RUNNER_TEMP/tested.sums")
+          [ "$tested" = "useshards-$VERSION.tgz" ] || { echo "the gate tested $tested, not useshards-$VERSION.tgz"; exit 1; }
+          sha256sum -c "$RUNNER_TEMP/tested.sums"
           sha256sum -c SHA256SUMS
           packed=$(tar -xOzf "useshards-$VERSION.tgz" package/package.json | jq -er .version)
           [ "$packed" = "$VERSION" ] || { echo "the tarball says $packed, but the plan says $VERSION"; exit 1; }
+
+      # A GitHub release of this version, made by hand or by an earlier run, must hold exactly the tested files.
+      - name: what the GitHub release holds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 sdks/release/release.py assets --tag "$TAG" --dir "$RUNNER_TEMP/sdk"
 
       # npm never replaces a version, so a retry skips the same files and fails on different ones.
       - id: registry
@@ -179,19 +192,37 @@ jobs:
       id-token: write
     env:
       VERSION: ${{ needs.plan.outputs.python_version }}
+      TAG: ${{ needs.plan.outputs.python_tag }}
+      TESTED: ${{ needs.build-python.outputs.python_sums }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sdk-python
           path: dist
 
-      # The upload takes every file in its directory, so the sums move out of it.
+      # The gate's digests, not the artifact's own sums, say which bytes may ship.
       - name: the tested files
         working-directory: dist
         run: |
+          printf '%s\n' "$TESTED" >"$RUNNER_TEMP/tested.sums"
+          want=$(printf '%s\n' "useshards-$VERSION-py3-none-any.whl" "useshards-$VERSION.tar.gz" | sort)
+          tested=$(awk '{print $2}' "$RUNNER_TEMP/tested.sums" | sort)
+          [ "$tested" = "$want" ] || { echo "the gate tested $tested, not $want"; exit 1; }
+          sha256sum -c "$RUNNER_TEMP/tested.sums"
           sha256sum -c SHA256SUMS
+
+      # A GitHub release of this version, made by hand or by an earlier run, must hold exactly the tested files.
+      - name: what the GitHub release holds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 sdks/release/release.py assets --tag "$TAG" --dir dist
+
+      # The upload takes every file in its directory, so the sums move out of it.
+      - name: only the packages
+        working-directory: dist
+        run: |
           mv SHA256SUMS "$RUNNER_TEMP/SHA256SUMS"
           want=$(printf '%s\n' "useshards-$VERSION-py3-none-any.whl" "useshards-$VERSION.tar.gz" | sort)
           [ "$(ls | sort)" = "$want" ] || { echo "expected $want, found: $(ls)"; exit 1; }
@@ -234,7 +265,7 @@ jobs:
 
   release-typescript:
     name: release typescript
-    needs: [plan, npm]
+    needs: [plan, build-typescript, npm]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -244,13 +275,14 @@ jobs:
       TAG: ${{ needs.plan.outputs.typescript_tag }}
       REF: ${{ needs.plan.outputs.typescript_ref }}
       PRERELEASE: ${{ needs.plan.outputs.typescript_prerelease }}
+      TESTED: ${{ needs.build-typescript.outputs.typescript_sums }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sdk-typescript
           path: ${{ runner.temp }}/sdk
@@ -260,7 +292,7 @@ jobs:
 
   release-python:
     name: release python
-    needs: [plan, pypi]
+    needs: [plan, build-python, pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -270,13 +302,14 @@ jobs:
       TAG: ${{ needs.plan.outputs.python_tag }}
       REF: ${{ needs.plan.outputs.python_ref }}
       PRERELEASE: ${{ needs.plan.outputs.python_prerelease }}
+      TESTED: ${{ needs.build-python.outputs.python_sums }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sdk-python
           path: ${{ runner.temp }}/sdk

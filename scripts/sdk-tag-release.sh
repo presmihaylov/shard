@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Tags one SDK version and creates its GitHub release from the tested files in $RUNNER_TEMP/sdk, run by sdk-publish.yml.
+# $TESTED holds the sha256sum lines the gate recorded for the files it tested.
 set -euo pipefail
 
 dir="$RUNNER_TEMP/sdk"
-(cd "$dir" && sha256sum -c SHA256SUMS)
+printf '%s\n' "$TESTED" >"$RUNNER_TEMP/tested.sums"
+(cd "$dir" && sha256sum -c SHA256SUMS && sha256sum -c "$RUNNER_TEMP/tested.sums")
 
 # This job can write, so the list holds the drafts the plan cannot see.
 drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .draft")
@@ -13,15 +15,7 @@ case "$drafts" in
     exit 1
     ;;
   *false*)
-    for file in "$dir"/*; do
-      name=$(basename "$file")
-      if [ "$name" = SHA256SUMS ]; then
-        continue
-      fi
-      want="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
-      got=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$name\") | .digest")
-      [ "$got" = "$want" ] || { echo "::error::the release $TAG holds $name as ${got:-nothing}, not $want"; exit 1; }
-    done
+    python3 sdks/release/release.py assets --tag "$TAG" --dir "$dir"
     echo "the release $TAG holds these files, so it stays as it is"
     exit 0
     ;;

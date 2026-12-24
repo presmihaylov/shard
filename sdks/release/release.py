@@ -1,8 +1,9 @@
-"""The SDK release tooling: the version bridge, the changeset check, the publish plan and the artifact compare."""
+"""The SDK release tooling: the version bridge, the changeset check, the publish plan and the archive checks."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -359,6 +360,53 @@ def compare(a: Path, b: Path) -> list[str]:
     return problems
 
 
+# The assets of the published release of a tag, by name to digest, or None when no published release holds the tag.
+Assets = Callable[[str], dict[str, str] | None]
+
+
+def digests(directory: Path) -> dict[str, str]:
+    return {
+        path.name: f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"
+        for path in sorted(directory.iterdir())
+        if path.is_file()
+    }
+
+
+def release_problems(tag: str, held: dict[str, str] | None, tested: dict[str, str]) -> list[str]:
+    """Each way the published release of tag differs from the tested files; a tag with no release passes."""
+    if held is None:
+        return []
+    problems = [
+        f"the release {tag} holds {name}, which the tested build lacks" for name in sorted(held.keys() - tested.keys())
+    ]
+    problems += [f"the release {tag} lacks {name}" for name in sorted(tested.keys() - held.keys())]
+    problems += [
+        f"the release {tag} holds {name} as {held[name] or 'no digest'}, not {tested[name]}"
+        for name in sorted(held.keys() & tested.keys())
+        if held[name] != tested[name]
+    ]
+    return problems
+
+
+def gh_assets(repo: str) -> Assets:
+    def lookup(tag: str) -> dict[str, str] | None:
+        query = '.assets[] | [.name, (.digest // "")] | @tsv'
+        done = subprocess.run(
+            ["gh", "api", f"repos/{repo}/releases/tags/{tag}", "--jq", query], capture_output=True, text=True
+        )
+        if done.returncode != 0:
+            if "HTTP 404" in done.stderr:
+                return None
+            raise ReleaseError(f"read the release {tag} of {repo}: {done.stderr.strip()}")
+        held: dict[str, str] = {}
+        for line in done.stdout.splitlines():
+            name, _, digest = line.partition("\t")
+            held[name] = digest
+        return held
+
+    return lookup
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -370,6 +418,9 @@ def main(argv: list[str]) -> int:
     comparer = verbs.add_parser("compare", help="the two archives hold the same members with the same bytes")
     comparer.add_argument("a", type=Path)
     comparer.add_argument("b", type=Path)
+    assets = verbs.add_parser("assets", help="a published release of the tag holds exactly the files in the directory")
+    assets.add_argument("--tag", required=True)
+    assets.add_argument("--dir", required=True, type=Path)
     args = parser.parse_args(argv)
 
     try:
@@ -400,6 +451,16 @@ def run(args: argparse.Namespace) -> int:
     repo = os.environ.get("GITHUB_REPOSITORY")
     if not repo:
         raise ReleaseError("GITHUB_REPOSITORY is not set")
+
+    # A failed lookup raises, so the deletion advice follows only a release seen to hold other files.
+    if args.verb == "assets":
+        problems = release_problems(args.tag, gh_assets(repo)(args.tag), digests(args.dir))
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        if problems:
+            print(f"error: the release {args.tag} is not the tested build; delete it, then re-run", file=sys.stderr)
+        return 1 if problems else 0
+
     out = plan(ROOT, gh_releases(repo), registry_has)
     lines = "".join(f"{key}={value}\n" for key, value in out.items())
     print(lines, end="")
