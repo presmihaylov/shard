@@ -10,7 +10,7 @@ import (
 )
 
 // A recheck follows the sandbox's policy through attach, detach and tighten, against the address the stream reached, and logs a refusal alone.
-// A sandbox beside it whose policy never changes keeps every stream through all of it, with nothing logged.
+// A sandbox beside it whose policy never changes keeps every stream through all of it, with nothing logged, even with its secret removed.
 func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(t *testing.T) {
 	domain := func(host string) models.Rule {
 		return models.Rule{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: host}, Protocol: "tcp", Ports: []int{80, 443}}
@@ -20,7 +20,8 @@ func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(
 	holding := func(policy string) []models.Sandbox {
 		return []models.Sandbox{
 			{ID: "sb", Policy: policy, Address: netip.MustParsePrefix("10.87.0.2/16")},
-			{ID: "steady", Policy: "wide", Address: netip.MustParsePrefix("10.87.0.3/16")},
+			// steady's secret was removed from the store, which no verdict reads.
+			{ID: "steady", Policy: "wide", Secrets: []string{"GONE"}, Address: netip.MustParsePrefix("10.87.0.3/16")},
 		}
 	}
 	records := &countingRecords{sandboxes: holding("")}
@@ -80,5 +81,18 @@ func TestARecheckTheLogRefusesStillAnswersTheRefusal(t *testing.T) {
 	got, err := b.Recheck(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true}, netip.AddrPortFrom(upstream, 443))
 	if got.Allowed || !errors.Is(err, proxy.ErrUnlogged) || !errors.Is(err, log.err) {
 		t.Errorf("Recheck = %+v, %v; want the refusal with an unlogged error that wraps the log's", got, err)
+	}
+}
+
+// Records that do not read back give no decision at all, never a refusal, so the proxy keeps the stream.
+func TestARecheckOverUnreadableRecordsAnswersNoDecision(t *testing.T) {
+	b, log := newBrokerLog(t, fakeRecords{err: errors.New("the record of sb does not read back")}, fakeSecrets{})
+
+	got, err := b.Recheck(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true}, netip.AddrPortFrom(upstream, 443))
+	if err == nil || errors.Is(err, proxy.ErrUnlogged) || got.Rule != "" {
+		t.Errorf("Recheck = %+v, %v; want no decision and a fault that is not an unlogged refusal", got, err)
+	}
+	if len(log.records) != 0 {
+		t.Errorf("a recheck with no decision logged %+v", log.records)
 	}
 }
