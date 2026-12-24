@@ -369,6 +369,10 @@ func Exec(ctx context.Context, dial Dialer, id string, header ExecHeader, spec m
 	go feedResizes(ctx, conn, &writes, spec.Resizes)
 
 	exit, err := readExec(ctx, conn, id, spec)
+	// The guest can report the killed command's exit before the cancel hangs up, and that exec was still cancelled.
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return models.ExitStatus{}, errors.Join(execFailure(ctx, header, err), giveUp(stop, conn, &writes, canceled), stdinFault(fed))
 	}
