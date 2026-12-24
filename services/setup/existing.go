@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -438,6 +439,9 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 			return saveManifest(ctx, h, m)
 		}},
 	}
+	if h.OS == "darwin" {
+		steps = append(steps, Step{Title: "Update the launchd files", Do: func(ctx context.Context) error { return refreshMacServices(ctx, h, m) }})
+	}
 	done := "Upgraded to shard " + rel.Tag + "."
 	if service == ServiceActive {
 		steps = append(steps,
@@ -457,6 +461,64 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	}
 
 	return s.UI.Print("", done)
+}
+
+// refreshMacServices rewrites the launchd files setup owns from this release, so an upgraded install rotates serve.log too; the account in them stays the one setup chose.
+func refreshMacServices(ctx context.Context, h Host, m Manifest) (err error) {
+	owned := func(p string) bool { return slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == p }) }
+	files := map[string]func(user string) string{}
+	if owned(newsyslog) {
+		files[newsyslog] = newsyslogText
+	}
+	if m.API != "" && owned(servePlist) {
+		files[servePlist] = func(user string) string { return servePlistText(user, m.API) }
+	}
+	if len(files) == 0 {
+		return nil
+	}
+
+	user, err := launchdUser(h, m)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "shard-launchd-*")
+	if err != nil {
+		return fmt.Errorf("update the launchd files: %w", err)
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+
+	for _, dst := range slices.Sorted(maps.Keys(files)) {
+		src := filepath.Join(dir, filepath.Base(dst))
+		if err := os.WriteFile(src, []byte(files[dst](user)), 0o600); err != nil {
+			return err
+		}
+		if _, err := privileged(ctx, h, "install", "-m", "0644", src, rooted(h, dst)); err != nil {
+			return fmt.Errorf("update %s: %w", dst, err)
+		}
+	}
+
+	return nil
+}
+
+// userNamePattern finds the account a setup-written plist runs as.
+var userNamePattern = regexp.MustCompile(`<key>UserName</key>\s*<string>([^<]+)</string>`)
+
+// launchdUser reads the account from the plist setup wrote, so a person other than the installer can run the upgrade.
+func launchdUser(h Host, m Manifest) (string, error) {
+	for _, p := range []string{launchdPlist, servePlist} {
+		if !slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == p }) {
+			continue
+		}
+		data, err := os.ReadFile(rooted(h, p))
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", p, err)
+		}
+		if found := userNamePattern.FindSubmatch(data); found != nil {
+			return string(found[1]), nil
+		}
+	}
+
+	return "", errors.New("no launchd file setup wrote names the account shard runs as")
 }
 
 // upgradeTargets is every binary the manifest owns, and the CLI that runs setup when the manifest does not own it.

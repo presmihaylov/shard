@@ -446,3 +446,28 @@ func watching(w *watcher) bool {
 
 	return w.running
 }
+
+// A stream authorized while a ledger read fails is judged by the next read, not cut for a failure older than it.
+func TestAGuardThatJoinsDuringAFailedReadSurvivesIt(t *testing.T) {
+	env := newTokenEnv(t)
+	server := guardedServer(t, env)
+	early, earlyStop := server.guard(t.Context(), guardedClaims(t, env, "early"))
+	t.Cleanup(earlyStop)
+
+	var late context.Context
+	server.watch.refresh = func() error {
+		var lateStop func()
+		late, lateStop = server.guard(t.Context(), guardedClaims(t, env, "late"))
+		t.Cleanup(lateStop)
+
+		return errors.New("the ledger is unreadable")
+	}
+	server.watch.check()
+
+	if early.Err() == nil {
+		t.Error("a guard from before the failed read stayed open")
+	}
+	if late.Err() != nil {
+		t.Errorf("a guard that joined during the failed read ended for %v", context.Cause(late))
+	}
+}

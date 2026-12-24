@@ -791,3 +791,52 @@ func TestAPIDoneNamesTheWayIn(t *testing.T) {
 		t.Fatalf("the VPN text is:\n%s", vpn)
 	}
 }
+
+// An install from before serve opened its own log keeps the old plist and rotation, since an upgrade replaces only binaries; the upgrade rewrites both and reloads the job.
+func TestAMacUpgradeRewritesTheServeLogFilesAndReloadsTheJob(t *testing.T) {
+	f := newFakeHost(t)
+	m := Manifest{Version: "v0.1.0", Provider: "vz", API: "127.0.0.1:7999", Files: []Owned{{Path: launchdPlist, Kind: KindService}, {Path: newsyslog, Kind: KindConfig}, {Path: servePlist, Kind: KindService}}}
+	oldPlist := strings.Replace(servePlistText("alice", m.API), "\t\t<string>--log</string>\n\t\t<string>/var/log/shard/serve.log</string>\n", "", 1)
+	if oldPlist == servePlistText("alice", m.API) {
+		t.Fatal("the old plist still passes --log")
+	}
+	f.write(t, servePlist, oldPlist)
+	f.write(t, launchdPlist, launchdPlistText("alice"))
+	f.write(t, newsyslog, "/var/log/shard/daemon.log    alice:staff  600  6     10240    *    -     /var/lib/shard/daemon.pid  1\n")
+	f.launchd = "state = running\n"
+	h := f.host(nil)
+	h.OS = "darwin"
+
+	if err := refreshMacServices(t.Context(), h, m); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if got, _ := f.read(t, servePlist); got != servePlistText("alice", m.API) {
+		t.Errorf("the serve plist is\n%s\nwant this release's, for alice at %s", got, m.API)
+	}
+	if got, _ := f.read(t, newsyslog); got != newsyslogText("alice") {
+		t.Errorf("the rotation is\n%s\nwant this release's, for alice", got)
+	}
+
+	if err := restartAPI(t.Context(), h); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	stop, start := slices.Index(f.calls, "launchctl bootout system/shard.serve"), slices.Index(f.calls, "launchctl bootstrap system "+rooted(h, servePlist))
+	if stop < 0 || start < stop {
+		t.Fatalf("calls = %q, want the job booted out and bootstrapped from the new plist", f.calls)
+	}
+}
+
+// Files an operator wrote and setup never recorded are left as they are.
+func TestAMacUpgradeLeavesFilesSetupDoesNotOwn(t *testing.T) {
+	f := newFakeHost(t)
+	f.write(t, newsyslog, "the operator's own\n")
+	h := f.host(nil)
+	h.OS = "darwin"
+
+	if err := refreshMacServices(t.Context(), h, Manifest{Files: []Owned{{Path: launchdPlist, Kind: KindService}}}); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if got, _ := f.read(t, newsyslog); got != "the operator's own\n" {
+		t.Errorf("an unowned rotation file became %q", got)
+	}
+}

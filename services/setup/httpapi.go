@@ -799,11 +799,19 @@ func apiState(ctx context.Context, h Host) (ServiceState, error) {
 
 // restartAPI follows a daemon restart, so a Mac front, which launchd does not tie to the daemon, runs the new binary too.
 func restartAPI(ctx context.Context, h Host) error {
-	cmd := []string{"systemctl", "restart", serveUnitName}
-	if h.OS == "darwin" {
-		cmd = []string{"launchctl", "kickstart", "-k", serveLabel}
+	if h.OS != "darwin" {
+		if _, err := privileged(ctx, h, "systemctl", "restart", serveUnitName); err != nil {
+			return fmt.Errorf("restart the HTTP API: %w", err)
+		}
+
+		return nil
 	}
-	if _, err := privileged(ctx, h, cmd[0], cmd[1:]...); err != nil {
+
+	// A kickstart keeps the plist launchd loaded, so the job is reloaded to take the one the upgrade wrote.
+	if err := bootout(ctx, h, serveLabel); err != nil {
+		return fmt.Errorf("stop the HTTP API: %w", err)
+	}
+	if _, err := privileged(ctx, h, "launchctl", "bootstrap", "system", rooted(h, servePlist)); err != nil {
 		return fmt.Errorf("restart the HTTP API: %w", err)
 	}
 

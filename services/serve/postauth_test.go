@@ -45,7 +45,7 @@ func TestThePostAuthCapsStayUnderHalfOfWhatTheFdLimitCarries(t *testing.T) {
 		wantTotal, wantPerToken  int
 	}{
 		{total: DefaultConnections, perToken: DefaultConnectionsPerToken, carried: 262112, wantTotal: DefaultConnections, wantPerToken: DefaultConnectionsPerToken},
-		{total: DefaultConnections, perToken: DefaultConnectionsPerToken, carried: 480, wantTotal: 240, wantPerToken: 240},
+		{total: DefaultConnections, perToken: DefaultConnectionsPerToken, carried: 480, wantTotal: 80, wantPerToken: 80},
 		{total: 10, perToken: 4, carried: 1, wantTotal: 1, wantPerToken: 1},
 	} {
 		gate := newPostAuth(c.total, c.perToken, c.carried)

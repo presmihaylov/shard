@@ -10,7 +10,7 @@ import (
 const (
 	// DefaultConnectionsPerToken leaves a busy client room for every exec stream and logs -f it holds, and no token the whole front.
 	DefaultConnectionsPerToken = 512
-	// DefaultConnections bounds the connections every valid token holds together, each a front fd and a daemon fd.
+	// DefaultConnections bounds the connections every valid token holds together, each up to six fds once spliced.
 	DefaultConnections = 2048
 )
 
@@ -44,9 +44,12 @@ type postAuth struct {
 	tokens map[string]int
 }
 
-// newPostAuth keeps total within half of what the fd limit carries, so a token flood leaves fds for the clients still showing theirs.
+// streamFDs is what one authorized stream can hold: its two sockets, and on Linux a splice pipe of two fds for each direction.
+const streamFDs = 6
+
+// newPostAuth keeps total within half of the fd limit, which carried counts in pairs, so a token flood leaves fds for the clients still showing theirs.
 func newPostAuth(total, perToken, carried int) *postAuth {
-	total = max(min(total, carried/2), 1)
+	total = max(min(total, carried/streamFDs), 1)
 
 	return &postAuth{total: total, perToken: min(perToken, total), tokens: map[string]int{}}
 }

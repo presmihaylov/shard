@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -20,6 +22,8 @@ type guarded struct {
 type watcher struct {
 	tokens   *ledger
 	interval time.Duration
+	// refresh rereads the ledger; a test stands in for it.
+	refresh func() error
 
 	mu      sync.Mutex
 	guards  map[*guarded]struct{}
@@ -27,7 +31,7 @@ type watcher struct {
 }
 
 func newWatcher(tokens *ledger) *watcher {
-	return &watcher{tokens: tokens, interval: tokenCheckInterval, guards: map[*guarded]struct{}{}}
+	return &watcher{tokens: tokens, interval: tokenCheckInterval, refresh: tokens.refresh, guards: map[*guarded]struct{}{}}
 }
 
 // add watches g, and starts the loop that only runs while a connection is guarded.
@@ -67,20 +71,21 @@ func (w *watcher) check() bool {
 
 		return false
 	}
+	// Only the guards that existed before the read are judged by it, so a stream authorized meanwhile is not cut for an older failure.
+	judged := slices.Collect(maps.Keys(w.guards))
 	w.mu.Unlock()
 
 	// Read outside the lock, so a slow ledger delays no connection that starts or ends.
-	err := w.tokens.refresh()
+	err := w.refresh()
+	entries := w.tokens.entries()
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for g := range w.guards {
+	for _, g := range judged {
 		if err != nil {
 			g.cancel(fmt.Errorf("read the token ledger: %w", err))
 
 			continue
 		}
-		entry, known := w.tokens.lookup(g.id)
+		entry, known := entries[g.id]
 		if !known || entry.Revoked {
 			g.cancel(errors.New("the token is revoked or absent from the ledger"))
 		}
