@@ -69,6 +69,11 @@ type Config struct {
 	// TrustedProxies are the addresses and CIDR prefixes of proxies whose every connection opens with a PROXY protocol header naming the client; empty trusts none.
 	TrustedProxies []string
 	Out            io.Writer
+	// MaxConnections and MaxConnectionsPerToken bound the authorized connections held at once; zero is the default.
+	MaxConnections         int
+	MaxConnectionsPerToken int
+	// LogPath is a file serve writes its log to in place of Out, and reopens once newsyslog rotates it.
+	LogPath string
 }
 
 // Server is one front, over one signing key and one daemon socket.
@@ -80,9 +85,11 @@ type Server struct {
 	caps        *capMux
 	trusted     []netip.Prefix
 	preAuth     *preAuth
+	postAuth    *postAuth
+	watch       *watcher
 	headTimeout time.Duration
 	log         *log.Logger
-	// refusals bounds the lines a flood past the pre-auth cap writes, per source.
+	// refusals bounds the lines a refused or unauthenticated client writes, per source.
 	refusals *lograte.Log
 }
 
@@ -128,6 +135,11 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	remote, local := preAuthPools(total)
+	connections, perToken, err := connectionCaps(cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	logger := log.New(out, "", log.LstdFlags)
 
 	return &Server{
@@ -138,14 +150,41 @@ func New(cfg Config) (*Server, error) {
 		caps:        caps,
 		trusted:     trusted,
 		preAuth:     newPreAuth(remote, local, preAuthPerSource),
+		postAuth:    newPostAuth(connections, perToken, total),
+		watch:       newWatcher(tokens),
 		headTimeout: defaultHeadTimeout,
 		log:         logger,
 		refusals:    lograte.New(logger, "serve"),
 	}, nil
 }
 
+// connectionCaps reads the two caps on authorized connections, where zero is the default and a negative one is refused.
+func connectionCaps(cfg Config) (int, int, error) {
+	if cfg.MaxConnections < 0 || cfg.MaxConnectionsPerToken < 0 {
+		return 0, 0, fmt.Errorf("the caps on connections must be positive, got %d in total and %d per token", cfg.MaxConnections, cfg.MaxConnectionsPerToken)
+	}
+	connections, perToken := cfg.MaxConnections, cfg.MaxConnectionsPerToken
+	if connections == 0 {
+		connections = DefaultConnections
+	}
+	if perToken == 0 {
+		perToken = DefaultConnectionsPerToken
+	}
+
+	return connections, perToken, nil
+}
+
 // Run binds the front and serves it until ctx ends.
-func Run(ctx context.Context, cfg Config) error {
+func Run(ctx context.Context, cfg Config) (err error) {
+	if cfg.LogPath != "" {
+		logFile, openErr := openLogFile(cfg.LogPath)
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { err = errors.Join(err, logFile.Close()) }()
+		cfg.Out = logFile
+	}
+
 	server, err := New(cfg)
 	if err != nil {
 		return err
@@ -156,7 +195,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	server.log.Printf("serve listening on %s over plain http, in front of %s", listener.Addr(), server.socket)
+	server.log.Printf("serve listening on %s over plain http, in front of %s, holding %d authorized connections, %d per token", listener.Addr(), server.socket, server.postAuth.total, server.postAuth.perToken)
 	if !loopback(listener.Addr()) {
 		server.log.Printf("serve: %s is not loopback, so a token crosses the network in clear text up to this port", listener.Addr())
 	}
@@ -292,10 +331,11 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, held *slot) {
 	if !ok {
 		return
 	}
+	source := sourceOf(client.RemoteAddr())
 
 	method, target, ok := requestLine(head)
 	if !ok {
-		s.reject(client)
+		s.reject(client, source)
 
 		return
 	}
@@ -303,20 +343,27 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, held *slot) {
 	token, ok, forbid, reason := s.authorize(head, method, target)
 	if !ok {
 		if forbid {
-			s.forbid(client, token.Subject, api.Scope(reason))
+			s.forbid(client, source, token.Subject, api.Scope(reason))
 
 			return
 		}
-		s.refuse(client, reason)
+		s.refuse(client, source, reason)
 
 		return
 	}
+	// Taken before the pre-auth slot goes, so no connection is ever outside both caps.
+	if limited := s.postAuth.enter(token.ID); limited != nil {
+		s.limit(client, source, token.Subject, limited)
+
+		return
+	}
+	defer s.postAuth.leave(token.ID)
 	s.log.Printf("authorized %s as %s", client.RemoteAddr(), token.Subject)
 	head = stampScopes(head, token.Scopes)
 	ctx, stopGuard := s.guard(ctx, token)
 	defer stopGuard()
 	defer context.AfterFunc(ctx, closeConn)()
-	// A logs -f or an exec attach holds its connection for long, and a valid client must not be refused for that.
+	// A logs -f or an exec attach holds its connection for long, so the post-auth cap, sized for that, bounds it from here.
 	held.free()
 
 	upstream, err := (&net.Dialer{}).DialContext(ctx, "unix", s.socket)
@@ -359,7 +406,7 @@ func (s *Server) readRequest(conn net.Conn, held *slot) (net.Conn, []byte, bool)
 
 	head, err := readHead(client)
 	if err != nil {
-		s.log.Printf("read the request from %s: %v", client.RemoteAddr(), err)
+		s.refusals.Printf(sourceOf(client.RemoteAddr()), "read the request from %s: %v", client.RemoteAddr(), err)
 
 		return nil, nil, false
 	}
@@ -508,27 +555,33 @@ func validMethod(method string) bool {
 }
 
 // reject answers 400 and closes. The daemon would refuse the line too, so nothing is dialed.
-func (s *Server) reject(conn net.Conn) {
-	s.log.Printf("rejected the connection from %s: the request line does not parse", conn.RemoteAddr())
+func (s *Server) reject(conn net.Conn, source netip.Addr) {
+	s.refusals.Printf(source, "rejected the connection from %s: the request line does not parse", conn.RemoteAddr())
 	s.answer(conn, "400 Bad Request", badRequestLine)
 }
 
 // refuse answers 401 and closes. Nothing is dialed, so a request with no valid token never reaches the daemon.
-func (s *Server) refuse(conn net.Conn, reason string) {
-	s.log.Printf("refused the connection from %s: %s", conn.RemoteAddr(), reason)
+func (s *Server) refuse(conn net.Conn, source netip.Addr, reason string) {
+	s.refusals.Printf(source, "refused the connection from %s: %s", conn.RemoteAddr(), reason)
 	s.answer(conn, "401 Unauthorized", unauthorized)
 }
 
 // forbid answers 403 and closes. The token is valid but lacks need, or no scope reaches the route, so nothing is dialed.
-func (s *Server) forbid(conn net.Conn, sub string, need api.Scope) {
+func (s *Server) forbid(conn net.Conn, source netip.Addr, sub string, need api.Scope) {
 	if need == "" {
-		s.log.Printf("forbade %s as %s: no scope reaches the route", conn.RemoteAddr(), sub)
+		s.refusals.Printf(source, "forbade %s as %s: no scope reaches the route", conn.RemoteAddr(), sub)
 		s.answer(conn, "403 Forbidden", unrouted)
 
 		return
 	}
-	s.log.Printf("forbade %s as %s: the route needs %s", conn.RemoteAddr(), sub, need)
+	s.refusals.Printf(source, "forbade %s as %s: the route needs %s", conn.RemoteAddr(), sub, need)
 	s.answer(conn, "403 Forbidden", forbidden(need))
+}
+
+// limit answers 429 and closes. The token is valid but holds its share of the connections, or all of them do, so nothing is dialed.
+func (s *Server) limit(conn net.Conn, source netip.Addr, sub string, limited *ConnectionLimitError) {
+	s.refusals.Printf(source, "refused %s as %s: %v", conn.RemoteAddr(), sub, limited)
+	s.answer(conn, "429 Too Many Requests", limited.body())
 }
 
 func (s *Server) answer(conn net.Conn, status, body string) {

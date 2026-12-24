@@ -894,9 +894,13 @@ var helps = map[string]verbHelp{
 			{"--listen <address>", "listen address", serve.DefaultListen},
 			signingKeyHelp,
 			{"--trusted-proxy <ip|cidr>[,...]", "proxy that sends a PROXY protocol header; repeatable", ""},
+			{"--max-connections <n>", "authorized connections held open at once, across all tokens", strconv.Itoa(serve.DefaultConnections)},
+			{"--max-connections-per-token <n>", "authorized connections one token holds open at once", strconv.Itoa(serve.DefaultConnectionsPerToken)},
+			{"--log <path>", "log file, reopened once rotated and moved aside past 64MiB", ""},
 		},
 		notes: []note{
 			para("The local daemon must be active.", "Use 'shard tokens mint' to create API keys."),
+			para("A connection past either cap gets 429 connection_limit.", "Both caps stay under half of what the file descriptor limit carries."),
 			para("Use an HTTPS proxy or tunnel for public access.", "HTTP is suitable for local access or an encrypted VPN."),
 			para(
 				"Each client may hold 32 connections that have not yet sent a valid token.",

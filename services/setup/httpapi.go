@@ -929,6 +929,9 @@ const servePlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 		<string>serve</string>
 		<string>--listen</string>
 		<string>127.0.0.1:7850</string>
+		<!-- launchd opens the log once, so serve opens it itself and reopens it once newsyslog moves it aside. -->
+		<string>--log</string>
+		<string>/var/log/shard/serve.log</string>
 	</array>
 	<!-- The daemon's own user, who owns its socket and the signing key under /var/lib/shard/auth. -->
 	<key>UserName</key>
@@ -943,6 +946,7 @@ const servePlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	</dict>
 	<key>ThrottleInterval</key>
 	<integer>1</integer>
+	<!-- The same file, for what serve prints before --log takes over, and a refusal to start. -->
 	<key>StandardOutPath</key>
 	<string>/var/log/shard/serve.log</string>
 	<key>StandardErrorPath</key>
