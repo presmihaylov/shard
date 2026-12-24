@@ -15,6 +15,7 @@ import (
 
 // TestAParkedSandboxComesBackWhole parks three running sandboxes, as the shutdown unit does before a reboot, and checks
 // that the park let go of each runtime, refused a start, and that the next daemon start brought each back with its files.
+// unless-stopped is the policy an operator mark keeps down, so the start after proves the park never set one.
 func TestAParkedSandboxComesBackWhole(t *testing.T) {
 	newCreateApp(t)
 	if err := daemonUnderTest.halt(); err != nil {
@@ -41,12 +42,12 @@ func TestAParkedSandboxComesBackWhole(t *testing.T) {
 
 	var ids []string
 	for range 3 {
-		id := runDetachedWith(t, app, out, nil, []string{"--restart", "always"}, "sleep", "1000000")
+		id := runDetachedWith(t, app, out, nil, []string{"--restart", "unless-stopped"}, "sleep", "1000000")
 		guest(t, app, out, id, "sh", "-c", "touch /mine && chown 65534:65534 /mine")
 		ids = append(ids, id)
 	}
 	// A sandbox the operator stopped stays down through the park and the start after it.
-	held := runDetachedWith(t, app, out, nil, []string{"--restart", "always"}, "sleep", "1000000")
+	held := runDetachedWith(t, app, out, nil, []string{"--restart", "unless-stopped"}, "sleep", "1000000")
 	if err := app.Run(t.Context(), []string{"stop", held}); err != nil {
 		t.Fatalf("stop %s: %v", held, err)
 	}
