@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -104,6 +107,51 @@ func TestReleaseClosesAPortNoTaskTook(t *testing.T) {
 	ln, err := net.Listen("tcp", netip.AddrPortFrom(address, port).String())
 	if err != nil {
 		t.Fatalf("the port is still held: %v", err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlyADaemonThatOwnsTheHostHoldsThePorts(t *testing.T) {
+	d := &deps{cfg: Config{Root: t.TempDir(), Out: io.Discard}}
+	// The rest of the reconcile may fail on a host with no runtime; the ports are decided first.
+	_ = reconciler{deps: d, lifecycle: &lifecycle{deps: d, base: t.Context()}}.Reconcile(t.Context(), func(string) {})
+	if d.ports.tcp != nil || d.ports.udp != nil {
+		t.Fatalf("a daemon without the host lock held %d tcp and %d udp ports", len(d.ports.tcp), len(d.ports.udp))
+	}
+}
+
+type failingReconciler func()
+
+func (f failingReconciler) Reconcile(context.Context, func(string)) error {
+	f()
+
+	return errors.New("the reconcile failed")
+}
+
+func TestAFailedReconcileGivesThePortsBackUnderTheHostLock(t *testing.T) {
+	address, port := netip.MustParseAddr("127.0.0.1"), freePort(t)
+	held, hostLock := &heldPorts{}, filepath.Join(t.TempDir(), "host.lock")
+	drained := false
+	err := New(t.TempDir(), io.Discard).WithHostLock(hostLock).
+		WithReconciler(failingReconciler(func() { held.hold(address, []uint16{port}, nil) })).
+		WithDrain(func() {
+			drained = true
+			if err := held.release(); err != nil {
+				t.Error(err)
+			}
+			if lock, err := takeHostLock(hostLock, "the next root"); err == nil {
+				t.Errorf("the host lock was free before the ports were given back: %v", lock.Release())
+			}
+		}).Run(t.Context())
+	if err == nil || !drained {
+		t.Fatalf("Run = %v, drained %t; want the reconcile's error after the drain", err, drained)
+	}
+
+	ln, err := net.Listen("tcp", netip.AddrPortFrom(address, port).String())
+	if err != nil {
+		t.Fatalf("the next daemon finds the port busy: %v", err)
 	}
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)

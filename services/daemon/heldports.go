@@ -9,7 +9,6 @@ import (
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/services/network"
-	"github.com/presmihaylov/shard/services/provider/vzvm"
 )
 
 // heldPorts are the gateway ports a starting daemon binds before it reconciles. A guest that connects meanwhile waits in
@@ -21,11 +20,8 @@ type heldPorts struct {
 	udp map[uint16]net.PacketConn
 }
 
-// holdPorts runs under the host lock, so the last daemon has let go of the ports. A vz host listens in its own stack.
+// holdPorts runs under the host lock, so the last daemon has let go of the ports and no other one wants them.
 func (d *deps) holdPorts() error {
-	if d.providerName() == vzvm.Name {
-		return nil
-	}
 	gateway, err := network.Gateway(network.Config{Root: d.cfg.Root})
 	if err != nil {
 		return err
