@@ -241,6 +241,39 @@ func TestAutostartGoesOnPastASandboxThatFails(t *testing.T) {
 	}
 }
 
+// A start that hangs holds one worker, and the rest of the fleet still comes back past it.
+func TestAutostartBringsBackTheRestPastASandboxThatHangs(t *testing.T) {
+	svc := workers(t, 2)
+	hung := make(chan struct{})
+	var mu sync.Mutex
+	done := map[string]bool{}
+	one := func(ctx context.Context, id string, _ func(string)) error {
+		if id == "sandbox0" {
+			<-hung
+
+			return errors.New("the runtime never answered")
+		}
+		mu.Lock()
+		done[id] = true
+		left := 9 - len(done)
+		mu.Unlock()
+		if left == 0 {
+			close(hung)
+		}
+
+		return nil
+	}
+
+	err := svc.AutostartEach(t.Context(), owedFleet(10), func(string) {}, one)
+
+	if len(done) != 9 {
+		t.Errorf("the autostart brought back %d sandboxes past the one that hung, want 9", len(done))
+	}
+	if err == nil || !strings.Contains(err.Error(), "sandbox sandbox0: the runtime never answered") {
+		t.Errorf("autostart returned %v, want the hung sandbox named", err)
+	}
+}
+
 // A daemon stopping mid-way ends the starts under way through ctx and hands out no further sandbox.
 func TestAutostartHandsOutNoSandboxOnceTheDaemonStops(t *testing.T) {
 	svc := workers(t, 2)
