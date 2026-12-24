@@ -132,7 +132,10 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 			return []byte(hostMarker + "\n"), nil
 		}
 		return nil, nil
-	case "mkdir", "install", "mv", "rm", "rmdir", "find", "sh":
+	case "install":
+		// A test cannot chown to root, so the owner flags go and the mode and copy stay.
+		return exec.CommandContext(ctx, name, withoutOwner(args)...).CombinedOutput()
+	case "mkdir", "mv", "rm", "rmdir", "find", "sh":
 		return exec.CommandContext(ctx, name, args...).CombinedOutput()
 	}
 	if filepath.IsAbs(name) {
@@ -1407,6 +1410,70 @@ func TestTheExistingMenuOffersToDropASavedRemote(t *testing.T) {
 			}
 			if got := savedConnection(t, path); got != tc.want {
 				t.Errorf("the saved connection is %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A Mac upgrade replaces the newsyslog file that had root signal a pid the daemon's user can write, and keeps a copy of one setup never wrote.
+func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
+	old := strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u")
+	cases := map[string]struct {
+		held     string
+		owned    bool
+		rewrite  bool
+		backedUp bool
+	}{
+		"the old line":         {held: old, owned: true, rewrite: true},
+		"an admin's own lines": {held: old + "/var/log/other.log  root:wheel 644 3 100 * -\n", owned: true, rewrite: true, backedUp: true},
+		"already current":      {held: newsyslogText("u"), owned: true},
+		"not setup's file":     {held: old},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			rs := newReleaseServer(t)
+			rs.add("v0.2.0", false, false, true, map[string]string{"shard-darwin-arm64": "#!/bin/sh\necho client v0.2.0\n"})
+			f := newFakeHost(t)
+			m := Manifest{Version: "v0.1.0", Provider: VZ, StartAtBoot: true, Files: []Owned{
+				{Path: "/usr/local/bin/shard", Kind: KindBinary},
+				{Path: launchdPlist, Kind: KindService},
+			}}
+			if c.owned {
+				m.Files = append(m.Files, Owned{Path: newsyslog, Kind: KindConfig})
+			}
+			f.installed(t, m)
+			f.write(t, newsyslog, c.held)
+			h := f.host(rs)
+			h.OS, h.Arch = "darwin", "arm64"
+			ui := confirming(true)
+
+			if err := (&Setup{Host: h, UI: ui}).upgrade(t.Context(), m, ServiceInactive, ""); err != nil {
+				t.Fatalf("upgrade: %v", err)
+			}
+			want := c.held
+			if c.rewrite {
+				want = newsyslogText("u")
+			}
+			if got, _ := f.read(t, newsyslog); got != want {
+				t.Errorf("%s holds %q, want %q", newsyslog, got, want)
+			}
+			if listed := slices.Contains(ui.printed, "  "+newsyslog); listed != c.rewrite {
+				t.Errorf("the review lists %s: %v, want %v", newsyslog, listed, c.rewrite)
+			}
+			copies, err := filepath.Glob(filepath.Join(f.root, newsyslog+".bak-*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(copies) != map[bool]int{true: 1, false: 0}[c.backedUp] {
+				t.Fatalf("copies %v, want one only when the file held lines setup did not write", copies)
+			}
+			if c.backedUp {
+				if got, _ := os.ReadFile(copies[0]); string(got) != c.held {
+					t.Errorf("the copy holds %q, want the admin's file %q", got, c.held)
+				}
+				if !slices.ContainsFunc(ui.printed, func(l string) bool { return strings.Contains(l, "Setup keeps a copy at "+newsyslog+".bak-") }) {
+					t.Errorf("the review does not name the copy: %q", ui.printed)
+				}
 			}
 		})
 	}

@@ -377,6 +377,11 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	if err != nil {
 		return err
 	}
+	rotation, err := planRotation(h, m)
+	if err != nil {
+		return err
+	}
+	backup := rotationBackup(time.Now())
 	dir, err := os.MkdirTemp("", "shard-upgrade-*")
 	if err != nil {
 		return fmt.Errorf("upgrade shard: %w", err)
@@ -407,6 +412,13 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	for _, t := range targets {
 		lines = append(lines, "  "+t.path)
 	}
+	// The old file had root's newsyslog signal a pid the daemon's user can write; the new one sends no signal.
+	if rotation.rewrite {
+		lines = append(lines, "  "+newsyslog)
+	}
+	if rotation.backup {
+		lines = append(lines, "    It holds lines setup did not write. Setup keeps a copy at "+backup+".")
+	}
 	if removal != "" {
 		lines = append(lines, "", "Then setup will:", removal)
 	}
@@ -433,11 +445,14 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 
 	steps := []Step{
 		{Title: "Replace the shard binaries", Do: func(ctx context.Context) error { return replaceAll(ctx, h, targets) }},
-		{Title: "Record shard " + rel.Tag, Do: func(ctx context.Context) error {
-			m.Version = rel.Tag
-			return saveManifest(ctx, h, m)
-		}},
 	}
+	if rotation.rewrite {
+		steps = append(steps, Step{Title: "Update the log rotation file", Do: func(ctx context.Context) error { return rewriteRotation(ctx, h, rotation, backup) }})
+	}
+	steps = append(steps, Step{Title: "Record shard " + rel.Tag, Do: func(ctx context.Context) error {
+		m.Version = rel.Tag
+		return saveManifest(ctx, h, m)
+	}})
 	done := "Upgraded to shard " + rel.Tag + "."
 	if service == ServiceActive {
 		steps = append(steps,
