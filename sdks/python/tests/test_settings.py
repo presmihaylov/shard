@@ -192,7 +192,7 @@ def test_stream_failure_takes_the_status_of_its_code() -> None:
     assert failure_error("timeout", "the provider did not answer").status == 504
     limit = failure_error("exec_limit", "sandbox web runs 32 execs")
     assert (type(limit), limit.status) == (APIError, 429)
-    held = failure_error("connection_limit", "the token holds 512 connections")
+    held = failure_error("connection_limit", "the token holds 1024 connections")
     assert (type(held), held.status) == (APIError, 429)
 
 
