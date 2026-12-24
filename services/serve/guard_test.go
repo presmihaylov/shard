@@ -451,6 +451,8 @@ func watching(w *watcher) bool {
 func TestAGuardThatJoinsDuringAFailedReadSurvivesIt(t *testing.T) {
 	env := newTokenEnv(t)
 	server := guardedServer(t, env)
+	// Marked running, the watcher starts no loop of its own, so only the one check below reads refresh and late.
+	server.watch.running = true
 	early, earlyStop := server.guard(t.Context(), guardedClaims(t, env, "early"))
 	t.Cleanup(earlyStop)
 

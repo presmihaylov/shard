@@ -51,7 +51,7 @@ An Intel Mac cannot host sandboxes. See [A Mac that cannot host sandboxes](#a-ma
 2. Creates the data directory `/var/lib/shard` and the log directory `/var/log/shard`, both owned by you.
 3. With `--start-at-boot=true`, writes the LaunchDaemon `/Library/LaunchDaemons/shard.daemon.plist` and the log rotation file `/etc/newsyslog.d/shard.conf`, starts the daemon, and checks that it answers.
 
-To check, repair, upgrade or uninstall shard, run `shard setup` again. See [Install](/docs/install/).
+To check, repair, upgrade or uninstall shard, run `shard setup` again. See [Install](/docs/install/). If an older shard ran the upgrade, the HTTP API's log may not rotate yet: run `shard setup` with the new shard and choose upgrade, which adds the rotation and keeps any flags you added to the plist.
 
 The daemon prepares the `vz` provider the first time it needs it. It writes the signed VM helper and the guest supervisor under `/var/lib/shard`. It also downloads the guest kernel for this Mac from the shard release and checks its SHA-256. If the daemon cannot reach the release, it waits up to 5 minutes:
 

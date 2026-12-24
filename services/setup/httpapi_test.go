@@ -792,49 +792,93 @@ func TestAPIDoneNamesTheWayIn(t *testing.T) {
 	}
 }
 
-// An install from before serve opened its own log keeps the old plist and rotation, since an upgrade replaces only binaries; the upgrade rewrites both and reloads the job.
-func TestAMacUpgradeRewritesTheServeLogFilesAndReloadsTheJob(t *testing.T) {
-	f := newFakeHost(t)
-	m := Manifest{Version: "v0.1.0", Provider: "vz", API: "127.0.0.1:7999", Files: []Owned{{Path: launchdPlist, Kind: KindService}, {Path: newsyslog, Kind: KindConfig}, {Path: servePlist, Kind: KindService}}}
-	oldPlist := strings.Replace(servePlistText("alice", m.API), "\t\t<string>--log</string>\n\t\t<string>/var/log/shard/serve.log</string>\n", "", 1)
-	if oldPlist == servePlistText("alice", m.API) {
+// oldServeFiles writes a Mac install from before serve opened its own log, with --trusted-proxy an operator added by hand.
+func oldServeFiles(t *testing.T, f *fakeHost, m Manifest) string {
+	t.Helper()
+	plist := strings.Replace(servePlistText("alice", m.API), "\t\t<string>--log</string>\n\t\t<string>/var/log/shard/serve.log</string>\n", "\t\t<string>--trusted-proxy</string>\n\t\t<string>10.0.0.5</string>\n", 1)
+	if strings.Contains(plist, serveLogFlag) {
 		t.Fatal("the old plist still passes --log")
 	}
-	f.write(t, servePlist, oldPlist)
+	f.write(t, servePlist, plist)
 	f.write(t, launchdPlist, launchdPlistText("alice"))
 	f.write(t, newsyslog, "/var/log/shard/daemon.log    alice:staff  600  6     10240    *    -     /var/lib/shard/daemon.pid  1\n")
+
+	return plist
+}
+
+func macServeManifest(version string) Manifest {
+	return Manifest{Version: version, Provider: "vz", API: "127.0.0.1:7999", Files: []Owned{{Path: launchdPlist, Kind: KindService}, {Path: newsyslog, Kind: KindConfig}, {Path: servePlist, Kind: KindService}}}
+}
+
+// An older CLI ran the upgrade and recorded the latest version without the migration, so the current CLI adds serve.log rotation on an up-to-date install,
+// keeps the operator's own arguments, and restarts the loaded API job.
+func TestAnUpToDateMacInstallGetsServeLogRotation(t *testing.T) {
+	rs := newReleaseServer(t)
+	rs.add("v0.2.0", false, false, true, map[string]string{"shard-linux-amd64": "#!/bin/sh\necho client v0.2.0\n"})
+	f := newFakeHost(t)
+	m := macServeManifest("v0.2.0")
+	f.installed(t, m)
+	oldServeFiles(t, f, m)
 	f.launchd = "state = running\n"
-	h := f.host(nil)
+	h := f.host(rs)
 	h.OS = "darwin"
 
-	if err := refreshMacServices(t.Context(), h, m); err != nil {
-		t.Fatalf("refresh: %v", err)
+	if err := (&Setup{Host: h, UI: confirming(true)}).upgrade(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("upgrade: %v", err)
 	}
-	if got, _ := f.read(t, servePlist); got != servePlistText("alice", m.API) {
-		t.Errorf("the serve plist is\n%s\nwant this release's, for alice at %s", got, m.API)
+	plist, _ := f.read(t, servePlist)
+	for _, want := range []string{"<string>--trusted-proxy</string>\n\t\t<string>10.0.0.5</string>\n\t\t<string>--log</string>\n\t\t<string>/var/log/shard/serve.log</string>\n\t</array>", "<string>127.0.0.1:7999</string>"} {
+		if !strings.Contains(plist, want) {
+			t.Errorf("the serve plist is\n%s\nwant it to hold %q", plist, want)
+		}
 	}
-	if got, _ := f.read(t, newsyslog); got != newsyslogText("alice") {
-		t.Errorf("the rotation is\n%s\nwant this release's, for alice", got)
-	}
-
-	if err := restartAPI(t.Context(), h); err != nil {
-		t.Fatalf("restart: %v", err)
+	if rotation, _ := f.read(t, newsyslog); !strings.HasPrefix(rotation, "/var/log/shard/daemon.log") || !strings.Contains(rotation, "/var/log/shard/serve.log     alice:staff") {
+		t.Errorf("the rotation is\n%s\nwant the daemon line kept and serve.log added for alice", rotation)
 	}
 	stop, start := slices.Index(f.calls, "launchctl bootout system/shard.serve"), slices.Index(f.calls, "launchctl bootstrap system "+rooted(h, servePlist))
 	if stop < 0 || start < stop {
-		t.Fatalf("calls = %q, want the job booted out and bootstrapped from the new plist", f.calls)
+		t.Fatalf("calls = %q, want the API job booted out and bootstrapped from the new plist", f.calls)
+	}
+
+	// The files now rotate, so a second run changes nothing.
+	f.calls = nil
+	if err := (&Setup{Host: h, UI: confirming(true)}).upgrade(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("upgrade again: %v", err)
+	}
+	if slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, "install") || strings.Contains(c, "bootout") }) {
+		t.Errorf("a second run touched the files: %q", f.calls)
+	}
+}
+
+// launchd runs the API apart from the daemon on a Mac, so a loaded API job restarts with a stopped daemon; on Linux systemd binds it to the daemon.
+func TestTheAPIRestartFollowsItsOwnJobOnAMac(t *testing.T) {
+	f := newFakeHost(t)
+	f.launchd = "state = running\n"
+	h := f.host(nil)
+	m := macServeManifest("v0.1.0")
+
+	if restart, err := apiRestarts(t.Context(), h, m, ServiceInactive); err != nil || restart {
+		t.Errorf("on Linux with the daemon stopped the API restarts: %v, %v", restart, err)
+	}
+	h.OS = "darwin"
+	if restart, err := apiRestarts(t.Context(), h, m, ServiceInactive); err != nil || !restart {
+		t.Errorf("on a Mac with the API job loaded and the daemon stopped the API restarts: %v, %v; want true", restart, err)
+	}
+	f.launchd, f.launchdErr = "Could not find service \"shard.serve\" in domain for system", true
+	if restart, err := apiRestarts(t.Context(), h, m, ServiceActive); err != nil || restart {
+		t.Errorf("on a Mac with no API job the API restarts: %v, %v; want false", restart, err)
 	}
 }
 
 // Files an operator wrote and setup never recorded are left as they are.
-func TestAMacUpgradeLeavesFilesSetupDoesNotOwn(t *testing.T) {
+func TestTheServeLogMigrationLeavesFilesSetupDoesNotOwn(t *testing.T) {
 	f := newFakeHost(t)
 	f.write(t, newsyslog, "the operator's own\n")
 	h := f.host(nil)
 	h.OS = "darwin"
 
-	if err := refreshMacServices(t.Context(), h, Manifest{Files: []Owned{{Path: launchdPlist, Kind: KindService}}}); err != nil {
-		t.Fatalf("refresh: %v", err)
+	if err := addServeLog(t.Context(), h, Manifest{Files: []Owned{{Path: launchdPlist, Kind: KindService}}}); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
 	if got, _ := f.read(t, newsyslog); got != "the operator's own\n" {
 		t.Errorf("an unowned rotation file became %q", got)
