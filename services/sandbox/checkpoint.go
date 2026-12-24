@@ -230,9 +230,6 @@ func (s *Service) settleLivePause(ctx context.Context, id string, status models.
 
 // Resume continues the run the pause froze, so the record keeps its processes and the checkpoint stays.
 func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error) {
-	if err := s.refuseParked(); err != nil {
-		return models.Sandbox{}, err
-	}
 	if err := requireVerb(s.cfg.Provider, models.VerbResume); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -271,6 +268,13 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 			return models.Sandbox{}, callerNamed(err, nameOf(id, sb))
 		}
 	}
+
+	// Under the lock, so a park that skipped this paused sandbox has closed the gate before the restore could begin.
+	done, err := s.admit(id)
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+	defer done()
 
 	// The lease survived the pause, so this hands back the same address over a namespace built again.
 	if _, err := s.cfg.Network.Allocate(ctx, id); err != nil {
@@ -323,9 +327,6 @@ func callerNamed(err error, name string) error {
 
 // Fork starts a new sandbox from a capture of another as it runs, and reads nothing else of the source.
 func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb models.Sandbox, err error) {
-	if err := s.refuseParked(); err != nil {
-		return models.Sandbox{}, err
-	}
 	if err := requireVerb(s.cfg.Provider, models.VerbFork); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -343,6 +344,13 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 	if err := checkFork(ctx, src); err != nil {
 		return models.Sandbox{}, err
 	}
+
+	// Before the claim, so a refused fork leaves no copy; the copy has no id yet, so the gate holds the fork as "".
+	done, err := s.admit("")
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+	defer done()
 
 	var td Teardown
 

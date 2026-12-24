@@ -414,8 +414,9 @@ func (h *Handler) park(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := parker.Park(r.Context(), func(line string) { h.log.Print(line) })
-	// A sandbox that would not park is in the counts and the log; only a park that reached none fails the call.
-	if err != nil && result == (sandbox.ParkResult{}) {
+	// A sandbox that would not park is counted and logged already; an error is a list that failed, so the sweep is
+	// incomplete whatever it parked before, and the unit must fail. The counts are in the log either way.
+	if err != nil {
 		h.writeError(w, r, err)
 
 		return

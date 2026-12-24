@@ -846,9 +846,11 @@ var helps = map[string]verbHelp{
 		summary: "stop every sandbox for a host shutdown",
 		notes: []note{
 			para("shard-shutdown.service runs this as the host goes down. Outside a queued reboot, poweroff, halt or kexec it does nothing."),
-			para("Each running sandbox gets 5 seconds after SIGTERM, then SIGKILL, and lets go of its runtime, cgroup and mounts. Its files stay, and the daemon start after the reboot brings it back."),
+			para("Each running sandbox gets 5 seconds after SIGTERM, then SIGKILL, and lets go of its runtime, cgroup and mounts. Its files stay."),
+			para("The daemon start after the reboot brings back each sandbox with a process under --restart always, or unless-stopped",
+				"that no kill ended. A sandbox with no such process stays stopped: start it with shard start."),
 			para("Once parked, the daemon refuses every start, create, resume and fork until it restarts.",
-				"After a cancelled shutdown, systemctl restart shard shard-shutdown brings the sandboxes back and arms the unit again."),
+				"After a cancelled shutdown, systemctl restart shard shard-shutdown brings the same sandboxes back and arms the unit again."),
 			hostOnlyNote,
 		},
 		examples: []string{"shard daemon park"},

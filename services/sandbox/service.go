@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/presmihaylov/shard/models"
@@ -159,8 +158,8 @@ type Config struct {
 type Service struct {
 	cfg Config
 
-	// parked is set once a host shutdown parked the sandboxes; from then on nothing starts until the daemon restarts.
-	parked atomic.Bool
+	// up admits each bring-up of a runtime; a host shutdown's park closes it until the daemon restarts.
+	up upGate
 
 	mu    sync.Mutex
 	locks map[string]*sandboxLock
@@ -592,6 +591,10 @@ func (s *Service) status(ctx context.Context, id, op string) (models.Status, err
 // Prepare writes the pending record and answers at once. The pull and the start run later, in Complete,
 // so a create returns before the download and the sandbox reaches running or failed in the background.
 func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbox, error) {
+	// A parked daemon would only fail the record at Complete's admit, so it makes none.
+	if err := s.refuseParked(); err != nil {
+		return models.Sandbox{}, err
+	}
 	if err := validate(req); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -895,6 +898,13 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 		}
 	}
 
+	// After the pull, so a park never waits on a download; before the network, so a refused create builds nothing.
+	done, err := s.admit(id)
+	if err != nil {
+		return err
+	}
+	defer done()
+
 	dir, err := s.cfg.Repo.Dir(id)
 	if err != nil {
 		return err
@@ -980,10 +990,6 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 // daemon splits the two for an uncached image, so a create over the API can answer pending and finish
 // in the background.
 func (s *Service) Create(ctx context.Context, req CreateRequest) (models.Sandbox, error) {
-	if err := s.refuseParked(); err != nil {
-		return models.Sandbox{}, err
-	}
-
 	sb, err := s.Prepare(ctx, req)
 	if err != nil {
 		return models.Sandbox{}, err
@@ -1321,10 +1327,6 @@ func (s *Service) Start(ctx context.Context, ref string) (models.Sandbox, error)
 
 // start bounds the whole run so a wedged runtime fails fast and typed, never pinning the sandbox lock.
 func (s *Service) start(ctx context.Context, id string) error {
-	if err := s.refuseParked(); err != nil {
-		return err
-	}
-
 	budget := s.startBudget()
 	bctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -1338,6 +1340,12 @@ func (s *Service) start(ctx context.Context, id string) error {
 }
 
 func (s *Service) startWithin(ctx context.Context, id string) error {
+	done, err := s.admit(id)
+	if err != nil {
+		return err
+	}
+	defer done()
+
 	// The lease survived the stop, so this hands back the same address over a namespace built again.
 	if _, err := s.cfg.Network.Allocate(ctx, id); err != nil {
 		return err

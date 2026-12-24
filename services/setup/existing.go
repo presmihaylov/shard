@@ -189,15 +189,23 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 	if rotation.rewrite {
 		problems = append(problems, rotation.problem())
 	}
+	// An upgrade run by a CLI from before the shutdown unit records the new version without it.
+	shutdown := shutdownUnitOwed(s.Host, m)
+	if shutdown {
+		problems = append(problems, shutdownUnitProblem)
+	}
 
 	if len(problems) == 0 {
 		return s.UI.Print("✓ No problems found", "", "Installed correctly: shard "+m.Version+" with "+providerTitle(m.Provider)+".")
 	}
 
-	// The rotation file alone needs only its own step, for the installed account.
+	// The rotation file or the shutdown unit alone needs only its own step, for the installed account.
 	steps := []Step{{Title: "Update the log rotation file", Do: func(ctx context.Context) error { return rewriteRotation(ctx, s.Host, rotation) }}}
+	if shutdown {
+		steps = []Step{{Title: shutdownStepTitle, Do: func(ctx context.Context) error { return recordShutdownUnit(ctx, s.Host) }}}
+	}
 	review := rotation
-	if len(problems) > 1 || !rotation.rewrite {
+	if len(problems) > 1 || (!rotation.rewrite && !shutdown) {
 		// The install steps run as the person: the service, its check and the HTTP API. On a Mac they would move another account's daemon to this one, so stop first.
 		if err := s.sameMacAccount(); err != nil {
 			return err
@@ -411,6 +419,10 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 		if rotation.rewrite {
 			return s.UI.Print("", "Up to date: shard "+m.Version+".", rotation.problem(), "Run shard setup again and choose to check or repair the installation.")
 		}
+		// An older CLI's upgrade records this version without the shutdown unit, which repair installs.
+		if shutdownUnitOwed(h, m) {
+			return s.UI.Print("", "Up to date: shard "+m.Version+".", shutdownUnitProblem, "Run shard setup again and choose to check or repair the installation.")
+		}
 		return s.UI.Print("", "Up to date: shard "+m.Version+".")
 	}
 	// Refused before any file is replaced, so the daemon that runs keeps the runsc it works with.
@@ -499,7 +511,7 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	}
 	// After the binaries, so the unit's ExecStop names a shard that has daemon park.
 	if addShutdown {
-		steps = append(steps, Step{Title: "Install the shutdown unit", Do: func(ctx context.Context) error {
+		steps = append(steps, Step{Title: shutdownStepTitle, Do: func(ctx context.Context) error {
 			if err := addShutdownUnit(ctx, h, dir); err != nil {
 				return err
 			}

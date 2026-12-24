@@ -848,6 +848,30 @@ func shutdownUnitOwed(h Host, m Manifest) bool {
 	return h.OS != "darwin" && owns(systemdUnit) && !owns(shutdownUnit)
 }
 
+const (
+	shutdownUnitProblem = shutdownUnit + " is missing, so a reboot cuts the sandboxes instead of stopping them first."
+	shutdownStepTitle   = "Install the shutdown unit"
+)
+
+// recordShutdownUnit is repair's step for an installation that lacks only the shutdown unit: it adds it and owns it.
+func recordShutdownUnit(ctx context.Context, h Host) (err error) {
+	dir, err := os.MkdirTemp("", "shard-setup-")
+	if err != nil {
+		return fmt.Errorf("create a staging directory: %w", err)
+	}
+	defer func() {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the staging directory: %w", rmErr))
+		}
+	}()
+
+	if err := addShutdownUnit(ctx, h, dir); err != nil {
+		return err
+	}
+
+	return record(ctx, h, func(*Manifest) {}, Owned{Path: shutdownUnit, Kind: KindService})
+}
+
 // addShutdownUnit installs, enables and starts the shutdown unit on an installation that lacks it.
 func addShutdownUnit(ctx context.Context, h Host, dir string) error {
 	if err := installShutdownUnit(ctx, h, dir); err != nil {

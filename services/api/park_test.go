@@ -40,9 +40,8 @@ func parkOn(t *testing.T, verbs api.Lifecycle) (*httptest.ResponseRecorder, stri
 }
 
 func TestParkAnswersTheCountsAndLogsTheLine(t *testing.T) {
-	// The stuck one's error is in the log already, so the counts still answer.
 	counts := sandbox.ParkResult{Parked: 2, Stuck: 1, Skipped: 3}
-	w, logged := parkOn(t, parkingLifecycle{fakeLifecycle: seed(t).verbs, result: counts, err: errors.New("park sandbox web: busy")})
+	w, logged := parkOn(t, parkingLifecycle{fakeLifecycle: seed(t).verbs, result: counts})
 
 	var got sandbox.ParkResult
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
@@ -56,8 +55,10 @@ func TestParkAnswersTheCountsAndLogsTheLine(t *testing.T) {
 	}
 }
 
-func TestAParkThatReachedNoSandboxFails(t *testing.T) {
-	w, _ := parkOn(t, parkingLifecycle{fakeLifecycle: seed(t).verbs, err: errors.New("list the sandboxes: disk gone")})
+// A list that fails after an earlier pass parked some leaves the sweep incomplete, so the unit fails all the same.
+func TestAParkWhoseListFailedFails(t *testing.T) {
+	counts := sandbox.ParkResult{Parked: 2}
+	w, _ := parkOn(t, parkingLifecycle{fakeLifecycle: seed(t).verbs, result: counts, err: errors.New("read /var/lib/shard/sandboxes: input/output error")})
 
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("park answered %d %s, want 500", w.Code, w.Body)
