@@ -311,7 +311,7 @@ func commands() []command {
 			{name: "logs", run: App.policyLogs},
 		}},
 		{name: "capabilities", run: App.capabilities},
-		{name: "daemon", run: App.daemon, subs: []command{{name: "status", run: App.daemonStatus}}},
+		{name: "daemon", run: App.daemon, subs: []command{{name: "status", run: App.daemonStatus}, {name: "park", run: App.daemonPark}}},
 		{name: "info", run: App.info},
 		{name: "serve", run: App.serve},
 		{name: "setup", run: App.setup},

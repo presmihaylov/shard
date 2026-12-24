@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/presmihaylov/shard/models"
@@ -149,11 +150,17 @@ type Config struct {
 	// AutostartBudget and AutostartStopGrace override DefaultAutostartBudget and DefaultAutostartStopGrace, which only a test does.
 	AutostartBudget    time.Duration
 	AutostartStopGrace time.Duration
+	// ParkWorkers and ParkBudget override DefaultParkWorkers and DefaultParkBudget, which only a test does.
+	ParkWorkers int
+	ParkBudget  time.Duration
 }
 
 // Service owns create, start, stop and rm, and serializes them per sandbox in memory: one process holds it.
 type Service struct {
 	cfg Config
+
+	// parked is set once a host shutdown parked the sandboxes; from then on nothing starts until the daemon restarts.
+	parked atomic.Bool
 
 	mu    sync.Mutex
 	locks map[string]*sandboxLock
@@ -973,6 +980,10 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 // daemon splits the two for an uncached image, so a create over the API can answer pending and finish
 // in the background.
 func (s *Service) Create(ctx context.Context, req CreateRequest) (models.Sandbox, error) {
+	if err := s.refuseParked(); err != nil {
+		return models.Sandbox{}, err
+	}
+
 	sb, err := s.Prepare(ctx, req)
 	if err != nil {
 		return models.Sandbox{}, err
@@ -1310,6 +1321,10 @@ func (s *Service) Start(ctx context.Context, ref string) (models.Sandbox, error)
 
 // start bounds the whole run so a wedged runtime fails fast and typed, never pinning the sandbox lock.
 func (s *Service) start(ctx context.Context, id string) error {
+	if err := s.refuseParked(); err != nil {
+		return err
+	}
+
 	budget := s.startBudget()
 	bctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -1413,6 +1428,11 @@ func (s *Service) Stop(ctx context.Context, ref string, req StopRequest) (models
 
 // stop ends the sandbox, giving each process grace after SIGTERM; a paused one has nothing running to give it to.
 func (s *Service) stop(ctx context.Context, id string, force bool, grace time.Duration) error {
+	return s.stopAs(ctx, id, force, grace, byOperator)
+}
+
+// stopAs is stop with mark saying who stopped it: an operator, or a host shutdown that leaves it owed a start.
+func (s *Service) stopAs(ctx context.Context, id string, force bool, grace time.Duration, mark func(*models.Sandbox) error) error {
 	sb, err := s.cfg.Repo.Get(id)
 	if err != nil {
 		return err
@@ -1448,7 +1468,7 @@ func (s *Service) stop(ctx context.Context, id string, force bool, grace time.Du
 			return s.dropCheckpoint(id)
 		case sb.State == models.StateStopped && !status.Alive():
 			// A second stop changes nothing but the mark and the checkpoint, which an earlier stop's failed drop leaves behind (SHARD-592).
-			if err := s.cfg.Repo.Update(id, byOperator); err != nil {
+			if err := s.cfg.Repo.Update(id, mark); err != nil {
 				return err
 			}
 
@@ -1487,7 +1507,7 @@ func (s *Service) stop(ctx context.Context, id string, force bool, grace time.Du
 			supervisorFailed(sb, status.SupervisorFailed)
 		}
 
-		return byOperator(sb)
+		return mark(sb)
 	})
 	if err != nil {
 		return err

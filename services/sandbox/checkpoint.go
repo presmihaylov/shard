@@ -230,6 +230,9 @@ func (s *Service) settleLivePause(ctx context.Context, id string, status models.
 
 // Resume continues the run the pause froze, so the record keeps its processes and the checkpoint stays.
 func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error) {
+	if err := s.refuseParked(); err != nil {
+		return models.Sandbox{}, err
+	}
 	if err := requireVerb(s.cfg.Provider, models.VerbResume); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -320,6 +323,9 @@ func callerNamed(err error, name string) error {
 
 // Fork starts a new sandbox from a capture of another as it runs, and reads nothing else of the source.
 func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb models.Sandbox, err error) {
+	if err := s.refuseParked(); err != nil {
+		return models.Sandbox{}, err
+	}
 	if err := requireVerb(s.cfg.Provider, models.VerbFork); err != nil {
 		return models.Sandbox{}, err
 	}

@@ -27,6 +27,7 @@ func TestEveryRouteIsPublicOrLocalAndTheLocalOnesAreTheHostOnes(t *testing.T) {
 
 	want := []string{
 		"GET /v0/daemon",
+		"POST /v0/daemon/park",
 		"GET /v0/images",
 		"POST /v0/images/pull",
 		"POST /v0/images/load",

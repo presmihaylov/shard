@@ -35,6 +35,7 @@ const (
 	shardBinary  = binDir + "/shard"
 	initBinary   = binDir + "/shard-init"
 	systemdUnit  = "/etc/systemd/system/shard.service"
+	shutdownUnit = "/etc/systemd/system/shard-shutdown.service"
 	launchdPlist = "/Library/LaunchDaemons/shard.daemon.plist"
 	newsyslog    = "/etc/newsyslog.d/shard.conf"
 	macLogDir    = "/var/log/shard"
@@ -601,13 +602,17 @@ func (p *localPlan) systemdService(ctx context.Context, dir string) error {
 	if err := installFile(ctx, p.h, unit, systemdUnit, "0644"); err != nil {
 		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", systemdUnit, err)}}
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "shard.service"}} {
+	if err := installShutdownUnit(ctx, p.h, dir); err != nil {
+		return err
+	}
+	// The shutdown unit starts now too: only an active unit runs its ExecStop when the host goes down. It pulls in nothing.
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", "shard.service"}, {"enable", "--now", shutdownService}} {
 		if _, err := privileged(ctx, p.h, "systemctl", args...); err != nil {
 			return &Problem{Lines: []string{fmt.Sprintf("Could not enable the service: %v.", err)}}
 		}
 	}
 
-	return RecordOwned(ctx, p.h, p.local, Owned{Path: systemdUnit, Kind: KindService})
+	return RecordOwned(ctx, p.h, p.local, Owned{Path: systemdUnit, Kind: KindService}, Owned{Path: shutdownUnit, Kind: KindService})
 }
 
 func (p *localPlan) launchdService(ctx context.Context, dir string) error {
@@ -815,6 +820,46 @@ func logHint(h Host) string {
 	return "Read its log with: " + sudoFor(h) + "journalctl -u shard.service"
 }
 
+// shutdownService parks every sandbox before the host goes down; see packaging/systemd/shard-shutdown.service.
+const shutdownService = "shard-shutdown.service"
+
+// installShutdownUnit stages, verifies and installs the shutdown unit; enabling and starting it is the caller's.
+func installShutdownUnit(ctx context.Context, h Host, dir string) error {
+	unit := filepath.Join(dir, shutdownService)
+	if err := os.WriteFile(unit, []byte(shutdownUnitTemplate), 0o600); err != nil {
+		return err
+	}
+	if _, err := run(ctx, h, "systemd-analyze", "verify", unit); err != nil {
+		return &Problem{Lines: []string{fmt.Sprintf("systemd refused the shutdown unit: %v.", err)}}
+	}
+	if err := installFile(ctx, h, unit, shutdownUnit, "0644"); err != nil {
+		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", shutdownUnit, err)}}
+	}
+
+	return nil
+}
+
+// shutdownUnitOwed says an installation from before the shutdown unit runs shard under systemd without it.
+func shutdownUnitOwed(h Host, m Manifest) bool {
+	owns := func(path string) bool { return slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == path }) }
+
+	return h.OS != "darwin" && owns(systemdUnit) && !owns(shutdownUnit)
+}
+
+// addShutdownUnit installs, enables and starts the shutdown unit on an installation that lacks it.
+func addShutdownUnit(ctx context.Context, h Host, dir string) error {
+	if err := installShutdownUnit(ctx, h, dir); err != nil {
+		return err
+	}
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", shutdownService}} {
+		if _, err := privileged(ctx, h, "systemctl", args...); err != nil {
+			return &Problem{Lines: []string{fmt.Sprintf("Could not enable %s: %v.", shutdownService, err)}}
+		}
+	}
+
+	return nil
+}
+
 // systemdUnitText is packaging/systemd/shard.service with the provider named, so the daemon never probes for one.
 func systemdUnitText(l Local) string {
 	return strings.Replace(systemdUnitTemplate, systemdExecStart, systemdExecStart+daemonArgs(l.Provider, l.StorageMiB), 1)
@@ -855,6 +900,25 @@ UMask=0077
 KillMode=process
 Restart=on-failure
 RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+`
+
+const shutdownUnitTemplate = `# Parks every sandbox before the host goes down, so a reboot cuts no runtime state a start must repair.
+# Ordered after shard and Sysbox, so systemd stops it, and runs ExecStop, while they still run.
+[Unit]
+Description=shard sandboxes parked before a shutdown
+After=shard.service sysbox.service sysbox-mgr.service sysbox-fs.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+# park does nothing unless systemd has a reboot, poweroff, halt or kexec queued.
+ExecStop=/usr/local/bin/shard daemon park
+# The park itself is bounded at 90 s.
+TimeoutStopSec=120
 
 [Install]
 WantedBy=multi-user.target

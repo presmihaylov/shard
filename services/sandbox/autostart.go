@@ -26,6 +26,10 @@ const DefaultAutostartStopGrace = 60 * time.Second
 // Autostart brings back what a daemon start owes, a few sandboxes at a time: each stopped sandbox with a process that start
 // launches, and each such process a running sandbox's guest never got. report may be called from several goroutines at once.
 func (s *Service) Autostart(ctx context.Context, sandboxes []models.Sandbox, report func(string)) error {
+	if err := s.refuseParked(); err != nil {
+		return err
+	}
+
 	return s.autostartAll(ctx, autostartOrder(sandboxes), report, s.autostart)
 }
 

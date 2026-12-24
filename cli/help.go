@@ -841,6 +841,17 @@ var helps = map[string]verbHelp{
 		notes:    []note{para("Shows the version, provider, process details and background tasks."), hostOnlyNote},
 		examples: []string{"shard daemon status", "shard daemon status --format json"},
 	},
+	"daemon park": {
+		usage:   []string{"daemon park"},
+		summary: "stop every sandbox for a host shutdown",
+		notes: []note{
+			para("shard-shutdown.service runs this as the host goes down. Outside a queued reboot, poweroff, halt or kexec it does nothing."),
+			para("Each running sandbox gets 5 seconds after SIGTERM, then SIGKILL, and lets go of its runtime, cgroup and mounts. Its files stay, and the daemon start after the reboot brings it back."),
+			para("Once parked, the daemon refuses every start, create, resume and fork until it restarts; systemctl restart shard brings the sandboxes back after a cancelled shutdown."),
+			hostOnlyNote,
+		},
+		examples: []string{"shard daemon park"},
+	},
 	"setup": {
 		usage:   []string{"setup [OPTIONS]"},
 		summary: "configure a local sandbox host or a remote connection",

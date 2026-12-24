@@ -620,6 +620,16 @@ func (l *lifecycle) ListPorts(ctx context.Context, ref string) ([]models.Port, e
 	return svc.ListPorts(ctx, ref)
 }
 
+// Park stops every running sandbox for a host shutdown, and from then on refuses every start until the daemon restarts.
+func (l *lifecycle) Park(ctx context.Context, report func(string)) (sandbox.ParkResult, error) {
+	svc, err := l.service()
+	if err != nil {
+		return sandbox.ParkResult{}, err
+	}
+
+	return svc.Park(ctx, report)
+}
+
 func (l *lifecycle) Start(ctx context.Context, ref string) (models.Sandbox, error) {
 	svc, err := l.service()
 	if err != nil {

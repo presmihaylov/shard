@@ -594,11 +594,12 @@ func TestAFailedStepSaysWhatStays(t *testing.T) {
 // The templates are copies of the packaged files, so a change to one must reach the other.
 func TestServiceTemplatesMatchPackaging(t *testing.T) {
 	for file, template := range map[string]string{
-		"../../packaging/systemd/shard.service":        systemdUnitTemplate,
-		"../../packaging/launchd/shard.daemon.plist":   launchdPlistTemplate,
-		"../../packaging/launchd/shard.newsyslog.conf": newsyslogTemplate,
-		"../../packaging/systemd/shard-serve.service":  serveUnitTemplate,
-		"../../packaging/launchd/shard.serve.plist":    servePlistTemplate,
+		"../../packaging/systemd/shard.service":          systemdUnitTemplate,
+		"../../packaging/systemd/shard-shutdown.service": shutdownUnitTemplate,
+		"../../packaging/launchd/shard.daemon.plist":     launchdPlistTemplate,
+		"../../packaging/launchd/shard.newsyslog.conf":   newsyslogTemplate,
+		"../../packaging/systemd/shard-serve.service":    serveUnitTemplate,
+		"../../packaging/launchd/shard.serve.plist":      servePlistTemplate,
 	} {
 		packaged, err := os.ReadFile(file)
 		if err != nil {

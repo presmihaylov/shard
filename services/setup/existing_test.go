@@ -103,6 +103,8 @@ func (f *fakeHost) run(ctx context.Context, name string, args ...string) ([]byte
 			return []byte("state = spawn scheduled\n"), nil
 		}
 		return []byte(f.launchd), nil
+	case "systemd-analyze":
+		return nil, nil
 	case "id":
 		return []byte(serveUID + "\n"), nil
 	case "ss":
@@ -769,8 +771,16 @@ func TestUpgradeVerifiesBeforeItReplaces(t *testing.T) {
 	if err != nil || got.Version != "v0.2.0" || got.Provider != "gvisor" {
 		t.Fatalf("manifest = %+v, %v", got, err)
 	}
-	if !f.called("systemctl restart shard") || f.called("systemctl enable") {
-		t.Fatalf("calls = %v, want one restart and no unit change", f.calls)
+	if !f.called("systemctl restart shard") || f.called("systemctl enable shard.service") {
+		t.Fatalf("calls = %v, want one restart and no change to shard.service", f.calls)
+	}
+	// An installation from before the shutdown unit gets it, owned, so uninstall takes it away again.
+	unit, ok := f.read(t, shutdownUnit)
+	if !ok || unit != shutdownUnitTemplate || !f.called("systemctl enable --now shard-shutdown.service") {
+		t.Fatalf("the shutdown unit is %q (present %t) with calls %v, want it installed and started", unit, ok, f.calls)
+	}
+	if !slices.ContainsFunc(got.Files, func(o Owned) bool { return o.Path == shutdownUnit && o.Kind == KindService }) {
+		t.Fatalf("the manifest owns %+v, want the shutdown unit among them", got.Files)
 	}
 	// The review names the removal the switch question agreed to (SHARD-741).
 	said(t, ui.fakeUI, "Your sandboxes keep running while the daemon restarts.", "Upgraded to shard v0.2.0, and the daemon is running.", removal)

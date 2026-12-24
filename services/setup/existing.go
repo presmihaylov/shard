@@ -458,6 +458,10 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	for _, t := range targets {
 		lines = append(lines, "  "+t.path)
 	}
+	addShutdown := shutdownUnitOwed(h, m)
+	if addShutdown {
+		lines = append(lines, "", "Setup will add "+shutdownUnit+", which stops the sandboxes cleanly before a reboot.")
+	}
 	// The old file had root's newsyslog signal a pid the daemon's user can write; the new one sends no signal.
 	if rotation.rewrite {
 		lines = append(lines, "  "+newsyslog)
@@ -492,6 +496,18 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	}
 	if rotation.rewrite {
 		steps = append(steps, Step{Title: "Update the log rotation file", Do: func(ctx context.Context) error { return rewriteRotation(ctx, h, rotation) }})
+	}
+	// After the binaries, so the unit's ExecStop names a shard that has daemon park.
+	if addShutdown {
+		steps = append(steps, Step{Title: "Install the shutdown unit", Do: func(ctx context.Context) error {
+			if err := addShutdownUnit(ctx, h, dir); err != nil {
+				return err
+			}
+			// The record step after this one writes m, so the unit is owned, and uninstall removes it.
+			m.Files = append(m.Files, Owned{Path: shutdownUnit, Kind: KindService})
+
+			return nil
+		}})
 	}
 	steps = append(steps, Step{Title: "Record shard " + rel.Tag, Do: func(ctx context.Context) error {
 		m.Version = rel.Tag
