@@ -93,7 +93,10 @@ func outside(t *testing.T, m *netns.Manager) {
 		t.Fatalf("add the outside namespace: %v", err)
 	}
 	t.Cleanup(func() {
-		// Best effort: the namespace takes its end of the veth, and the pair goes with it.
+		// Best effort, and the link goes first: a namespace is torn down after its delete returns, so its veth would outlive it into the next test.
+		if err := m.DeleteLink(context.Background(), outsideLink); err != nil {
+			t.Logf("remove the outside veth: %v", err)
+		}
 		if err := m.DeleteNamespace(context.Background(), outsideNamespace); err != nil {
 			t.Logf("remove the outside namespace: %v", err)
 		}
