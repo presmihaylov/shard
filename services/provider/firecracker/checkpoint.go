@@ -409,7 +409,7 @@ func (p *Provider) restore(ctx context.Context, id, stateDir string, r record, d
 		return nil, fmt.Errorf("restore sandbox %s: %w", id, err)
 	}
 	// The state names each drive by its path in the jail, so the load opens this sandbox's own overlay, a fork's included.
-	snap := fcapi.Snapshot{State: jailState, Memory: jailMemory, Tap: r.Tap, Vsock: jailVsock, Socket: apiSocket, Console: filepath.Join(stateDir, consoleFile)}
+	snap := fcapi.Snapshot{State: jailState, Memory: jailMemory, Tap: r.Tap, Vsock: jailVsock, Socket: apiSocket, Console: filepath.Join(stateDir, consoleFile), ConsoleMax: supervisor.MaxLog}
 	client, info, err := fcapi.Restore(ctx, jail, snap)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("restore sandbox %s: %w", id, err), removeJail(r.Jail))

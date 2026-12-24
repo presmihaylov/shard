@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/presmihaylov/shard/cli"
+	"github.com/presmihaylov/shard/pkg/logfile"
 )
 
 // version is set at build time via -ldflags.
@@ -19,6 +20,11 @@ var version = "dev"
 const stopSignals = 3
 
 func main() {
+	// The daemon runs this binary again as the drain of each VM console, which outlives the daemon.
+	if ran, code := logfile.DrainRole(); ran {
+		os.Exit(code)
+	}
+
 	// A pull is the long verb, so a stop signal has to cancel it rather than kill it mid-write.
 	signals := make(chan os.Signal, stopSignals)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)

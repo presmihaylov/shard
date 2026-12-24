@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/presmihaylov/shard/pkg/logfile"
 	"github.com/presmihaylov/shard/pkg/peercred"
 	"github.com/presmihaylov/shard/pkg/pidpin"
 )
@@ -32,7 +33,7 @@ type Client struct {
 // Start runs firecracker through the jailer, puts the microVM in over the API and boots it; the vmm leads its own session, so it outlives this process.
 func Start(ctx context.Context, jail Jail, cfg Config) (*Client, Info, error) {
 	client := jailed(jail, cfg.Socket, cfg.Vsock)
-	pid, err := client.spawn(ctx, jail, cfg.Socket, cfg.Console)
+	pid, err := client.spawn(ctx, jail, cfg.Socket, cfg.Console, cfg.ConsoleMax)
 	if err != nil {
 		return nil, Info{}, err
 	}
@@ -46,7 +47,7 @@ func Start(ctx context.Context, jail Jail, cfg Config) (*Client, Info, error) {
 // Restore runs a fresh firecracker through the jailer and brings the snapshot back in it, running; a snapshot loads only into a process that booted nothing.
 func Restore(ctx context.Context, jail Jail, snap Snapshot) (*Client, Info, error) {
 	client := jailed(jail, snap.Socket, snap.Vsock)
-	pid, err := client.spawn(ctx, jail, snap.Socket, snap.Console)
+	pid, err := client.spawn(ctx, jail, snap.Socket, snap.Console, snap.ConsoleMax)
 	if err != nil {
 		return nil, Info{}, err
 	}
@@ -68,18 +69,17 @@ func jailed(jail Jail, socket, vsock string) *Client {
 }
 
 // spawn runs the jailer on the socket and waits for the vmm's API; the vmm is the caller's to end when what follows fails.
-func (c *Client) spawn(ctx context.Context, jail Jail, socket, console string) (int, error) {
+func (c *Client) spawn(ctx context.Context, jail Jail, socket, console string, consoleMax int64) (int, error) {
 	if err := c.claim(); err != nil {
 		return 0, err
 	}
 
-	log, err := os.OpenFile(console, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// The guest writes the console as fast as it likes, so a drain outside the daemon bounds the host file even while the daemon is down.
+	drain, err := logfile.StartDrain(console, consoleMax)
 	if err != nil {
-		return 0, fmt.Errorf("open the console log: %w", err)
+		return 0, fmt.Errorf("the console log: %w", err)
 	}
-	defer log.Close()
-
-	pid, err := runJailer(ctx, jail, socket, log)
+	pid, err := runJailer(ctx, jail, socket, drain)
 	if err != nil {
 		return 0, err
 	}
@@ -87,13 +87,13 @@ func (c *Client) spawn(ctx context.Context, jail Jail, socket, console string) (
 	if err != nil {
 		return 0, errors.Join(err, end(pid))
 	}
-	err = c.await(ctx, vmm, console)
+	err = c.await(ctx, vmm, drain)
 
 	return pid, errors.Join(err, vmm.release())
 }
 
 // runJailer runs the jailer to its exit, which comes once it cloned the vmm and wrote its pid; a refusal is on the jailer's stderr, the console.
-func runJailer(ctx context.Context, jail Jail, socket string, log *os.File) (int, error) {
+func runJailer(ctx context.Context, jail Jail, socket string, drain *logfile.Drain) (int, error) {
 	// No --resource-limit: the jailer's 2048 open files outlast the vsock muxer's cap of 1023 connections, the one fd count a sandbox grows.
 	args := []string{
 		"--id", jail.ID, "--exec-file", jail.Exec, "--uid", strconv.Itoa(jail.UID), "--gid", strconv.Itoa(jail.UID),
@@ -103,25 +103,31 @@ func runJailer(ctx context.Context, jail Jail, socket string, log *os.File) (int
 		args = append(args, "--netns", jail.Netns)
 	}
 	cmd := exec.Command(jail.Jailer, append(args, "--", "--api-sock", socket)...)
-	cmd.Stdout = log
-	cmd.Stderr = log
+	cmd.Stdout = drain.Pipe
+	cmd.Stderr = drain.Pipe
 	// The jailer has the vmm call setsid when it leads a session itself, so the vmm leads a group KillPID ends whole.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return 0, fmt.Errorf("start the jailer: %w", err)
+		return 0, errors.Join(fmt.Errorf("start the jailer: %w", err), drain.Pipe.Close())
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+	// The jailer holds its own copy of the pipe, which the vmm inherits, so the drain ends with the last of the two.
+	if err := drain.Pipe.Close(); err != nil {
+		return 0, errors.Join(fmt.Errorf("close the console pipe: %w", err), abandon(jail, cmd.Process.Pid, exited))
+	}
 
 	select {
 	case err := <-exited:
 		if err != nil {
-			return 0, fmt.Errorf("the jailer exited before the vmm ran (%w): %s", err, tail(log.Name()))
+			return 0, fmt.Errorf("the jailer exited before the vmm ran (%w): %s", err, tail(drain))
 		}
 	case <-ctx.Done():
 		return 0, errors.Join(ctx.Err(), abandon(jail, cmd.Process.Pid, exited))
 	case <-time.After(startTimeout):
-		return 0, errors.Join(fmt.Errorf("the jailer did not exit within %s: %s", startTimeout, tail(log.Name())), abandon(jail, cmd.Process.Pid, exited))
+		ended := abandon(jail, cmd.Process.Pid, exited)
+
+		return 0, errors.Join(fmt.Errorf("the jailer did not exit within %s: %s", startTimeout, tail(drain)), ended)
 	}
 
 	return pidOf(jail)
@@ -241,7 +247,7 @@ func absent(err error) bool {
 }
 
 // await polls the API until the vmm answers; one that exits or stays silent is reported with its console.
-func (c *Client) await(ctx context.Context, vmm *process, console string) error {
+func (c *Client) await(ctx context.Context, vmm *process, console *logfile.Drain) error {
 	deadline := time.After(startTimeout)
 	for {
 		info, err := c.State(ctx)
@@ -263,7 +269,9 @@ func (c *Client) await(ctx context.Context, vmm *process, console string) error 
 		case <-ctx.Done():
 			return errors.Join(ctx.Err(), end(vmm.pid))
 		case <-deadline:
-			return errors.Join(fmt.Errorf("the api socket did not answer within %s: %s", startTimeout, tail(console)), end(vmm.pid))
+			ended := end(vmm.pid)
+
+			return errors.Join(fmt.Errorf("the api socket did not answer within %s: %s", startTimeout, tail(console)), ended)
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -582,9 +590,18 @@ func end(pid int) error {
 	return nil
 }
 
-// tail is the last of the console, for an error message that says why a boot failed.
-func tail(path string) string {
-	b, err := os.ReadFile(path)
+// drainGrace bounds the wait for the console drain to take in what a jailer or vmm that is gone wrote last.
+const drainGrace = 5 * time.Second
+
+// tailBytes is as much of the console as a boot failure's message reads, from its end.
+const tailBytes = 4 << 10
+
+// tail is the last of the console, for an error message that says why a boot failed; the writers are gone, so it waits for the drain first.
+func tail(console *logfile.Drain) string {
+	if err := console.Settle(drainGrace); err != nil {
+		return err.Error()
+	}
+	b, err := logfile.Tail(console.Path(), tailBytes)
 	if err != nil {
 		return err.Error()
 	}

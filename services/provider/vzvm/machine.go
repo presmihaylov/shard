@@ -512,17 +512,18 @@ func (p *Provider) boot(ctx context.Context, id, dir string, r record, restore s
 	}
 
 	cfg := vz.Config{
-		Kernel:    p.cfg.Kernel,
-		Initrd:    p.initrd,
-		Cmdline:   bootCmdline(r.Resources),
-		CPUs:      uint(max(r.Resources.VCPUs, 0)),                 //nolint:gosec // negative is clamped just before
-		Memory:    uint64(max(bundle.MemoryBound(r.Resources), 0)), //nolint:gosec // negative is clamped just before
-		Disk:      filepath.Join(dir, diskFile),
-		Network:   r.Address != "",
-		MachineID: r.MachineID,
-		Restore:   restore,
-		Socket:    filepath.Join(dir, socketFile),
-		Console:   filepath.Join(dir, consoleFile),
+		Kernel:     p.cfg.Kernel,
+		Initrd:     p.initrd,
+		Cmdline:    bootCmdline(r.Resources),
+		CPUs:       uint(max(r.Resources.VCPUs, 0)),                 //nolint:gosec // negative is clamped just before
+		Memory:     uint64(max(bundle.MemoryBound(r.Resources), 0)), //nolint:gosec // negative is clamped just before
+		Disk:       filepath.Join(dir, diskFile),
+		Network:    r.Address != "",
+		MachineID:  r.MachineID,
+		Restore:    restore,
+		Socket:     filepath.Join(dir, socketFile),
+		Console:    filepath.Join(dir, consoleFile),
+		ConsoleMax: supervisor.MaxLog,
 	}
 	client, info, err := vz.Start(ctx, p.cfg.Shim, cfg)
 	if err != nil {

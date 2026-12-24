@@ -42,7 +42,9 @@ type Config struct {
 	// Restore names a saved state to boot from instead of a cold start.
 	Restore string `json:"restore,omitempty"`
 	Socket  string `json:"socket"`
-	Console string `json:"console"`
+	// Console is the file the guest's console lands in, which the shim keeps at most ConsoleMax bytes whether or not the daemon runs.
+	Console    string `json:"console"`
+	ConsoleMax int64  `json:"console_max"`
 }
 
 // State is the VM's state as the framework reports it.

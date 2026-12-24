@@ -440,7 +440,7 @@ func vcpus(requested int) int64 {
 	return int64(min(max(runtime.NumCPU(), 1), MaxVCPUs))
 }
 
-// HeldLogs is the console log: the vmm holds it, while the daemon itself writes each process log and rotates it as it writes.
+// HeldLogs is the console log, which its drain bounds as it writes, and which a vmm an older shard spawned writes unbounded itself.
 func (p *Provider) HeldLogs(id string) ([]string, error) {
 	dir, err := p.dir(id)
 	if err != nil {

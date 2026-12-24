@@ -2,6 +2,8 @@ package firecracker_test
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +21,9 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/presmihaylov/shard/pkg/firecracker"
+	"github.com/presmihaylov/shard/pkg/logfile"
 )
 
 // The test binary plays the jailer and firecracker when the driver execs it with this set; a die one makes either refuse at once.
@@ -28,12 +33,30 @@ const (
 	fakeJailerDieEnv = "FIRECRACKER_FAKE_JAILER_DIE"
 	// fakeJailEnv is the chroot the fake jailer hands the fake vmm, which takes every path it is told as inside it.
 	fakeJailEnv = "FIRECRACKER_FAKE_JAIL"
+	// starterEnv runs the test binary as a daemon that starts a vmm in the root it names, says the vmm's pid and exits.
+	starterEnv = "FIRECRACKER_TEST_STARTER"
+)
+
+// floodBytes is what the fake vmm writes to its console on SIGUSR1, as a guest flooding the serial port, and floodDone the line after it.
+const (
+	floodBytes = 1 << 20
+	floodDone  = "the flood is done\n"
 )
 
 // echoPort is the one guest port the fake listens on; a connect to any other is refused the way firecracker does it.
 const echoPort = 5000
 
 func TestMain(m *testing.M) {
+	if ran, code := logfile.DrainRole(); ran {
+		os.Exit(code)
+	}
+	if root := os.Getenv(starterEnv); root != "" {
+		if err := startAndLeave(root); err != nil {
+			fmt.Fprintln(os.Stderr, "starter:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv(fakeEnv) == "1" && slices.Contains(os.Args[1:], "--exec-file") {
 		if err := fakeJailer(); err != nil {
 			fmt.Fprintln(os.Stderr, "fake jailer:", err)
@@ -155,6 +178,21 @@ func fakeJailer() error {
 	return pidFile.Close()
 }
 
+// startAndLeave boots the fake in root as the daemon does, says its pid and exits, leaving the vmm and its console drain behind.
+func startAndLeave(root string) error {
+	// The jailer this starts inherits the environment, and must not start another.
+	if err := os.Unsetenv(starterEnv); err != nil {
+		return err
+	}
+	_, info, err := firecracker.Start(context.Background(), jail(root, "a"), config(root))
+	if err != nil {
+		return err
+	}
+	fmt.Println(info.PID)
+
+	return nil
+}
+
 // inJail is where a path the fake vmm is told lives on the host, the way a chroot resolves it.
 func inJail(path string) string {
 	return filepath.Join(os.Getenv(fakeJailEnv), path)
@@ -189,8 +227,15 @@ func fakeVMM() error {
 	go func() { served <- server.Serve(listener) }()
 
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
-	<-signals
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1)
+	for sig := range signals {
+		if sig != syscall.SIGUSR1 {
+			break
+		}
+		if _, err := os.Stdout.Write(append(bytes.Repeat([]byte("x"), floodBytes), floodDone...)); err != nil {
+			return err
+		}
+	}
 
 	return errors.Join(listener.Close(), server.Close(), <-served)
 }

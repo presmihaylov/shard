@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/presmihaylov/shard/pkg/logfile"
 	"github.com/presmihaylov/shard/pkg/peercred"
 	"github.com/presmihaylov/shard/pkg/pidpin"
 )
@@ -406,9 +407,12 @@ func (c *Client) end(cmd *exec.Cmd) error {
 	return nil
 }
 
+// tailBytes is as much of the shim log as a failed start's message reads, from its end.
+const tailBytes = 4 << 10
+
 // tail is the last of the shim log, for an error message that says why a start failed.
 func tail(path string) string {
-	b, err := os.ReadFile(path)
+	b, err := logfile.Tail(path, tailBytes)
 	if err != nil {
 		return err.Error()
 	}

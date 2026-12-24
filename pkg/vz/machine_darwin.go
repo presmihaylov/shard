@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/Code-Hex/vz/v3"
+
+	"github.com/presmihaylov/shard/pkg/logfile"
 )
 
 // VM wraps one framework VM. The device assembly follows hypeman's cmd/vz-shim/vm.go (8331138c), see NOTICE.
@@ -85,7 +88,7 @@ func NewMachine(cfg *Config) (_ *VM, err error) {
 	if err := m.platform(vmc, cfg); err != nil {
 		return nil, err
 	}
-	if err := m.console(vmc, cfg.Console); err != nil {
+	if err := m.console(vmc, cfg.Console, cfg.ConsoleMax); err != nil {
 		return nil, err
 	}
 	// console started the drain and holds the pipe; any later setup failure must close the VM so the drain ends and the files release.
@@ -358,13 +361,14 @@ var panicBanner = []byte("Kernel panic - not syncing")
 // Panicked closes once the console prints panicBanner, so the shim can force the VM off when VZ reports nothing.
 func (m *VM) Panicked() <-chan struct{} { return m.panicked }
 
-// The console is read into a log file; a drain scans it for the panic banner, as the guest's stdin is the vsock exec stream, not the serial line.
-func (m *VM) console(vmc *vz.VirtualMachineConfiguration, path string) error {
+// The console is read into a log file of at most max bytes; a drain scans it for the panic banner, as the guest's stdin is the vsock exec stream, not the serial line.
+func (m *VM) console(vmc *vz.VirtualMachineConfiguration, path string, max int64) error {
 	in, err := os.Open(os.DevNull)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", os.DevNull, err)
 	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// The shim outlives the daemon, so its bound holds the guest's console while the daemon is down.
+	out, err := logfile.OpenBounded(path, max)
 	if err != nil {
 		return fmt.Errorf("open the console log: %w", err)
 	}
@@ -393,7 +397,7 @@ func (m *VM) console(vmc *vz.VirtualMachineConfiguration, path string) error {
 }
 
 // tee copies the console into out and fires panicked on the banner; File.Fd made w blocking, so it must never stop draining before EOF or the guest console wedges.
-func (m *VM) tee(r, out *os.File) {
+func (m *VM) tee(r *os.File, out io.WriteCloser) {
 	defer close(m.teeDone)
 	defer r.Close()
 	// out is the drain's to close now, so its close error reaches Close through teeErr like a write error would.
