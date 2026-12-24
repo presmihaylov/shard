@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,13 +17,14 @@ import (
 // parkingLifecycle parks with a fixed result and logs one line, as the daemon's lifecycle does.
 type parkingLifecycle struct {
 	*fakeLifecycle
-	err error
+	result sandbox.ParkResult
+	err    error
 }
 
 func (p parkingLifecycle) Park(_ context.Context, report func(string)) (sandbox.ParkResult, error) {
 	report("park: 2 parked, 1 stuck, 3 skipped")
 
-	return sandbox.ParkResult{Parked: 2, Stuck: 1, Skipped: 3}, p.err
+	return p.result, p.err
 }
 
 func parkOn(t *testing.T, verbs api.Lifecycle) (*httptest.ResponseRecorder, string) {
@@ -38,7 +40,9 @@ func parkOn(t *testing.T, verbs api.Lifecycle) (*httptest.ResponseRecorder, stri
 }
 
 func TestParkAnswersTheCountsAndLogsTheLine(t *testing.T) {
-	w, logged := parkOn(t, parkingLifecycle{fakeLifecycle: seed(t).verbs})
+	// The stuck one's error is in the log already, so the counts still answer.
+	counts := sandbox.ParkResult{Parked: 2, Stuck: 1, Skipped: 3}
+	w, logged := parkOn(t, parkingLifecycle{fakeLifecycle: seed(t).verbs, result: counts, err: errors.New("park sandbox web: busy")})
 
 	var got sandbox.ParkResult
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
@@ -49,6 +53,14 @@ func TestParkAnswersTheCountsAndLogsTheLine(t *testing.T) {
 	}
 	if !strings.Contains(logged, "park: 2 parked, 1 stuck, 3 skipped") {
 		t.Errorf("the daemon log holds %q, want the park's line", logged)
+	}
+}
+
+func TestAParkThatReachedNoSandboxFails(t *testing.T) {
+	w, _ := parkOn(t, parkingLifecycle{fakeLifecycle: seed(t).verbs, err: errors.New("list the sandboxes: disk gone")})
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("park answered %d %s, want 500", w.Code, w.Body)
 	}
 }
 

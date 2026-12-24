@@ -153,6 +153,7 @@ func (s *Service) parkGuarded(ctx context.Context, id string, report func(string
 	outcome, err = s.park(ctx, id)
 	if err != nil {
 		err = fmt.Errorf("park sandbox %s: %w", id, err)
+		report("park: " + err.Error())
 	}
 
 	return outcome, err

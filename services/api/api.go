@@ -414,7 +414,8 @@ func (h *Handler) park(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := parker.Park(r.Context(), func(line string) { h.log.Print(line) })
-	if err != nil {
+	// A sandbox that would not park is in the counts and the log; only a park that reached none fails the call.
+	if err != nil && result == (sandbox.ParkResult{}) {
 		h.writeError(w, r, err)
 
 		return

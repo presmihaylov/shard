@@ -233,6 +233,9 @@ func (a App) daemonPark(ctx context.Context, args []string) error {
 	}
 
 	fmt.Fprintf(a.Out, "parked %d, stuck %d, skipped %d\n", parked.Parked, parked.Stuck, parked.Skipped)
+	if parked.Stuck > 0 {
+		return fmt.Errorf("%d sandboxes did not park in time; the daemon log names them, and their next start repairs what the reboot cuts", parked.Stuck)
+	}
 
 	return nil
 }

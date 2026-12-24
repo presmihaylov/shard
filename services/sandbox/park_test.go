@@ -96,14 +96,19 @@ func TestParkSkipsASandboxThatRunsNothing(t *testing.T) {
 
 func TestParkCountsASandboxThatWouldNotStopAsStuck(t *testing.T) {
 	svc, l, p := parking(t, &recorder{fail: []string{"provider.Stop"}}, supervised())
+	var lines []string
 
-	got, err := svc.Park(t.Context(), func(string) {})
+	got, err := svc.Park(t.Context(), func(line string) { lines = append(lines, line) })
 
 	if err == nil || got != (sandbox.ParkResult{Stuck: 1}) {
 		t.Errorf("park answered %+v, %v, want one stuck and its error", got, err)
 	}
 	if l.repo.sb.State != models.StateRunning || len(p.released) != 0 {
 		t.Errorf("the stuck sandbox reads %s and was released %v, want it still running and held", l.repo.sb.State, p.released)
+	}
+	// The shutdown unit sees only the counts, so the daemon log is where the stuck one is named.
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "park: park sandbox sandbox1: ") {
+		t.Errorf("the park logged %q, want the stuck sandbox named, then the counts", lines)
 	}
 }
 
