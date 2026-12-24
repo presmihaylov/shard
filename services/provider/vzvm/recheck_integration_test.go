@@ -23,7 +23,10 @@ func TestARecheckCutsAGuestsOpenConnectionThePolicyNowRefuses(t *testing.T) {
 	cutDest, keptDest := netip.MustParseAddrPort("203.0.113.10:8080"), netip.MustParseAddrPort("203.0.113.20:8080")
 	cutHost, keptHost := hostListener(t), hostListener(t)
 	var refused atomic.Bool
+	// guest is the address the stack saw the flows come from, which the recheck names.
+	var guest atomic.Value
 	judge := func(f netstack.Flow) netstack.Verdict {
+		guest.Store(f.Guest)
 		if f.Destination == cutDest && refused.Load() {
 			return netstack.Verdict{Rule: "default"}
 		}
@@ -46,7 +49,7 @@ func TestARecheckCutsAGuestsOpenConnectionThePolicyNowRefuses(t *testing.T) {
 	cut, kept := ticking(t, cutHost), ticking(t, keptHost)
 
 	refused.Store(true)
-	h.stack.Recheck()
+	h.stack.Recheck(guest.Load().(netip.Addr))
 
 	if err := endsWithin(cut, 10*time.Second); err != nil {
 		t.Errorf("the connection the policy now refuses is still open after the recheck: %v", err)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -109,23 +110,24 @@ func (s *Stack) rule(flow Flow) (Drop, bool) {
 	return flow.judged(v), v.Allow
 }
 
-// rechecked is how many policy swaps Recheck has walked; a flow ruled on before the latest is ruled on again when it is tracked.
-func (s *Stack) rechecked() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// rechecked is how many Rechecks have walked the link's guest; a flow ruled on before the latest is ruled on again when it is tracked.
+func (l *Link) rechecked() uint64 {
+	l.stack.mu.Lock()
+	defer l.stack.mu.Unlock()
 
-	return s.rechecks
+	return l.rechecks
 }
 
-// Recheck rules again on every flow the links carry, as a new flow would be ruled on now, and ends each one now refused with a drop record; it never waits on a splice.
-func (s *Stack) Recheck() {
+// Recheck rules again on every flow the guests' links carry, as a new flow would be ruled on now, and ends each one now refused with a drop record; it never waits on a splice.
+// Only the guests whose rules changed are named, so a flow that rides on a name whose answer expired is left alone while its own rules stay the same.
+func (s *Stack) Recheck(guests ...netip.Addr) {
 	s.mu.Lock()
-	s.rechecks++
 	open := map[*Link]map[Flow][]io.Closer{}
 	for _, l := range s.links {
-		if l.closing {
+		if l.closing || !slices.Contains(guests, l.guest) {
 			continue
 		}
+		l.rechecks++
 		for c, flow := range l.flows {
 			if open[l] == nil {
 				open[l] = map[Flow][]io.Closer{}
@@ -138,9 +140,25 @@ func (s *Stack) Recheck() {
 	for l, flows := range open {
 		for flow, conns := range flows {
 			if drop, ok := s.rule(flow); !ok {
-				l.end(drop, conns)
+				l.cut(drop, conns)
 			}
 		}
+	}
+}
+
+// cut ends the sides of a tracked flow that are still tracked, so two Rechecks that both refuse it record one drop.
+func (l *Link) cut(drop Drop, conns []io.Closer) {
+	l.stack.mu.Lock()
+	held := conns[:0:0]
+	for _, c := range conns {
+		if _, ok := l.flows[c]; ok {
+			delete(l.flows, c)
+			held = append(held, c)
+		}
+	}
+	l.stack.mu.Unlock()
+	if len(held) != 0 {
+		l.end(drop, held)
 	}
 }
 
@@ -161,7 +179,7 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 
 		return
 	}
-	epoch := s.rechecked()
+	epoch := l.rechecked()
 	verdict, ok := s.rule(flow)
 	if !ok {
 		l.report(verdict)
@@ -230,7 +248,7 @@ func (s *Stack) forwardUDP(r *udp.ForwarderRequest) bool {
 	if l == nil {
 		return false
 	}
-	epoch := s.rechecked()
+	epoch := l.rechecked()
 	if verdict, ok := s.rule(flow); !ok {
 		l.report(verdict)
 
@@ -350,7 +368,7 @@ func (l *Link) track(flow Flow, epoch uint64, conns ...io.Closer) bool {
 
 			return false
 		}
-		if epoch == l.stack.rechecks {
+		if epoch == l.rechecks {
 			for _, c := range conns {
 				l.flows[c] = flow
 			}
@@ -360,7 +378,7 @@ func (l *Link) track(flow Flow, epoch uint64, conns ...io.Closer) bool {
 			return true
 		}
 		// The judge runs outside the lock, so the rule is taken again for any Recheck that lands meanwhile.
-		epoch = l.stack.rechecks
+		epoch = l.rechecks
 		l.stack.mu.Unlock()
 		if drop, ok := l.stack.rule(flow); !ok {
 			l.end(drop, conns)

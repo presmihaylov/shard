@@ -74,9 +74,7 @@ type Stack struct {
 	links  map[tcpip.NICID]*Link
 	// active counts the flows admitted across every link, against maxStackFlows.
 	active int
-	// rechecks counts the Recheck calls, which a flow ruled on before the latest one is ruled on again against.
-	rechecks uint64
-	closed   bool
+	closed bool
 	// tcpPorts and udpPorts are what the listeners opened, which is all a guest may reach on the address.
 	tcpPorts map[uint16]bool
 	udpPorts map[uint16]bool
@@ -140,6 +138,8 @@ type Link struct {
 	flowErr error
 	splices sync.WaitGroup
 	closing bool
+	// rechecks counts the Rechecks that named the guest, which a flow ruled on before the latest one is ruled on again against.
+	rechecks uint64
 }
 
 // Attach puts a guest on the stack: one NIC over frames, one datagram per Ethernet frame, the address on it, and a route to guest alone.

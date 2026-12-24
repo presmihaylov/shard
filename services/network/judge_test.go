@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -241,35 +242,54 @@ func TestAddressesFailOnlyTheHeldSandbox(t *testing.T) {
 	}
 }
 
-// Every apply has the stack rule again on its open flows, after the swap: attach, tighten and detach each reach the recheck with the chains they compiled.
-func TestAnApplyRechecksTheOpenFlowsUnderTheChainsItSwappedIn(t *testing.T) {
+// An apply has the stack rule again on the open flows of each guest whose chain changed, after the swap: attach, tighten and detach each reach the recheck with the chains they compiled.
+// A guest whose chain stayed the same is never named, so its flows stay up through another sandbox's start (and an apply that changed nothing rechecks nobody).
+func TestAnApplyRechecksTheGuestsWhoseChainsChangedUnderTheChainsItSwappedIn(t *testing.T) {
 	cut, kept := flow(judgedGuest, "tcp", "203.0.113.7:443"), flow(judgedGuest, "tcp", "198.51.100.1:443")
+	other := netip.MustParseAddr("10.200.0.5")
 	allowKept := Compiled{ID: "kept", Action: models.ActionAllow, Protocol: "tcp", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.1/32")}}
+	steady := Chain{Address: other, Policy: true, Rules: []Compiled{allowKept}}
 	var chains []Chain
 	a, err := NewAddresses(Config{Root: t.TempDir(), Subnet: netip.MustParsePrefix("10.200.0.0/29"), Egress: chainsFn(func(context.Context) ([]Chain, error) { return chains, nil })})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var seen [][2]bool
-	a.Watch(func() { seen = append(seen, [2]bool{a.Judge(cut).Allow, a.Judge(kept).Allow}) })
+	type recheck struct {
+		guests []netip.Addr
+		ruled  [2]bool
+	}
+	var seen []recheck
+	a.Watch(func(guests ...netip.Addr) {
+		seen = append(seen, recheck{guests, [2]bool{a.Judge(cut).Allow, a.Judge(kept).Allow}})
+	})
+
+	chains = []Chain{{Address: judgedGuest}, steady}
+	if err := a.ReapplyAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seen = nil
 
 	for _, step := range []struct {
 		name   string
-		chains []Chain
+		chain  Chain
 		want   [2]bool
+		guests []netip.Addr
 	}{
-		{"no policy", []Chain{{Address: judgedGuest}}, [2]bool{true, true}},
-		{"attach", []Chain{{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept}}}, [2]bool{false, true}},
-		{"detach", []Chain{{Address: judgedGuest}}, [2]bool{true, true}},
-		{"attach a wide one", []Chain{{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept, {ID: "wide", Action: models.ActionAllow, Prefixes: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}}}}, [2]bool{true, true}},
-		{"tighten", []Chain{{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept}}}, [2]bool{false, true}},
+		{"nothing changed", Chain{Address: judgedGuest}, [2]bool{}, nil},
+		{"attach", Chain{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept}}, [2]bool{false, true}, []netip.Addr{judgedGuest}},
+		{"detach", Chain{Address: judgedGuest}, [2]bool{true, true}, []netip.Addr{judgedGuest}},
+		{"attach a wide one", Chain{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept, {ID: "wide", Action: models.ActionAllow, Prefixes: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}}}, [2]bool{true, true}, []netip.Addr{judgedGuest}},
+		{"tighten", Chain{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept}}, [2]bool{false, true}, []netip.Addr{judgedGuest}},
 	} {
-		chains = step.chains
+		chains = []Chain{step.chain, steady}
 		if err := a.Reapply(t.Context(), "sb-1"); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
-		if len(seen) == 0 || seen[len(seen)-1] != step.want {
-			t.Errorf("%s: the recheck saw %v, want the flows ruled %v under the new chains", step.name, seen, step.want)
+		switch {
+		case step.guests == nil && len(seen) != 0:
+			t.Errorf("%s: an apply that changed no chain rechecked %v", step.name, seen)
+		case step.guests != nil && (len(seen) != 1 || !slices.Equal(seen[0].guests, step.guests) || seen[0].ruled != step.want):
+			t.Errorf("%s: the recheck saw %v, want guests %v with the flows ruled %v under the new chains", step.name, seen, step.guests, step.want)
 		}
 		seen = nil
 	}

@@ -228,8 +228,9 @@ an address the guest resolved through the daemon's resolver, which keeps each an
 its TTL held between a minute and an hour, as the host's named sets do on Linux. The daemon dials an allowed flow and splices it to
 the guest. It carries a TCP half-close across and ages out a UDP flow after thirty idle seconds. A
 refused flow gets no answer, as a netfilter drop gives none. Every apply of the chains (a policy
-attached, edited or detached, or a sandbox started) has the stack rule again on each flow it carries,
-as it would rule on a new one, and close the ones now refused with a drop record. This is the
+attached, edited or detached, or a sandbox started) has the stack rule again on each flow of a guest
+whose chain changed, as it would rule on a new one, and close the ones now refused with a drop
+record. A guest whose chain stayed the same keeps its flows. This is the
 conntrack cut of the Linux host. A flow still opening when the chains change is ruled on again as
 it is tracked.
 

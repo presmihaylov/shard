@@ -145,14 +145,14 @@ func TestARecheckEndsTheOpenTCPFlowThePolicyNowRefusesAndKeepsTheRest(t *testing
 	cut := echoed(t, guest, remote)
 	stayed := echoed(t, guest, kept)
 
-	host.Recheck()
+	host.Recheck(guestA)
 	noDrop(t, drops)
 	if err := echoes(cut); err != nil {
 		t.Fatalf("a recheck under the same policy ended a flow: %v", err)
 	}
 
 	p.refuse(remote)
-	host.Recheck()
+	host.Recheck(guestA)
 
 	wantDropTo(t, drops, remote, denied.Rule)
 	if !ended(cut) {
@@ -205,7 +205,7 @@ func TestARecheckEndsTheOpenUDPFlowThePolicyNowRefuses(t *testing.T) {
 	}
 
 	p.refuse(remote)
-	host.Recheck()
+	host.Recheck(guestA)
 
 	wantDropTo(t, drops, remote, denied.Rule)
 	waitUntracked(t, host)
@@ -244,7 +244,7 @@ func TestAFlowStillOpeningDuringARecheckIsRuledOnByTheNewPolicy(t *testing.T) {
 		t.Fatal("the flow never reached its host dial")
 	}
 	p.refuse(remote)
-	host.Recheck()
+	host.Recheck(guestA)
 	close(release)
 
 	conn := <-opened
@@ -302,7 +302,7 @@ func TestARecheckDoesNotWaitOnAStalledFlow(t *testing.T) {
 	p.refuse(remote)
 	done := make(chan struct{})
 	go func() {
-		host.Recheck()
+		host.Recheck(guestA)
 		close(done)
 	}()
 	select {
@@ -332,7 +332,7 @@ func TestARecheckEndsADirectFlowToAPortTheGuestIsNowRedirectedOn(t *testing.T) {
 	mu.Lock()
 	redirected = true
 	mu.Unlock()
-	host.Recheck()
+	host.Recheck(guestA)
 
 	wantDropTo(t, drops, https, RuleRedirect)
 	if !ended(conn) {
@@ -362,5 +362,77 @@ func waitUntracked(t *testing.T, s *Stack) {
 			t.Fatalf("%d flow sides still tracked after the recheck ended the flow", left)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A recheck rules only on the guests it names, so a guest whose rules did not change keeps its flows whatever the judge would now say of them.
+func TestARecheckLeavesTheFlowsOfAGuestItDoesNotName(t *testing.T) {
+	target, _ := echoTCP(t)
+	p := &policy{refused: map[netip.AddrPort]bool{}}
+	host, drops := rechecking(t, p, to(target))
+	named := echoed(t, attach(t, host, guestA), remote)
+	other := echoed(t, attach(t, host, guestB), remote)
+
+	p.refuse(remote)
+	host.Recheck(guestA)
+
+	wantDropTo(t, drops, remote, denied.Rule)
+	if !ended(named) {
+		t.Error("the flow of the guest the recheck named is still open")
+	}
+	if err := echoes(other); err != nil {
+		t.Errorf("the flow of a guest the recheck did not name lost its connection: %v", err)
+	}
+	noDrop(t, drops)
+}
+
+// Two rechecks that both take the same open flow and both refuse it end it once, with one drop record.
+func TestTwoRechecksThatRefuseOneFlowRecordOneDrop(t *testing.T) {
+	target, _ := echoTCP(t)
+	p := &policy{refused: map[netip.AddrPort]bool{}}
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	held := false
+	var mu sync.Mutex
+	judge := func(f Flow) Verdict {
+		mu.Lock()
+		hold := held
+		mu.Unlock()
+		if hold {
+			entered <- struct{}{}
+			<-release
+		}
+
+		return p.judge(f)
+	}
+	drops := make(chan Drop, 16)
+	host, err := New(Config{Address: gateway, Drops: func(d Drop) { drops <- d }, Judge: judge, Dial: to(target)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { host.Close() })
+	conn := echoed(t, attach(t, host, guestA), remote)
+
+	p.refuse(remote)
+	mu.Lock()
+	held = true
+	mu.Unlock()
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() { host.Recheck(guestA) })
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the two rechecks never both took the flow")
+		}
+	}
+	close(release)
+	both.Wait()
+
+	wantDropTo(t, drops, remote, denied.Rule)
+	noDrop(t, drops)
+	if !ended(conn) {
+		t.Error("the refused flow is still open after both rechecks")
 	}
 }

@@ -23,8 +23,10 @@ type Addresses struct {
 	names   *Names
 	// ensure serializes compile and apply, so an older snapshot never lands after a newer one; the host Service has the same lock.
 	ensure sync.Mutex
-	// recheck runs after each swap of the chains, so the flows a guest already has open are ruled on by the new ones.
-	recheck func()
+	// recheck runs after each swap of the chains with the guests whose chain changed, so the flows they already have open are ruled on by the new ones.
+	recheck func(guests ...netip.Addr)
+	// applied is the chains the last apply swapped in, which the next one compares its own against.
+	applied []Chain
 }
 
 // NewAddresses takes the same layout as New; the bridge and the nameservers in it are unused, since the host holds neither.
@@ -94,7 +96,7 @@ func (a *Addresses) Release(_ context.Context, id string) error {
 }
 
 // Watch takes what runs after each apply swaps the chains: the stack's Recheck, which ends the open flows the new chains refuse.
-func (a *Addresses) Watch(recheck func()) {
+func (a *Addresses) Watch(recheck func(guests ...netip.Addr)) {
 	a.ensure.Lock()
 	defer a.ensure.Unlock()
 	a.recheck = recheck
@@ -128,8 +130,11 @@ func (a *Addresses) apply(ctx context.Context) error {
 	}
 	a.judge.Apply(chains)
 	a.names.Retain(chains)
-	if a.recheck != nil {
-		a.recheck()
+	// Only a guest whose chain changed is ruled on again, as the Linux host cuts only those; another guest's flow on a name whose answer expired stays up.
+	guests := changed(a.applied, chains)
+	a.applied = chains
+	if a.recheck != nil && len(guests) != 0 {
+		a.recheck(guests...)
 	}
 	if held != nil {
 		return held
