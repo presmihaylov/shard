@@ -250,7 +250,10 @@ func (s *Setup) setUpAPI(ctx context.Context, m Manifest, service ServiceState) 
 	if missing {
 		steps = append(steps, account)
 	}
-	daemon := newLocalPlan(s.Host, l)
+	daemon, err := newLocalPlan(s.Host, l)
+	if err != nil {
+		return err
+	}
 	switch {
 	// The daemon gives the new shard group its socket only at a start.
 	case missing && service == ServiceActive:

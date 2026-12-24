@@ -917,3 +917,64 @@ func TestRepairSaysItIsDone(t *testing.T) {
 		})
 	}
 }
+
+// macInstalled is a Mac set up by u with a launchd service, and its manifest.
+func macInstalled(t *testing.T) (*localHost, Host, Manifest) {
+	t.Helper()
+	l := newLocalHost(t)
+	h := l.mac()
+	swap(t, &kernelURL, func(string) (string, error) { return l.rs.URL + "/download/v0.1.0/shard-init-linux-amd64", nil })
+	if err := (&Setup{Host: h, UI: newLocalUI("true", true, VZ)}).local(t.Context(), stay); err != nil {
+		t.Fatalf("local = %v", err)
+	}
+	m, _, err := LoadManifest(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return l, h, m
+}
+
+// A full repair by another admin keeps the account the service was installed for, in the plist and in the rotation file.
+func TestAFullMacRepairKeepsTheInstalledAccount(t *testing.T) {
+	l, h, m := macInstalled(t)
+	l.write(launchdPlist, launchdPlistText("alice"))
+	l.write(newsyslog, strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice"))
+	l.env["USER"] = "bob"
+	ui := newLocalUI("true", true)
+
+	if err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceInactive, ""); err != nil {
+		t.Fatalf("repair = %v; printed %q", err, ui.printed)
+	}
+	said(t, ui.fakeUI, "The background service is not running.", rotationChange{}.problem(), "  Configure the background service")
+	if plist := l.read(launchdPlist); !strings.Contains(plist, "<string>alice</string>") || strings.Contains(plist, "bob") {
+		t.Errorf("the plist does not keep alice:\n%s", plist)
+	}
+	if got := l.read(newsyslog); got != newsyslogText("alice") {
+		t.Errorf("%s holds %q, want the current file for alice", newsyslog, got)
+	}
+}
+
+// A repair that puts back a missing plist copies an edited rotation file aside before it replaces it.
+func TestAMacRepairWithoutThePlistKeepsAnEditedRotationFile(t *testing.T) {
+	l, h, m := macInstalled(t)
+	l.remove(launchdPlist)
+	edited := newsyslogText("u") + "/var/log/other.log  root:wheel 644 3 100 * -\n"
+	l.write(newsyslog, edited)
+	ui := newLocalUI("true", true)
+
+	if err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("repair = %v; printed %q", err, ui.printed)
+	}
+	said(t, ui.fakeUI, launchdPlist+" is missing.", "setup keeps a copy at "+newsyslog+".bak-")
+	if got := l.read(newsyslog); got != newsyslogText("u") {
+		t.Errorf("%s holds %q, want the current file", newsyslog, got)
+	}
+	copies, err := filepath.Glob(filepath.Join(l.root, newsyslog+".bak-*"))
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v, %v; want one", copies, err)
+	}
+	if got, _ := os.ReadFile(copies[0]); string(got) != edited {
+		t.Errorf("the copy holds %q, want the edited file", got)
+	}
+}

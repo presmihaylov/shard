@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,54 +20,102 @@ const oldNewsyslogTemplate = `# logfilename                [owner:group]   mode 
 /var/log/shard/daemon.log    __USER__:staff  600  6     10240    *    -     /var/lib/shard/daemon.pid  1
 `
 
-// rotationChange says whether setup rewrites the Mac's newsyslog file, for which account, and whether it keeps a copy first: one setup never wrote may hold an admin's own lines.
+// rotationChange is what setup does to the Mac's newsyslog file. Every path that writes the file (install, repair, the service step a repair reruns, upgrade) plans it with macRotation and writes it with rewriteRotation, so each uses the installed account and copies an edited file aside first.
 type rotationChange struct {
 	rewrite bool
-	backup  bool
-	// user is the account the installed launchd service runs the daemon as, so the new line gives the log to the process that reopens it.
+	// absent is a first install: no file is there yet.
+	absent bool
+	// backup is where a file setup did not write is copied first; "" when the file is setup's.
+	backup string
+	// user is the installed account: the one the daemon runs as, so the new line gives the log to the process that reopens it.
 	user string
-	// held is the file as the review showed it; the rewrite stops if it changed since.
+	// held is the file as the plan read it; the rewrite stops if it changed since.
 	held string
 }
 
 // problem names what is wrong with the file for repair's list.
 func (c rotationChange) problem() string {
-	if c.backup {
+	if c.backup != "" {
 		return newsyslog + " is not the current log rotation file."
 	}
 
 	return newsyslog + " has the old rule, where root signals a process named in a file under " + DataDir + "."
 }
 
-// planRotation compares the newsyslog file setup owns with the current one; a missing file, one the manifest does not own, or a service that names no account is left alone.
-func planRotation(h Host, m Manifest) (rotationChange, error) {
-	if h.OS != "darwin" || !slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == newsyslog }) {
+// ownedBy keeps the change only for a file m records and that is there, since upgrade and repair report and replace only what setup installed.
+func (c rotationChange) ownedBy(h Host, m Manifest) rotationChange {
+	if h.OS != "darwin" || c.absent || !slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == newsyslog }) {
+		return rotationChange{}
+	}
+
+	return c
+}
+
+// ownedRotation is the change upgrade makes: none off a Mac, where no plan reads the plist.
+func ownedRotation(h Host, m Manifest) (rotationChange, error) {
+	if h.OS != "darwin" {
 		return rotationChange{}, nil
 	}
+	c, err := macRotation(h)
+
+	return c.ownedBy(h, m), err
+}
+
+// macRotation plans the newsyslog file for the installed account.
+func macRotation(h Host) (rotationChange, error) {
+	account, err := macAccount(h)
+	if err != nil {
+		return rotationChange{}, err
+	}
+
+	return planRotation(h, account, time.Now())
+}
+
+func planRotation(h Host, account string, now time.Time) (rotationChange, error) {
 	held, err := os.ReadFile(rooted(h, newsyslog))
 	if errors.Is(err, fs.ErrNotExist) {
-		return rotationChange{}, nil
+		return rotationChange{rewrite: true, absent: true, user: account}, nil
 	}
 	if err != nil {
 		return rotationChange{}, fmt.Errorf("read %s: %w", newsyslog, err)
 	}
-	user, err := serviceUser(h)
-	if err != nil || user == "" {
-		return rotationChange{}, err
+	c := rotationChange{user: account, held: string(held)}
+	if c.held == newsyslogText(account) {
+		return c, nil
 	}
-	if string(held) == newsyslogText(user) {
-		return rotationChange{}, nil
+	c.rewrite = true
+	if c.held != strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", account) {
+		c.backup = rotationBackup(now)
 	}
 
-	return rotationChange{
-		rewrite: true,
-		backup:  string(held) != strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", user),
-		user:    user,
-		held:    string(held),
-	}, nil
+	return c, nil
 }
 
-// serviceUser is the UserName of the installed launchd plist, which may not be the admin running setup now; "" when there is no plist or it names no one.
+// macAccount is the account an installed daemon runs as, which may not be the admin running setup now: the launchd plist's UserName, else the owner of the data directory, else the person setup runs for, as on a first install.
+func macAccount(h Host) (string, error) {
+	if account, err := serviceUser(h); err != nil || account != "" {
+		return account, err
+	}
+	info, err := os.Stat(rooted(h, DataDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return daemonUser(h), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("check %s: %w", DataDir, err)
+	}
+	uid := owner(info)
+	if person, err := personUID(h); (err == nil && person == uid) || uid <= 0 {
+		return daemonUser(h), nil
+	}
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return "", fmt.Errorf("find the user who owns %s: %w", DataDir, err)
+	}
+
+	return u.Username, nil
+}
+
+// serviceUser is the UserName of the installed launchd plist; "" when there is no plist or it names no one.
 func serviceUser(h Host) (string, error) {
 	body, err := os.ReadFile(rooted(h, launchdPlist))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -78,9 +128,9 @@ func serviceUser(h Host) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	user, _, _ := strings.Cut(rest, "</string>")
+	account, _, _ := strings.Cut(rest, "</string>")
 
-	return user, nil
+	return account, nil
 }
 
 // rotationBackup is where a changed newsyslog file goes; newsyslog reads only *.conf in its directory, so the copy is never parsed.
@@ -88,18 +138,25 @@ func rotationBackup(now time.Time) string {
 	return newsyslog + ".bak-" + now.UTC().Format("20060102T150405Z")
 }
 
-// rewriteRotation checks the file is still what the review showed, copies a changed one aside, then installs the current newsyslog file the way setup first did.
-func rewriteRotation(ctx context.Context, h Host, c rotationChange, backup string) (err error) {
+// rewriteRotation checks the file is still what the plan read, copies an edited one aside, then installs the current newsyslog file; a retry that finds it current does nothing.
+func rewriteRotation(ctx context.Context, h Host, c rotationChange) (err error) {
+	if !c.rewrite {
+		return nil
+	}
 	now, err := os.ReadFile(rooted(h, newsyslog))
-	if err != nil {
+	gone := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !gone {
 		return fmt.Errorf("read %s: %w", newsyslog, err)
 	}
-	if string(now) != c.held {
-		return &Problem{Lines: []string{newsyslog + " changed after setup showed what it would do, so setup left it as it is.", "Run shard setup again to review it."}}
+	if string(now) == newsyslogText(c.user) {
+		return nil
 	}
-	if c.backup {
-		if _, err := privileged(ctx, h, "install", "-o", "0", "-g", "0", "-m", "0644", rooted(h, newsyslog), rooted(h, backup)); err != nil {
-			return fmt.Errorf("keep a copy of %s at %s: %w", newsyslog, backup, err)
+	if gone != c.absent || string(now) != c.held {
+		return &Problem{Lines: []string{newsyslog + " changed after setup read it, so setup left it as it is.", "Run shard setup again to review it."}}
+	}
+	if c.backup != "" {
+		if _, err := privileged(ctx, h, "install", "-o", "0", "-g", "0", "-m", "0644", rooted(h, newsyslog), rooted(h, c.backup)); err != nil {
+			return fmt.Errorf("keep a copy of %s at %s: %w", newsyslog, c.backup, err)
 		}
 	}
 	dir, err := os.MkdirTemp("", "shard-rotation-*")
@@ -116,10 +173,10 @@ func rewriteRotation(ctx context.Context, h Host, c rotationChange, backup strin
 }
 
 // rotationReview is the review's line for a copy setup keeps, or nothing.
-func rotationReview(c rotationChange, backup string) []string {
-	if !c.backup {
+func rotationReview(c rotationChange) []string {
+	if c.backup == "" {
 		return nil
 	}
 
-	return []string{"    It holds lines setup did not write. Setup keeps a copy at " + backup + "."}
+	return []string{"    " + newsyslog + " holds lines setup did not write, so setup keeps a copy at " + c.backup + "."}
 }

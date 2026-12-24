@@ -1431,8 +1431,9 @@ func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
 		"already current":      {held: newsyslogText("u"), owned: true},
 		"not setup's file":     {held: old},
 		// Alice installed the service and u runs the upgrade: the line keeps naming the account the daemon runs as.
-		"another admin's service":     {held: strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice"), owned: true, rewrite: true, service: "alice"},
-		"a service that names no one": {held: old, owned: true, service: "-"},
+		"another admin's service": {held: strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice"), owned: true, rewrite: true, service: "alice"},
+		// With no UserName in the plist, the data directory's owner or else the person running setup is the account.
+		"a service that names no one": {held: old, owned: true, rewrite: true, service: "-"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1462,8 +1463,8 @@ func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
 				t.Fatalf("upgrade: %v", err)
 			}
 			want := c.held
-			if c.rewrite {
-				want = newsyslogText(service)
+			if account := map[bool]string{true: "u", false: service}[service == "-"]; c.rewrite {
+				want = newsyslogText(account)
 			}
 			if got, _ := f.read(t, newsyslog); got != want {
 				t.Errorf("%s holds %q, want %q", newsyslog, got, want)
@@ -1482,7 +1483,7 @@ func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
 				if got, _ := os.ReadFile(copies[0]); string(got) != c.held {
 					t.Errorf("the copy holds %q, want the admin's file %q", got, c.held)
 				}
-				if !slices.ContainsFunc(ui.printed, func(l string) bool { return strings.Contains(l, "Setup keeps a copy at "+newsyslog+".bak-") }) {
+				if !slices.ContainsFunc(ui.printed, func(l string) bool { return strings.Contains(l, "setup keeps a copy at "+newsyslog+".bak-") }) {
 					t.Errorf("the review does not name the copy: %q", ui.printed)
 				}
 			}
@@ -1553,15 +1554,15 @@ func TestAnUpToDateUpgradePointsToRepairForTheOldMacRotationFile(t *testing.T) {
 func TestTheRotationRewriteStopsIfTheFileChangedAfterTheReview(t *testing.T) {
 	f := newFakeHost(t)
 	h, m := macInstall(t, f, nil, strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u"))
-	c, err := planRotation(h, m)
-	if err != nil || !c.rewrite || c.backup {
+	c, err := ownedRotation(h, m)
+	if err != nil || !c.rewrite || c.backup != "" {
 		t.Fatalf("plan = %+v, %v; want a rewrite without a copy", c, err)
 	}
 	edited := c.held + "/var/log/other.log  root:wheel 644 3 100 * -\n"
 	f.write(t, newsyslog, edited)
 
 	var p *Problem
-	if err := rewriteRotation(t.Context(), h, c, rotationBackup(time.Now())); !errors.As(err, &p) {
+	if err := rewriteRotation(t.Context(), h, c); !errors.As(err, &p) {
 		t.Fatalf("rewrite = %v, want a Problem", err)
 	}
 	if got, _ := f.read(t, newsyslog); got != edited {
