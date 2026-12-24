@@ -122,43 +122,41 @@ func (l *Link) rechecked() uint64 {
 // Only the guests whose rules changed are named, so a flow that rides on a name whose answer expired is left alone while its own rules stay the same.
 func (s *Stack) Recheck(guests ...netip.Addr) {
 	s.mu.Lock()
-	open := map[*Link]map[Flow][]io.Closer{}
+	open := map[*Link][]*pair{}
 	for _, l := range s.links {
 		if l.closing || !slices.Contains(guests, l.guest) {
 			continue
 		}
 		l.rechecks++
-		for c, flow := range l.flows {
-			if open[l] == nil {
-				open[l] = map[Flow][]io.Closer{}
-			}
-			open[l][flow] = append(open[l][flow], c)
+		for p := range l.flows {
+			open[l] = append(open[l], p)
 		}
 	}
 	s.mu.Unlock()
 
-	for l, flows := range open {
-		for flow, conns := range flows {
-			if drop, ok := s.rule(flow); !ok {
-				l.cut(drop, conns)
+	for l, pairs := range open {
+		for _, p := range pairs {
+			if drop, ok := s.rule(p.flow); !ok {
+				l.cut(drop, p)
 			}
 		}
 	}
 }
 
-// cut ends the sides of a tracked flow that are still tracked, so two Rechecks that both refuse it record one drop.
-func (l *Link) cut(drop Drop, conns []io.Closer) {
+// pair is one forwarded connection: its flow and its two sides. Two connections to one destination are two pairs, each cut and recorded on its own.
+type pair struct {
+	flow  Flow
+	conns []io.Closer
+}
+
+// cut ends a pair that is still tracked, so two Rechecks that both refuse it record one drop.
+func (l *Link) cut(drop Drop, p *pair) {
 	l.stack.mu.Lock()
-	held := conns[:0:0]
-	for _, c := range conns {
-		if _, ok := l.flows[c]; ok {
-			delete(l.flows, c)
-			held = append(held, c)
-		}
-	}
+	_, held := l.flows[p]
+	delete(l.flows, p)
 	l.stack.mu.Unlock()
-	if len(held) != 0 {
-		l.end(drop, held)
+	if held {
+		l.end(drop, p.conns)
 	}
 }
 
@@ -218,10 +216,11 @@ func (l *Link) spliceTCP(r *tcp.ForwarderRequest, flow Flow, epoch uint64) {
 	}
 	r.Complete(false)
 	guest := gonet.NewTCPConn(&wq, ep)
-	if !l.track(flow, epoch, guest, host) {
+	p := l.track(flow, epoch, guest, host)
+	if p == nil {
 		return
 	}
-	defer l.untrack(guest, host)
+	defer l.untrack(p)
 
 	var wg sync.WaitGroup
 	copyErrs := make([]error, 2)
@@ -280,10 +279,11 @@ func (l *Link) spliceUDP(guest net.Conn, flow Flow, epoch uint64) {
 
 		return
 	}
-	if !l.track(flow, epoch, guest, host) {
+	p := l.track(flow, epoch, guest, host)
+	if p == nil {
 		return
 	}
-	defer l.untrack(guest, host)
+	defer l.untrack(p)
 
 	var wg sync.WaitGroup
 	copyErrs := make([]error, 2)
@@ -356,8 +356,9 @@ func (l *Link) release() {
 	l.stack.active--
 }
 
-// track keeps a flow's two sides for the link's close and Recheck; a link already closing takes none, and a flow ruled on before a Recheck it missed is ruled on again first.
-func (l *Link) track(flow Flow, epoch uint64, conns ...io.Closer) bool {
+// track keeps a connection's two sides for the link's close and Recheck, and answers nil for one it ended instead:
+// a link already closing takes none, and a flow ruled on before a Recheck it missed is ruled on again first.
+func (l *Link) track(flow Flow, epoch uint64, conns ...io.Closer) *pair {
 	for {
 		l.stack.mu.Lock()
 		if l.closing {
@@ -366,16 +367,15 @@ func (l *Link) track(flow Flow, epoch uint64, conns ...io.Closer) bool {
 			}
 			l.stack.mu.Unlock()
 
-			return false
+			return nil
 		}
 		if epoch == l.rechecks {
-			for _, c := range conns {
-				l.flows[c] = flow
-			}
+			p := &pair{flow: flow, conns: conns}
+			l.flows[p] = struct{}{}
 			l.splices.Add(1)
 			l.stack.mu.Unlock()
 
-			return true
+			return p
 		}
 		// The judge runs outside the lock, so the rule is taken again for any Recheck that lands meanwhile.
 		epoch = l.rechecks
@@ -383,17 +383,15 @@ func (l *Link) track(flow Flow, epoch uint64, conns ...io.Closer) bool {
 		if drop, ok := l.stack.rule(flow); !ok {
 			l.end(drop, conns)
 
-			return false
+			return nil
 		}
 	}
 }
 
-func (l *Link) untrack(conns ...io.Closer) {
+func (l *Link) untrack(p *pair) {
 	l.stack.mu.Lock()
 	defer l.stack.mu.Unlock()
-	for _, c := range conns {
-		delete(l.flows, c)
-	}
+	delete(l.flows, p)
 	l.splices.Done()
 }
 
@@ -413,9 +411,9 @@ func (l *Link) fail(err error) {
 func (l *Link) closeFlows() error {
 	l.stack.mu.Lock()
 	l.closing = true
-	conns := make([]io.Closer, 0, len(l.flows))
-	for c := range l.flows {
-		conns = append(conns, c)
+	conns := make([]io.Closer, 0, 2*len(l.flows))
+	for p := range l.flows {
+		conns = append(conns, p.conns...)
 	}
 	l.stack.mu.Unlock()
 

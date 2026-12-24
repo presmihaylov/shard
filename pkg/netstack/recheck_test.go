@@ -198,7 +198,7 @@ func TestARecheckEndsTheOpenUDPFlowThePolicyNowRefuses(t *testing.T) {
 		t.Fatalf("the allowed udp flow does not echo: %v", err)
 	}
 	host.mu.Lock()
-	open := len(host.links) == 1 && len(onlyLink(host).flows) == 2
+	open := len(host.links) == 1 && len(onlyLink(host).flows) == 1
 	host.mu.Unlock()
 	if !open {
 		t.Fatal("the udp flow is not tracked")
@@ -359,7 +359,7 @@ func waitUntracked(t *testing.T, s *Stack) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d flow sides still tracked after the recheck ended the flow", left)
+			t.Fatalf("%d connections still tracked after the recheck ended the flow", left)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -434,5 +434,24 @@ func TestTwoRechecksThatRefuseOneFlowRecordOneDrop(t *testing.T) {
 	noDrop(t, drops)
 	if !ended(conn) {
 		t.Error("the refused flow is still open after both rechecks")
+	}
+}
+
+// Two connections from one guest to one destination are cut one by one, each with its own drop record.
+func TestARecheckRecordsADropForEachConnectionToOneDestination(t *testing.T) {
+	target, _ := echoTCP(t)
+	p := &policy{refused: map[netip.AddrPort]bool{}}
+	host, drops := rechecking(t, p, to(target))
+	guest := attach(t, host, guestA)
+	first, second := echoed(t, guest, remote), echoed(t, guest, remote)
+
+	p.refuse(remote)
+	host.Recheck(guestA)
+
+	wantDropTo(t, drops, remote, denied.Rule)
+	wantDropTo(t, drops, remote, denied.Rule)
+	noDrop(t, drops)
+	if !ended(first) || !ended(second) {
+		t.Error("a connection to the destination the policy now refuses is still open")
 	}
 }
