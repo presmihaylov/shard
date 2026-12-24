@@ -70,7 +70,7 @@ type Observer interface {
 
 // Config is what a Server is built from.
 type Config struct {
-	// Address is the gateway address both listeners bind, so only the bridge reaches them.
+	// Address is the gateway address both listeners bind; the host drops a sandbox source that arrives off the bridge, so a question's source is who sent it.
 	Address netip.Addr
 	// Upstreams are asked in turn for an allowed question, and the first that answers wins.
 	Upstreams []netip.AddrPort
