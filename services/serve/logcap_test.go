@@ -27,14 +27,14 @@ func logAt(t *testing.T, appending bool) *os.File {
 	return f
 }
 
-// runCap caps f at limit until the test ends, with serve's logger writing into f as it does under launchd.
-func runCap(t *testing.T, f *os.File, limit int64) {
+// runCap caps f at limit until the test ends when f is the file at managed, with serve's logger writing into f as it does under launchd.
+func runCap(t *testing.T, f *os.File, managed string, limit int64) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		capLog(ctx, f, limit, 10*time.Millisecond, log.New(f, "", 0))
+		capLog(ctx, f, managed, limit, 10*time.Millisecond, log.New(f, "", 0))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -67,7 +67,7 @@ func TestALogPastTheCapIsEmptiedAndKeepsTakingWrites(t *testing.T) {
 	if _, err := f.WriteString(strings.Repeat("x", 200)); err != nil {
 		t.Fatal(err)
 	}
-	runCap(t, f, 100)
+	runCap(t, f, f.Name(), 100)
 
 	// The note is written after the truncate, so seeing it means the cap has acted.
 	deadline := time.Now().Add(5 * time.Second)
@@ -91,10 +91,23 @@ func TestALogNotOpenedForAppendIsLeftAlone(t *testing.T) {
 	if _, err := f.WriteString(strings.Repeat("x", 200)); err != nil {
 		t.Fatal(err)
 	}
-	runCap(t, f, 100)
+	runCap(t, f, f.Name(), 100)
 
 	time.Sleep(100 * time.Millisecond)
 	if got := size(t, f); got != 200 {
 		t.Fatalf("a log without append went from 200 to %d bytes; truncating it would leave a hole", got)
+	}
+}
+
+func TestAnAppendFileThatIsNotTheManagedLogKeepsItsHistory(t *testing.T) {
+	f := logAt(t, true)
+	if _, err := f.WriteString(strings.Repeat("x", 200)); err != nil {
+		t.Fatal(err)
+	}
+	runCap(t, f, filepath.Join(t.TempDir(), "serve.log"), 100)
+
+	time.Sleep(100 * time.Millisecond)
+	if got := size(t, f); got != 200 {
+		t.Fatalf("a shared append log went from 200 to %d bytes; serve must only empty its own", got)
 	}
 }

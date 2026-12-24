@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -164,7 +165,9 @@ func Run(ctx context.Context, cfg Config) error {
 		server.log.Printf("serve: a connection from %s must open with a PROXY protocol header, and counts as the client it names", strings.Join(cfg.TrustedProxies, ", "))
 	}
 
-	go capLog(ctx, cfg.Out, logCap, logCapEvery, server.log)
+	if runtime.GOOS == "darwin" {
+		go capLog(ctx, cfg.Out, macServeLog, logCap, logCapEvery, server.log)
+	}
 
 	return server.Serve(ctx, listener)
 }
