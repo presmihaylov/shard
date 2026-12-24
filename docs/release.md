@@ -46,7 +46,7 @@ with `-s -w`, so a release binary has no symbol table, no DWARF and no build pat
 prints its stack. Both Linux binaries build with cgo off, so they link no libc and run on any
 distribution, and the workflow stops if `file` does not call each one statically linked and
 stripped. The workflow adds the service files from `packaging/`: `shard.service`,
-`shard-serve.service`, `shard.daemon.plist` and `shard.newsyslog.conf`. An install then takes the
+`shard-shutdown.service`, `shard-serve.service`, `shard.daemon.plist` and `shard.newsyslog.conf`. An install then takes the
 binaries and the units from one tag. It puts all of them, with a
 `SHA256SUMS`, under a draft GitHub release named after the tag. `shard --version` reports the tag.
 
