@@ -183,6 +183,7 @@ The proxy listens on the bridge gateway, on port `30080` for HTTP and `30443` fo
 - **It refuses local addresses.** It refuses a host that resolves to one of the server's own addresses, to `0.0.0.0/8`, or to a multicast or broadcast address.
 - **It caps each sandbox.** A sandbox can have at most 1024 connections and 1024 requests open at once, and 32 MiB of buffered request data, so one sandbox cannot starve the others.
 - **It never logs a value.** The proxy writes one line to the daemon log for each request, and that line never holds a header value, a body or a secret.
+- **A policy change reaches what it already forwards.** When a sandbox's rules change, the proxy judges each request it still forwards again, a WebSocket or other upgraded connection included, against the address it reached. It closes the ones the new rules refuse and logs one denied decision for each. A connection the new rules allow carries on, and adds nothing to the log. A connection the proxy cannot judge again, because a sandbox record does not read back, also stays up, and the daemon log says so.
 
 ## Names resolve on the host
 

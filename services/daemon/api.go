@@ -947,6 +947,8 @@ func (t proxyTask) Run(ctx context.Context) error {
 
 	logger.Printf("proxy listening on %s, plain %d and tls %d", hostNet.Gateway(), proxy.PlainPort, proxy.TLSPort)
 	t.up.open()
+	t.deps.serveProxy(server.Recheck)
+	defer t.deps.serveProxy(nil)
 
 	return server.Serve(ctx, plain, secure)
 }

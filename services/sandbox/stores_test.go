@@ -274,6 +274,21 @@ func TestSetPolicySaysThePolicyLandedWhenItCannotTellWhoHoldsIt(t *testing.T) {
 	}
 }
 
+// A readable holder beside a record that does not read back stops the reapply, so the proxy is told to judge what it forwards by the stored rules.
+func TestSetPolicyRechecksTheProxyWhenItCannotListTheHolders(t *testing.T) {
+	policies := &fakePolicies{policy: models.Policy{Name: "web"}}
+	repo := &fakeRepo{r: &recorder{}, left: []models.Sandbox{{ID: "sb-1", Policy: "web"}}, listErr: unreadable("broken-1")}
+	rechecks := 0
+	stores := sandbox.NewStores(sandbox.StoresConfig{Repo: repo, Policies: policies, Compiler: fakeCompiler{}, Recheck: func(context.Context) { rechecks++ }})
+
+	if _, err := stores.SetPolicy(t.Context(), "web", sandbox.PolicyRequest{}); err == nil || !strings.Contains(err.Error(), "policy web is stored") {
+		t.Fatalf("SetPolicy = %v, want the stored-but-not-applied error", err)
+	}
+	if rechecks != 1 {
+		t.Errorf("the proxy was rechecked %d times, want once", rechecks)
+	}
+}
+
 // A stored name that does not resolve would fail the creates of every other sandbox, so it is refused before the store (SHARD-276).
 func TestSetPolicyRefusesANameThatDoesNotResolve(t *testing.T) {
 	policies := &fakePolicies{}
