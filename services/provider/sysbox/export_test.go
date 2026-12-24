@@ -1,6 +1,8 @@
 package sysbox
 
 import (
+	"context"
+
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/runc"
 	"github.com/presmihaylov/shard/services/bundle"
@@ -23,3 +25,22 @@ func ExecOptions(b bundle.Bundle, guest string, spec models.ExecSpec) (runc.Exec
 
 // NotStarted is the refusal an exec gets when its launch never took.
 var NotStarted = notStarted
+
+// CreateOnce exposes the create that frees an id sysbox-mgr kept and tries again.
+var CreateOnce = createOnce
+
+// Unregister makes the call forgetKept makes to method, which asks the sysbox daemon behind socket to forget id.
+func Unregister(ctx context.Context, socket, method, id, tolerated string) error {
+	rest := ""
+	if method == fsUnregister {
+		rest = emptyCtime
+	}
+
+	return unregister(ctx, socket, method, idFrame(id, rest), tolerated)
+}
+
+// MgrUnregister and FsUnregister are the gRPC methods a fake sysbox-mgr and sysbox-fs answer.
+const (
+	MgrUnregister = mgrUnregister
+	FsUnregister  = fsUnregister
+)

@@ -17,3 +17,5 @@ func (b Bundle) UnmountOverlay() error { return errNoOverlay }
 func (b Bundle) Mounted() (bool, error) { return false, errNoOverlay }
 
 func (b Bundle) lateLayer() (string, error) { return b.Upper, nil }
+
+func (b Bundle) WithLayerHidden(func() error) error { return errNoOverlay }

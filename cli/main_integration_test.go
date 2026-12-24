@@ -257,12 +257,17 @@ func spawnDaemon(env ...string) (*testDaemon, error) {
 
 // daemonOver runs the daemon over root, which may hold the records of a daemon that served it before.
 func daemonOver(root string, env ...string) (*testDaemon, error) {
+	return daemonOverWith(root, nil, env...)
+}
+
+// daemonOverWith is daemonOver with flags added to shard daemon.
+func daemonOverWith(root string, flags []string, env ...string) (*testDaemon, error) {
 	log, err := os.CreateTemp("", "shard-daemon")
 	if err != nil {
 		return nil, fmt.Errorf("make a daemon log: %w", err)
 	}
 
-	cmd := exec.Command(shard, "--root", root, "daemon", "--provider", itestProvider)
+	cmd := exec.Command(shard, append([]string{"--root", root, "daemon", "--provider", itestProvider}, flags...)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = append(os.Environ(), env...)
 	if err := cmd.Start(); err != nil {
