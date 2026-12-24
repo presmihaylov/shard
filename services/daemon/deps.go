@@ -210,7 +210,11 @@ func (d *deps) imagesLocked() (*image.Service, error) {
 		return d.imageSvc, nil
 	}
 
-	opts := []image.Option{image.WithRegistry(registry.WithInsecureRegistries(d.cfg.Insecure...)), image.WithLimits(d.cfg.ImageLimits)}
+	opts := []image.Option{
+		image.WithRegistry(registry.WithInsecureRegistries(d.cfg.Insecure...), registry.WithPrivateRegistries(d.cfg.PrivateRegistries...)),
+		image.WithAllowedRegistries(d.cfg.AllowedRegistries...),
+		image.WithLimits(d.cfg.ImageLimits),
+	}
 	// A VM boots from a disk, so the vz daemon builds one per image at the pull, and the firecracker daemon an EROFS file.
 	switch d.providerName() {
 	case vzvm.Name:

@@ -1,13 +1,16 @@
 package registry_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	ggcr "github.com/google/go-containerregistry/pkg/registry"
@@ -243,5 +246,62 @@ func assertNothingStored(t *testing.T, dir string, server *httptest.Server) {
 	}
 	if len(blobs) != 0 {
 		t.Errorf("a refused pull wrote %d blobs", len(blobs))
+	}
+}
+
+// redirectedToCDN serves a registry whose manifests and blobs answer with a redirect to a /cdn/ path, which serves the
+// blob as it is and, for a manifest, the bytes of oversized instead when it is set.
+func redirectedToCDN(t *testing.T, oversized []byte) (*httptest.Server, string) {
+	t.Helper()
+
+	inner := ggcr.New()
+	var pushed atomic.Bool
+	server, ref := servedOverTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cdn, ok := strings.CutPrefix(r.URL.Path, "/cdn"); ok {
+			if oversized != nil && strings.Contains(cdn, "/manifests/") {
+				_, _ = w.Write(oversized)
+
+				return
+			}
+			r.URL.Path = cdn
+			inner.ServeHTTP(w, r)
+
+			return
+		}
+		if pushed.Load() && r.Method == http.MethodGet && (strings.Contains(r.URL.Path, "/manifests/") || strings.Contains(r.URL.Path, "/blobs/")) {
+			http.Redirect(w, r, "/cdn"+r.URL.Path, http.StatusTemporaryRedirect)
+
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	pushed.Store(true)
+
+	return server, ref
+}
+
+func TestTheManifestCapHoldsAcrossARedirect(t *testing.T) {
+	const limit = 4096
+	server, ref := redirectedToCDN(t, []byte(strings.Repeat(" ", 4*limit)))
+	store := openGuarded(t, server, registry.WithPrivateRegistries("127.0.0.1"), registry.WithLimits(registry.Limits{Manifest: limit}))
+
+	for name, ctx := range map[string]context.Context{"the socket's transport": t.Context(), "a remote create's transport": guarded(t)} {
+		_, err := store.Pull(ctx, ref, nil)
+		if limit, ok := errors.AsType[*registry.LimitError](err); !ok || limit.Flag != "--image-max-manifest-size" {
+			t.Errorf("on %s a redirected manifest answered %v, want a LimitError that names --image-max-manifest-size", name, err)
+		}
+	}
+}
+
+// Only a chain that started at a manifest is capped, so a layer a CDN serves still downloads in full.
+func TestALayerBehindARedirectStillDownloads(t *testing.T) {
+	server, ref := redirectedToCDN(t, nil)
+	first := descriptorOf(t, server, ref)
+	store := openGuarded(t, server, registry.WithPrivateRegistries("127.0.0.1"), registry.WithLimits(registry.Limits{Manifest: first.Size}))
+
+	for name, ctx := range map[string]context.Context{"the socket's transport": t.Context(), "a remote create's transport": guarded(t)} {
+		if _, err := store.Pull(ctx, ref, nil); err != nil {
+			t.Errorf("on %s a pull through the CDN answered %v, want the image", name, err)
+		}
 	}
 }

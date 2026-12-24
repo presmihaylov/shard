@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -27,6 +28,8 @@ type fakeLifecycle struct {
 	err error
 
 	created sandbox.CreateRequest
+	// guarded is whether the create's pull would refuse a private address, as one the front forwarded does.
+	guarded bool
 	// createdID is the id Create answers, so a ?wait re-read can point at a record the test seeded.
 	createdID string
 	// repo is where a waited create reads the record it settled into.
@@ -251,6 +254,7 @@ func (u untilDone) Read([]byte) (int, error) {
 
 func (f *fakeLifecycle) Create(ctx context.Context, req sandbox.CreateRequest) (models.Sandbox, error) {
 	f.created = req
+	f.guarded = registry.Guarded(ctx)
 	if f.hold > 0 {
 		time.Sleep(f.hold)
 		f.heldErr = ctx.Err()
