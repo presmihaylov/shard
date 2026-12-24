@@ -126,13 +126,14 @@ func config(t *testing.T, f fixtures) Config {
 	root := shortRoot(t)
 
 	return Config{
-		Kernel:  f.kernel,
-		Initrd:  f.initrd,
-		Cmdline: "console=hvc0",
-		CPUs:    1,
-		Memory:  256 << 20,
-		Socket:  filepath.Join(root, "shim.sock"),
-		Console: filepath.Join(root, "console.log"),
+		Kernel:     f.kernel,
+		Initrd:     f.initrd,
+		Cmdline:    "console=hvc0",
+		CPUs:       1,
+		Memory:     256 << 20,
+		Socket:     filepath.Join(root, "shim.sock"),
+		Console:    filepath.Join(root, "console.log"),
+		ConsoleMax: 16 << 20,
 	}
 }
 
@@ -523,13 +524,14 @@ func TestTheVMOutlivesItsStarterAndANewClientReAdoptsIt(t *testing.T) {
 // hold is the holder role: start a vm, say the shim's pid, and wait to be killed.
 func hold() int {
 	cfg := Config{
-		Kernel:  os.Getenv("SHARD_KERNEL"),
-		Initrd:  os.Getenv("SHARD_VZ_INITRD"),
-		Cmdline: "console=hvc0",
-		CPUs:    1,
-		Memory:  256 << 20,
-		Socket:  os.Getenv("SHARD_VZ_SOCKET"),
-		Console: os.Getenv("SHARD_VZ_CONSOLE"),
+		Kernel:     os.Getenv("SHARD_KERNEL"),
+		Initrd:     os.Getenv("SHARD_VZ_INITRD"),
+		Cmdline:    "console=hvc0",
+		CPUs:       1,
+		Memory:     256 << 20,
+		Socket:     os.Getenv("SHARD_VZ_SOCKET"),
+		Console:    os.Getenv("SHARD_VZ_CONSOLE"),
+		ConsoleMax: 16 << 20,
 	}
 	_, info, err := Start(context.Background(), os.Getenv("SHARD_VZ_SHIM"), cfg)
 	if err != nil {

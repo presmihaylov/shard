@@ -561,10 +561,11 @@ func (p *Provider) boot(ctx context.Context, id, dir string, r *record) (*machin
 			{ID: baseDrive, Path: jailBase, ReadOnly: true},
 			{ID: overlayDrive, Path: jailOverlay},
 		},
-		Network: device,
-		Vsock:   jailVsock,
-		Socket:  apiSocket,
-		Console: filepath.Join(dir, consoleFile),
+		Network:    device,
+		Vsock:      jailVsock,
+		Socket:     apiSocket,
+		Console:    filepath.Join(dir, consoleFile),
+		ConsoleMax: supervisor.MaxLog,
 	}
 	client, info, err := fcapi.Start(ctx, jail, cfg)
 	if err != nil {

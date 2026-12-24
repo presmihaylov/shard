@@ -1,16 +1,20 @@
 package vz
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Code-Hex/vz/v3"
+
+	"github.com/presmihaylov/shard/pkg/logfile"
 )
 
 // recordConn is a net.Conn that only records a Close, for the connect waiter tests.
@@ -158,5 +162,53 @@ func TestOnlyARestoreDeniedWithPermissionDeniedIsTheLockedSession(t *testing.T) 
 		if got := deniedRestore(c.err); got != c.want {
 			t.Errorf("%s: deniedRestore = %t, want %t", c.name, got, c.want)
 		}
+	}
+}
+
+// The shim, not the daemon, bounds the console, so a guest flooding it while the daemon is down fills no more than the bound.
+func TestTheConsoleDrainKeepsTheLogUnderItsBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "console.log")
+	const bound = 4 << 10
+	out, err := logfile.OpenBounded(path, bound)
+	if err != nil {
+		t.Fatalf("OpenBounded: %v", err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &VM{panicked: make(chan struct{}), teeDone: make(chan struct{})}
+	go m.tee(r, out)
+
+	if _, err := w.Write(append(bytes.Repeat([]byte("x"), 1<<20), "the last line\n"...)); err != nil {
+		t.Fatalf("flood the console: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-m.teeDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the drain did not end after the console closed")
+	}
+	if m.teeErr != nil {
+		t.Fatalf("the drain failed: %v", m.teeErr)
+	}
+
+	for _, p := range []string{path, logfile.Rotated(path)} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if info.Size() > bound {
+			t.Fatalf("%s holds %d bytes after a 1 MiB flood, past the bound of %d", filepath.Base(p), info.Size(), bound)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(got, []byte("the last line\n")) {
+		t.Fatalf("the log ends %q, want the newest line", got[max(len(got)-32, 0):])
 	}
 }

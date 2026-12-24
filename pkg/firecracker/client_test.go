@@ -37,6 +37,9 @@ func jail(root, id string) firecracker.Jail {
 	return firecracker.Jail{Jailer: os.Args[0], Exec: os.Args[0], ID: id, UID: 1879048192, Base: root, Cgroup: "shard/" + id}
 }
 
+// consoleMax is the console bound of every fake, small so a flood rotates the log many times over.
+const consoleMax = 64 << 10
+
 func config(root string) firecracker.Config {
 	return firecracker.Config{
 		Kernel:    "/vmlinux",
@@ -48,10 +51,11 @@ func config(root string) firecracker.Config {
 			{ID: "base", Path: "/base.erofs", ReadOnly: true},
 			{ID: "overlay", Path: "/overlay.raw"},
 		},
-		Network: firecracker.Network{Tap: "shardv2", MAC: "02:fc:0a:57:00:02"},
-		Vsock:   "/v.sock",
-		Socket:  "/api.sock",
-		Console: filepath.Join(root, "console.log"),
+		Network:    firecracker.Network{Tap: "shardv2", MAC: "02:fc:0a:57:00:02"},
+		Vsock:      "/v.sock",
+		Socket:     "/api.sock",
+		Console:    filepath.Join(root, "console.log"),
+		ConsoleMax: consoleMax,
 	}
 }
 
@@ -302,6 +306,56 @@ func TestStartReportsAVmmThatDiesWithItsConsole(t *testing.T) {
 	}
 }
 
+// The daemon that started the vmm is gone before the guest floods its console, as it is through a restart, and the log stays bounded.
+func TestTheConsoleStaysBoundedOnceTheDaemonThatStartedTheVmmIsGone(t *testing.T) {
+	root := shortRoot(t)
+	starter := exec.Command(os.Args[0])
+	starter.Env = append(os.Environ(), starterEnv+"="+root)
+	starter.Stderr = os.Stderr
+	out, err := starter.Output()
+	if err != nil {
+		t.Fatalf("the starter: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatalf("the starter said %q, not a pid", out)
+	}
+	t.Cleanup(func() {
+		if err := firecracker.KillPID(pid); err != nil {
+			t.Errorf("KillPID = %v", err)
+		}
+	})
+
+	if err := syscall.Kill(pid, syscall.SIGUSR1); err != nil {
+		t.Fatalf("tell the vmm to flood: %v", err)
+	}
+	console := config(root).Console
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		// A rotation renames the log before it opens the next one, so a read can fall between the two.
+		got, err := os.ReadFile(console)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read the console: %v", err)
+		}
+		if strings.HasSuffix(string(got), floodDone) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the console never took the end of the flood; it holds %d bytes", len(got))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, path := range []string{console, console + ".1"} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if info.Size() > consoleMax {
+			t.Fatalf("%s holds %d bytes after a flood of %d, past the bound of %d", filepath.Base(path), info.Size(), floodBytes, consoleMax)
+		}
+	}
+}
+
 func TestStartReportsAJailerRefusalWithItsWords(t *testing.T) {
 	root := shortRoot(t)
 	t.Setenv(fakeJailerDieEnv, "Failed to create a new pid namespace")
@@ -416,7 +470,7 @@ func TestRestoreBringsTheSnapshotUpInAFreshVmmWithItsOwnTapAndVsock(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	snap := firecracker.Snapshot{State: state, Memory: memory, Tap: "shardv3", Vsock: "/v.sock", Socket: "/api.sock", Console: filepath.Join(root, "b.log")}
+	snap := firecracker.Snapshot{State: state, Memory: memory, Tap: "shardv3", Vsock: "/v.sock", Socket: "/api.sock", Console: filepath.Join(root, "b.log"), ConsoleMax: consoleMax}
 	fork, info, err := firecracker.Restore(t.Context(), fresh, snap)
 	if err != nil {
 		t.Fatalf("Restore = %v", err)
@@ -476,7 +530,7 @@ func TestRestoreBringsTheSnapshotUpInAFreshVmmWithItsOwnTapAndVsock(t *testing.T
 func TestRestoreReportsARefusedLoadAndEndsTheVmm(t *testing.T) {
 	root := shortRoot(t)
 	j := jail(root, "a")
-	snap := firecracker.Snapshot{State: "/vmstate", Memory: "/memory", Vsock: "/v.sock", Socket: "/api.sock", Console: filepath.Join(root, "console.log")}
+	snap := firecracker.Snapshot{State: "/vmstate", Memory: "/memory", Vsock: "/v.sock", Socket: "/api.sock", Console: filepath.Join(root, "console.log"), ConsoleMax: consoleMax}
 
 	_, _, err := firecracker.Restore(t.Context(), j, snap)
 	if err == nil || !strings.Contains(err.Error(), "PUT /snapshot/load") || !strings.Contains(err.Error(), "Load snapshot error") {
