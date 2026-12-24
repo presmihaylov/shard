@@ -37,24 +37,65 @@ func Listen(root string) (net.Listener, fs.FileMode, string, error) {
 	return listen(root, Group)
 }
 
-func listen(root, group string) (net.Listener, fs.FileMode, string, error) {
+// listen binds in a fresh directory only the daemon enters and moves the socket to its name once its mode is set, so the umask never lets anyone connect first.
+func listen(root, group string) (_ net.Listener, _ fs.FileMode, _ string, err error) {
 	path := filepath.Join(root, SocketFile)
 
 	if err := removeStale(path); err != nil {
 		return nil, 0, "", err
 	}
 
-	listener, err := net.Listen("unix", path)
+	private := filepath.Join(root, bindDir)
+	staged := filepath.Join(private, "s")
+	// The singleton lock is held, so a bind directory there is a crashed daemon's; anything in it but that daemon's socket refuses the start.
+	if err := removeStaleBindDir(private, staged); err != nil {
+		return nil, 0, "", err
+	}
+	if err := os.Mkdir(private, 0o700); err != nil {
+		return nil, 0, "", fmt.Errorf("create the bind directory %s: %w", private, err)
+	}
+	defer func() {
+		if rmErr := os.Remove(private); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the bind directory %s: %w", private, rmErr))
+		}
+	}()
+
+	bound, err := net.ListenUnix("unix", &net.UnixAddr{Name: staged, Net: "unix"})
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("listen on %s: %w", path, err)
 	}
-
-	mode, owner, err := restrict(path, group)
+	// Until the move, Close unlinks the staged name, so a failure leaves the bind directory empty.
+	mode, owner, err := restrictSocket(staged, root, group)
 	if err != nil {
-		return nil, 0, "", errors.Join(err, listener.Close())
+		return nil, 0, "", errors.Join(err, bound.Close())
+	}
+	if err := os.Rename(staged, path); err != nil {
+		return nil, 0, "", errors.Join(fmt.Errorf("move the socket to %s: %w", path, err), bound.Close())
+	}
+	// The socket moved, so Close unlinks its final name instead of the one it was bound at.
+	bound.SetUnlinkOnClose(false)
+
+	return &movedListener{UnixListener: bound, path: path}, mode, owner, nil
+}
+
+// bindDir is short, so the staged socket path is no longer than the socket's own name under the root.
+const bindDir = ".bind"
+
+// movedListener is a socket bound under one name and served under another: it reports and unlinks the name it is served at.
+type movedListener struct {
+	*net.UnixListener
+	path string
+}
+
+func (l *movedListener) Addr() net.Addr { return &net.UnixAddr{Name: l.path, Net: "unix"} }
+
+func (l *movedListener) Close() error {
+	err := l.UnixListener.Close()
+	if rmErr := os.Remove(l.path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+		err = errors.Join(err, fmt.Errorf("remove the socket %s: %w", l.path, rmErr))
 	}
 
-	return listener, mode, owner, nil
+	return err
 }
 
 // removeStale unlinks the socket of a dead daemon: the singleton lock is held, so no live one owns it.
@@ -78,8 +119,33 @@ func removeStale(path string) error {
 	return nil
 }
 
+// removeStaleBindDir removes the socket a crashed daemon left at staged and then the empty directory, and refuses to remove anything else.
+func removeStaleBindDir(private, staged string) error {
+	info, err := os.Lstat(private)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", private, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory, refusing to remove it", private)
+	}
+	if err := removeStale(staged); err != nil {
+		return err
+	}
+	if err := os.Remove(private); err != nil {
+		return fmt.Errorf("remove the stale bind directory %s, which must be empty: %w", private, err)
+	}
+
+	return nil
+}
+
+// restrictSocket is restrict, which a test wraps to look at the root while the mode is still being set.
+var restrictSocket = restrict
+
 // restrict gives the socket to group at 0660 when the host has it, else leaves it to root at 0600.
-func restrict(path, group string) (fs.FileMode, string, error) {
+func restrict(path, root, group string) (fs.FileMode, string, error) {
 	g, err := user.LookupGroup(group)
 
 	var unknown user.UnknownGroupError
@@ -106,7 +172,6 @@ func restrict(path, group string) (fs.FileMode, string, error) {
 	}
 
 	// The unit's UMask=0077 leaves the root 0700, which keeps the group off the socket; it needs to traverse and nothing more (SHARD-468).
-	root := filepath.Dir(path)
 	if err := os.Chown(root, -1, gid); err != nil {
 		return 0, "", fmt.Errorf("give the root %s to the group %s: %w", root, group, err)
 	}

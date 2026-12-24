@@ -281,7 +281,7 @@ func openLedger(path string) (*os.File, os.FileInfo, error) {
 	if !info.Mode().IsRegular() {
 		return nil, nil, errors.Join(fmt.Errorf("the ledger %s is not a regular file", path), f.Close())
 	}
-	if err := exposed("the ledger "+path, info.Mode().Perm()); err != nil {
+	if err := trusted("the ledger "+path, info); err != nil {
 		return nil, nil, errors.Join(err, f.Close())
 	}
 
@@ -307,7 +307,7 @@ func writeEntries(path string, entries []ledgerEntry) error {
 	return nil
 }
 
-// checkTokensMode refuses a ledger others can read; a missing file is fine, because the caller creates it 0640.
+// checkTokensMode refuses a ledger others can read, its group can write, or a stranger owns; a missing file is fine, because the caller creates it 0640.
 func checkTokensMode(path string) error {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -316,7 +316,7 @@ func checkTokensMode(path string) error {
 	if err != nil {
 		return fmt.Errorf("read the ledger %s: %w", path, err)
 	}
-	return exposed("the ledger "+path, info.Mode().Perm())
+	return trusted("the ledger "+path, info)
 }
 
 // ledger is the front's view of the tokens file; it reloads when the file's mtime or size changes.

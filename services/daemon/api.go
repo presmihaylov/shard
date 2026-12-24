@@ -50,7 +50,7 @@ type Config struct {
 	InitPath string
 	// Provider names the substrate: gvisor.Name, sysbox.Name, runc.Name, vzvm.Name, firecracker.Name, or empty for the platform's default.
 	Provider string
-	// LogPath is the file a Mac daemon writes its output to and reopens on SIGHUP, so newsyslog can rotate it.
+	// LogPath is the file a Mac daemon writes its output to and reopens once newsyslog rotates it.
 	LogPath string
 	// StorageMiB sizes a new Firecracker data image; nil sizes it by the free space.
 	StorageMiB *int64
@@ -94,7 +94,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err := openLog(cfg.LogPath); err != nil {
 			return err
 		}
-		extra = append(extra, logReopen{path: cfg.LogPath, limit: logCap, interval: logCapInterval, hangups: hangups, out: cfg.Out, reopen: openLog})
+		extra = append(extra, logReopen{path: cfg.LogPath, limit: logCap, interval: logCapInterval, hangups: hangups, out: cfg.Out, reopen: openLog, writing: os.Stdout.Stat})
 	}
 
 	storageMiB, err := checkStorage(cfg.StorageMiB)

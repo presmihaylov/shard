@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/presmihaylov/shard/pkg/store"
@@ -73,7 +74,7 @@ func readSigningKey(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("the signing key file %s is not a regular file", path)
 	}
-	if err := exposed("the signing key file "+path, info.Mode().Perm()); err != nil {
+	if err := trusted("the signing key file "+path, info); err != nil {
 		return nil, err
 	}
 
@@ -114,6 +115,26 @@ func exposed(subject string, perm fs.FileMode) error {
 	}
 
 	return fmt.Errorf("%s is at mode %04o, which everyone on the host can %s", subject, perm, access)
+}
+
+// trusted refuses a file everyone can reach, one its group can change, or one owned by anyone but root or this process, since each of those could forge tokens.
+func trusted(subject string, info fs.FileInfo) error {
+	perm := info.Mode().Perm()
+	if err := exposed(subject, perm); err != nil {
+		return err
+	}
+	if perm&0o020 != 0 {
+		return fmt.Errorf("%s is at mode %04o, which its group can write", subject, perm)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s has no owner to check", subject)
+	}
+	if st.Uid != 0 && int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s belongs to uid %d, which is neither root nor this process's uid %d", subject, st.Uid, os.Geteuid())
+	}
+
+	return nil
 }
 
 // createSigningKey writes a random key to path at 0600, or reads the one a concurrent first use landed there first.
