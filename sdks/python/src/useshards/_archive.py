@@ -5,11 +5,13 @@ from __future__ import annotations
 import errno
 import os
 import posixpath
+import re
 import shutil
 import stat
 import tarfile
 from collections.abc import Callable
 from secrets import token_hex
+from types import ModuleType
 from typing import IO, TypeVar
 
 from .errors import ProtocolError, UnsafeArchiveError
@@ -19,6 +21,7 @@ MAX_BYTES = 64 << 30
 MAX_ENTRIES = 1 << 20
 _CHUNK = 1 << 20
 _CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+_DRIVE = re.compile(r"[A-Za-z]:")
 
 T = TypeVar("T")
 
@@ -92,7 +95,7 @@ class _Unpacker:
         raise UnsafeArchiveError(member.name, f"the type {member.type!r}, which an unpack does not make")
 
     def _local(self, name: str) -> str:
-        """The entry's name under dst: no absolute name and no .. before the clean, then strip cut off."""
+        """The entry's name under dst: no absolute name or .. before the clean, no host's path syntax after strip."""
         if not name:
             raise UnsafeArchiveError(name, "an empty name")
         if name.startswith("/"):
@@ -105,14 +108,22 @@ class _Unpacker:
         prefix = self.strip + "/"
         if not clean.startswith(prefix):
             raise UnsafeArchiveError(name, f"it is not under {self.strip}")
-        return clean[len(prefix) :]
+        rest = clean[len(prefix) :]
+        reason = _hostile(rest)
+        if reason:
+            raise UnsafeArchiveError(name, reason)
+        return rest
 
     def _parent(self, name: str, entry: str) -> str:
         """Make name's directories as mkdir -p does, through no symlink, and answer the path name lands at."""
         if name == ".":
             return self.dst
-        at = self.dst
         parts = name.split("/")
+        target = os.path.join(self.dst, *parts)
+        # The check comes before the first mkdir, so a name the platform reads otherwise makes nothing outside dst.
+        if not _inside(self.dst, target):
+            raise UnsafeArchiveError(entry, "it leaves the destination")
+        at = self.dst
         for part in parts[:-1]:
             at = os.path.join(at, part)
             try:
@@ -124,10 +135,6 @@ class _Unpacker:
                 raise UnsafeArchiveError(entry, "it sits under a symlink, which an unpack never writes through")
             if not stat.S_ISDIR(info.st_mode):
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), at)
-        target = os.path.join(at, parts[-1])
-        # A name the platform reads otherwise, as a backslash on Windows, must still land under dst.
-        if os.path.commonpath([self.dst, os.path.abspath(target)]) != self.dst:
-            raise UnsafeArchiveError(entry, "it leaves the destination")
         return target
 
     def _dir(self, name: str, member: tarfile.TarInfo) -> None:
@@ -208,7 +215,7 @@ class _Unpacker:
         """Remove every new link that leaves dst through another one, which only the tree as written shows."""
         refused: list[Exception] = []
         for at, entry in self.links:
-            if os.path.commonpath([self.real, os.path.realpath(at)]) == self.real:
+            if _inside(self.real, os.path.realpath(at)):
                 continue
             refused.append(UnsafeArchiveError(entry, "a symlink that leaves the destination through another link"))
             try:
@@ -219,12 +226,38 @@ class _Unpacker:
         return refused
 
 
-def _leaves(name: str, target: str) -> bool:
-    """The lexical half of the link check: an absolute target, or a .. that climbs past dst from where the link sits."""
-    if posixpath.isabs(target):
+def _hostile(name: str, flavour: ModuleType = os.path) -> str | None:
+    """Why a name under dst is path syntax to some host, or None; Windows also reads a backslash or a colon anywhere."""
+    if "\0" in name:
+        return "a NUL byte"
+    if name.startswith(("/", "\\")):
+        return "an absolute name"
+    if _DRIVE.match(name):
+        return "a drive letter"
+    if ".." in re.split(r"[\\/]", name):
+        return "a .. component"
+    if flavour.sep == "\\" and "\\" in name:
+        return "a backslash, which Windows reads as a separator"
+    if flavour.sep == "\\" and ":" in name:
+        return "a colon, which Windows reads as a drive or a stream"
+    return None
+
+
+def _leaves(name: str, target: str, flavour: ModuleType = os.path) -> bool:
+    """The lexical half of the link check: a root, a drive, a colon on Windows, or a .. past dst on either separator."""
+    if "\0" in target or target.startswith(("/", "\\")) or _DRIVE.match(target):
         return True
-    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+    if flavour.sep == "\\" and ":" in target:
+        return True
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target.replace("\\", "/")))
     return resolved == ".." or resolved.startswith("../")
+
+
+def _inside(root: str, at: str, flavour: ModuleType = os.path) -> bool:
+    """Whether at is root or under it, through a trailing separator, in the host's case; another drive is outside."""
+    base: str = flavour.normcase(flavour.abspath(root))
+    full: str = flavour.normcase(flavour.abspath(at))
+    return full == base or full.startswith(base.rstrip(flavour.sep) + flavour.sep)
 
 
 def _mode(member: tarfile.TarInfo) -> int:
