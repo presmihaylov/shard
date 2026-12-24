@@ -88,7 +88,7 @@ func apiKey(remote *url.URL, saved Config) (key, refused string, err error) {
 		return key, refusedKey(remote.String(), "the API key saved in "+path, "run shard setup to replace it"), nil
 	}
 	if key != "" {
-		return "", "", fmt.Errorf("the saved API key is for %s, so shard does not send it to %s; set %s, or run shard setup", Redacted(saved.Remote), remote.Redacted(), APIKeyEnv)
+		return "", "", fmt.Errorf("the saved API key is for %s, so shard does not send it to %s; set %s, or run shard setup", Redacted(saved.Remote), Redacted(remote.String()), APIKeyEnv)
 	}
 
 	return "", "", fmt.Errorf("--remote needs an API key: set %s, or save one with shard setup", APIKeyEnv)

@@ -440,13 +440,13 @@ func TestTheSavedKeyMatchesItsServerWhateverTheSpelling(t *testing.T) {
 	}
 }
 
-// A refusal names the saved remote with its password hidden, as url.URL.Redacted prints it. (SHARD-657)
-func TestARefusalHidesThePasswordOfTheSavedRemote(t *testing.T) {
+// A refusal names the saved remote and the one asked for, each with its user info hidden. (SHARD-657)
+func TestARefusalHidesTheUserInfoOfBothRemotes(t *testing.T) {
 	noRemoteEnv(t)
 
-	_, err := client.NewRemoteFromEnv("https://other.example.com", client.Config{Remote: "https://user:" + leakKey + "@shard.example.com", APIKey: "saved-key"})
-	if err == nil || strings.Contains(err.Error(), leakKey) || !strings.Contains(err.Error(), "shard.example.com") {
-		t.Errorf("NewRemoteFromEnv returned %v, want the saved remote in it and never its password", err)
+	_, err := client.NewRemoteFromEnv("https://"+leakKey+"@other.example.com", client.Config{Remote: "https://user:" + leakKey + "@shard.example.com", APIKey: "saved-key"})
+	if err == nil || strings.Contains(err.Error(), leakKey) || !strings.Contains(err.Error(), "https://xxxxx@shard.example.com") || !strings.Contains(err.Error(), "https://xxxxx@other.example.com") {
+		t.Errorf("NewRemoteFromEnv returned %v, want both remotes in it and never their user info", err)
 	}
 }
 
