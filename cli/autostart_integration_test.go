@@ -82,9 +82,8 @@ func TestADaemonStartBringsBackEverySandboxWithItsOwnersAddressAndPolicy(t *test
 	awaitAllRunning(t, app, ids)
 	t.Logf("the daemon start brought back %d sandboxes in %s", len(ids), time.Since(began).Round(100*time.Millisecond))
 
-	if line := fmt.Sprintf("autostart: %d sandboxes owed a start, 0 failed, 0 not reached", autostartFleet); !strings.Contains(d.logged(), line) {
-		t.Errorf("the daemon logged no %q:\n%s", line, d.logged())
-	}
+	// The records read running a moment before the summary, which comes once the last start has returned.
+	awaitLogged(t, d, fmt.Sprintf("autostart: %d sandboxes owed a start, 0 failed, 0 not reached", autostartFleet))
 	if strings.Contains(d.logged(), ", 1 at a time") {
 		t.Error("the daemon start brought the sandboxes back one at a time, want several at once")
 	}
@@ -150,4 +149,16 @@ func awaitAllRunning(t *testing.T, app App, ids []string) {
 		}
 	}
 	t.Fatalf("after %s these sandboxes were not back: %v", autostartBudget, left)
+}
+
+// awaitLogged waits for line in what the daemon wrote, and prints the log if it never comes.
+func awaitLogged(t *testing.T, d *testDaemon, line string) {
+	t.Helper()
+
+	for deadline := time.Now().Add(waitBudget); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if strings.Contains(d.logged(), line) {
+			return
+		}
+	}
+	t.Errorf("the daemon logged no %q:\n%s", line, d.logged())
 }
