@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,12 +17,16 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/logfile"
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/services/runspec"
 )
 
 // ProcessTable is the file in a VM's state directory that holds the guest's last report of each process, so a stopped sandbox still answers for them.
 const ProcessTable = "processes.json"
+
+// MaxProcessLogs bounds the process logs a VM host keeps for one sandbox, across its boots: the guest names what it likes, and each log takes up to twice MaxLog on the host.
+const MaxProcessLogs = 2 * models.MaxProcesses
 
 // ProcessLogPath is the log a VM host lands one process's output in, under the sandbox's state directory dir.
 func ProcessLogPath(dir, name string) string {
@@ -164,6 +169,8 @@ type Host struct {
 
 	// tableMu orders the table's writes, which the event loop and a save's redial both make.
 	tableMu sync.Mutex
+	// logsMu orders the creation of a log with the pruning that keeps the logs under MaxProcessLogs.
+	logsMu sync.Mutex
 
 	mu sync.Mutex
 	// process and logs are the protocols the guest's last state named.
@@ -178,6 +185,8 @@ type follower struct {
 	round context.CancelFunc
 	// again is a report of the process while its follower ended a round, so the follower dials once more instead of leaving.
 	again bool
+	// stopped is the table letting go of the name, so the follower leaves at the end of its round unless a report names it again.
+	stopped bool
 }
 
 func NewHost(cfg HostConfig) *Host {
@@ -198,6 +207,7 @@ func (h *Host) Outdated(id string) error {
 }
 
 // Replay lands a state the guest replayed: its table replaces the host's, each name keeping the later report, and every name it holds is followed.
+// The table keeps MaxProcesses, as a report's does, so a forged state follows no more names than an honest one.
 func (h *Host) Replay(state Message) error {
 	h.mu.Lock()
 	h.process, h.logs = state.Version, state.Logs
@@ -208,7 +218,7 @@ func (h *Host) Replay(state Message) error {
 		}
 	}
 
-	err := h.update(func(table []models.ProcessReport) []models.ProcessReport {
+	held, err := h.update(func(table []models.ProcessReport) []models.ProcessReport {
 		replayed := make([]models.ProcessReport, 0, len(state.Processes))
 		for _, p := range state.Processes {
 			if i := slices.IndexFunc(table, named(p.Name)); i >= 0 && table[i].Seq > p.Seq {
@@ -217,16 +227,17 @@ func (h *Host) Replay(state Message) error {
 			replayed = latest(replayed, p)
 		}
 
-		return replayed
+		return bounded(replayed)
 	})
-	for _, p := range state.Processes {
+	h.letGo(held)
+	for _, p := range held {
 		h.Follow(p.Name)
 	}
 
 	return err
 }
 
-// Report lands one process's new status, unless the table holds a later one, and follows its output.
+// Report lands one process's new status, unless the table holds a later one, and follows its output while the table holds the name.
 func (h *Host) Report(p *models.ProcessReport) error {
 	if p == nil {
 		return errors.New("a process event carries no report")
@@ -235,37 +246,46 @@ func (h *Host) Report(p *models.ProcessReport) error {
 		return fmt.Errorf("the guest reported a process named %q", p.Name)
 	}
 	report := *p
-	err := h.update(func(table []models.ProcessReport) []models.ProcessReport {
+	held, err := h.update(func(table []models.ProcessReport) []models.ProcessReport {
 		return bounded(latest(table, report))
 	})
-	h.Follow(report.Name)
+	h.letGo(held)
+	if slices.ContainsFunc(held, named(report.Name)) {
+		h.Follow(report.Name)
+	}
 
 	return err
 }
 
 // update writes the table f makes of the one on disk, and nothing when it is the same, so a replay of what the host holds fails no attach on a full disk (SHARD-341).
-func (h *Host) update(f func([]models.ProcessReport) []models.ProcessReport) error {
+// It answers the table f made, which names what the host follows even when the write failed; a table it cannot read is taken as none.
+func (h *Host) update(f func([]models.ProcessReport) []models.ProcessReport) ([]models.ProcessReport, error) {
 	h.tableMu.Lock()
 	defer h.tableMu.Unlock()
 	table, err := ReadProcesses(h.cfg.Dir)
 	if err != nil {
-		return err
+		return sorted(f(nil)), err
 	}
-	next := f(slices.Clone(table))
-	slices.SortFunc(next, func(a, b models.ProcessReport) int { return cmp.Compare(a.Seq, b.Seq) })
+	next := sorted(f(slices.Clone(table)))
 	// One boot numbers each report once, so a name and its seq say the whole report.
 	if slices.EqualFunc(table, next, func(a, b models.ProcessReport) bool { return a.Name == b.Name && a.Seq == b.Seq }) {
-		return nil
+		return next, nil
 	}
 	encoded, err := json.Marshal(next)
 	if err != nil {
-		return fmt.Errorf("marshal the process table: %w", err)
+		return next, fmt.Errorf("marshal the process table: %w", err)
 	}
 	if err := store.WriteFile(filepath.Join(h.cfg.Dir, ProcessTable), encoded, 0o600); err != nil {
-		return fmt.Errorf("write the process table: %w", err)
+		return next, fmt.Errorf("write the process table: %w", err)
 	}
 
-	return nil
+	return next, nil
+}
+
+func sorted(table []models.ProcessReport) []models.ProcessReport {
+	slices.SortFunc(table, func(a, b models.ProcessReport) int { return cmp.Compare(a.Seq, b.Seq) })
+
+	return table
 }
 
 // latest puts p in table in place of an earlier report of its name, and keeps a later one.
@@ -330,13 +350,28 @@ func (h *Host) Follow(name string) {
 		return
 	}
 	if f, ok := h.follows[name]; ok {
-		f.again = true
+		f.again, f.stopped = true, false
 
 		return
 	}
 	f := &follower{}
 	h.follows[name] = f
 	h.followers.Go(func() { h.follow(name, f) })
+}
+
+// letGo stops the follower of every name the table no longer holds, so a guest that cycles names keeps no more followers than the table holds.
+func (h *Host) letGo(held []models.ProcessReport) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for name, f := range h.follows {
+		if slices.ContainsFunc(held, named(name)) {
+			continue
+		}
+		f.stopped, f.again = true, false
+		if f.round != nil {
+			f.round()
+		}
+	}
 }
 
 // Kick ends every logs connection in use, which a host that only reads would wait on for good once a reset killed it.
@@ -361,7 +396,7 @@ func (h *Host) Close() {
 // follow lands one process's output, and dials again after a drop while the VM runs, until the guest holds no process of the name.
 func (h *Host) follow(name string, f *follower) {
 	defer h.leave(name, f)
-	out, err := openProcessLog(h.cfg.Dir, name)
+	out, err := h.openLog(name)
 	if err != nil {
 		h.cfg.Lost(err)
 
@@ -372,12 +407,24 @@ func (h *Host) follow(name string, f *follower) {
 	for {
 		round, end := context.WithCancel(h.ctx)
 		h.mu.Lock()
+		if h.gone(name, f) {
+			h.mu.Unlock()
+			end()
+
+			return
+		}
 		f.round, f.again = end, false
 		logs := h.logs
 		h.mu.Unlock()
 		err := Logs(round, h.cfg.Dial, name, out, logs)
 		end()
 		if h.ctx.Err() != nil {
+			return
+		}
+		h.mu.Lock()
+		gone := h.gone(name, f)
+		h.mu.Unlock()
+		if gone {
 			return
 		}
 		// A file that refuses the log blocks the process on its output pipe, so every read of the sandbox says so; a redial would not help.
@@ -423,6 +470,18 @@ func (h *Host) done(name string, f *follower) bool {
 	return true
 }
 
+// gone lets a follower the table stopped go, under h.mu, so a report that names it again either reaches it first or starts a new one.
+func (h *Host) gone(name string, f *follower) bool {
+	if !f.stopped {
+		return false
+	}
+	if h.follows[name] == f {
+		delete(h.follows, name)
+	}
+
+	return true
+}
+
 func (h *Host) leave(name string, f *follower) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -431,10 +490,69 @@ func (h *Host) leave(name string, f *follower) {
 	}
 }
 
-func openProcessLog(dir, name string) (*FileLog, error) {
+// openLog opens the log of name, and first makes room for it under MaxProcessLogs when it is new.
+func (h *Host) openLog(name string) (*FileLog, error) {
+	h.logsMu.Lock()
+	defer h.logsMu.Unlock()
+	dir := h.cfg.Dir
 	if err := os.MkdirAll(filepath.Join(dir, ProcessLogs), 0o700); err != nil {
 		return nil, fmt.Errorf("make the process logs directory: %w", err)
 	}
+	if _, err := os.Stat(ProcessLogPath(dir, name)); errors.Is(err, fs.ErrNotExist) {
+		if err := h.prune(); err != nil {
+			h.cfg.Warn(err)
+		}
+	}
+
+	return openProcessLog(dir, name)
+}
+
+// prune deletes the least recently written logs of names the host neither holds in its table nor follows, until a new log fits under MaxProcessLogs.
+func (h *Host) prune() error {
+	dir := h.cfg.Dir
+	paths, err := filepath.Glob(filepath.Join(dir, ProcessLogs, "*.log"))
+	if err != nil || len(paths) < MaxProcessLogs {
+		return err
+	}
+	table, err := ReadProcesses(dir)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	followed := slices.Collect(maps.Keys(h.follows))
+	h.mu.Unlock()
+	held := func(name string) bool {
+		return slices.Contains(followed, name) || slices.ContainsFunc(table, named(name))
+	}
+	type stale struct {
+		name    string
+		written time.Time
+	}
+	var gone []stale
+	for _, path := range paths {
+		name := strings.TrimSuffix(filepath.Base(path), ".log")
+		info, err := os.Stat(path)
+		if err != nil || held(name) {
+			continue
+		}
+		gone = append(gone, stale{name: name, written: info.ModTime()})
+	}
+	slices.SortFunc(gone, func(a, b stale) int { return a.written.Compare(b.written) })
+
+	var errs []error
+	for _, s := range gone[:min(len(gone), len(paths)-MaxProcessLogs+1)] {
+		path := ProcessLogPath(dir, s.name)
+		for _, file := range []string{path, logfile.Rotated(path), processCursor(dir, s.name)} {
+			if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("delete the log of process %s, which the sandbox no longer holds: %w", s.name, err))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func openProcessLog(dir, name string) (*FileLog, error) {
 	file, err := os.OpenFile(ProcessLogPath(dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open the log of process %s: %w", name, err)

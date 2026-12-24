@@ -24,6 +24,15 @@ type logsGuest struct {
 	output map[string]string
 	// opens counts the logs connections each name was opened by.
 	opens map[string]int
+	// live counts the logs connections the guest holds now.
+	live int
+}
+
+func (g *logsGuest) holding() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.live
 }
 
 func (g *logsGuest) hold(name, output string) {
@@ -58,10 +67,18 @@ func (g *logsGuest) serve(conn net.Conn) {
 	g.mu.Lock()
 	g.opens[open.Name]++
 	output, ok := g.output[open.Name]
+	if ok {
+		g.live++
+	}
 	g.mu.Unlock()
 	if !ok {
 		return
 	}
+	defer func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.live--
+	}()
 	if _, err := conn.Write(supervisor.LogsHeader(0, uint64(len(output)))); err != nil {
 		return
 	}
@@ -435,5 +452,175 @@ func TestRunOfPutsAProcessWhereAnExecRuns(t *testing.T) {
 	}
 	if root := (supervisor.Base{}).RunOf(models.ProcessSpec{Name: "web", Argv: []string{"serve"}}); root.WorkDir != "/" {
 		t.Fatalf("workdir = %q, want /", root.WorkDir)
+	}
+}
+
+// await polls cond until it holds.
+func await(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func processLogs(t *testing.T, dir string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, supervisor.ProcessLogs, "*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return paths
+}
+
+// A replay keeps MaxProcesses, as a report does, and follows only the names it kept, so a forged state opens no more than the bound.
+func TestAReplayKeepsTheBoundAndFollowsOnlyWhatItKept(t *testing.T) {
+	dir := t.TempDir()
+	guest := &logsGuest{output: map[string]string{}, opens: map[string]int{}}
+	var replayed []models.ProcessReport
+	for i := range 3 * models.MaxProcesses {
+		name := fmt.Sprintf("p%d", i)
+		guest.hold(name, name+" says hi\n")
+		replayed = append(replayed, *report(name, uint64(i+1), models.ProcessRunning))
+	}
+	h, lost := newHost(t, dir, guest.dial)
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion, Processes: replayed}); err != nil {
+		t.Fatal(err)
+	}
+	table, err := supervisor.ReadProcesses(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table) != models.MaxProcesses {
+		t.Fatalf("the table holds %d reports, want %d", len(table), models.MaxProcesses)
+	}
+	for _, p := range table {
+		awaitLog(t, supervisor.ProcessLogPath(dir, p.Name), p.Name+" says hi\n")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if logs := processLogs(t, dir); len(logs) != models.MaxProcesses {
+		t.Fatalf("the host keeps %d logs, want %d", len(logs), models.MaxProcesses)
+	}
+	if held := guest.holding(); held != models.MaxProcesses {
+		t.Fatalf("the host holds %d logs connections, want %d", held, models.MaxProcesses)
+	}
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v", got)
+	}
+}
+
+// A guest that keeps reporting new names past the bound keeps no more followers than the table holds: each name the table drops is let go.
+func TestANameTheTableDropsIsNoLongerFollowed(t *testing.T) {
+	dir := t.TempDir()
+	guest := &logsGuest{output: map[string]string{}, opens: map[string]int{}}
+	h, lost := newHost(t, dir, guest.dial)
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 * models.MaxProcesses {
+		name := fmt.Sprintf("p%d", i)
+		guest.hold(name, name+" says hi\n")
+		if err := h.Report(report(name, uint64(i+1), models.ProcessRunning)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await(t, "the dropped names' followers to leave", func() bool { return guest.holding() <= models.MaxProcesses })
+	if logs := processLogs(t, dir); len(logs) > supervisor.MaxProcessLogs {
+		t.Fatalf("the host keeps %d logs, past %d", len(logs), supervisor.MaxProcessLogs)
+	}
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v", got)
+	}
+}
+
+// A name the table dropped and a later report holds again is followed again, from where its log left off.
+func TestANameTheTableHoldsAgainIsFollowedAgain(t *testing.T) {
+	dir := t.TempDir()
+	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
+	h, _ := newHost(t, dir, guest.dial)
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(report("web", 1, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	awaitLog(t, supervisor.ProcessLogPath(dir, "web"), "web says hi\n")
+	for i := range models.MaxProcesses {
+		if err := h.Report(report(fmt.Sprintf("p%d", i), uint64(i+2), models.ProcessRunning)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := states(t, dir); strings.Contains(got, "web:") {
+		t.Fatalf("table = %q, want web dropped", got)
+	}
+	await(t, "web's follower to leave", func() bool { return guest.holding() == 0 })
+
+	guest.hold("web", "web says hi\nand again\n")
+	if err := h.Report(report("web", 100, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	awaitLog(t, supervisor.ProcessLogPath(dir, "web"), "web says hi\nand again\n")
+}
+
+// A new log first deletes the least recently written logs of names the sandbox no longer holds, so the logs stay under MaxProcessLogs across boots; held names keep theirs.
+func TestANewLogKeepsTheLogsUnderTheirBound(t *testing.T) {
+	dir := t.TempDir()
+	logs := filepath.Join(dir, supervisor.ProcessLogs)
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// What a daemon before the bound left: more logs than the bound, oldest first, each with its rotated file and cursor.
+	old := time.Now().Add(-time.Hour)
+	var stale []string
+	for i := range 3 * supervisor.MaxProcessLogs {
+		name := fmt.Sprintf("old%d", i)
+		stale = append(stale, name)
+		path := supervisor.ProcessLogPath(dir, name)
+		for _, file := range []string{path, path + ".1", filepath.Join(logs, name+".cursor")} {
+			if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := old.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
+	h, lost := newHost(t, dir, guest.dial)
+	// The oldest log of all belongs to a name the guest still holds, so it stays.
+	held := []models.ProcessReport{*report("old0", 1, models.ProcessExited)}
+	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion, Processes: held}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(report("web", 2, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	awaitLog(t, supervisor.ProcessLogPath(dir, "web"), "web says hi\n")
+
+	left := processLogs(t, dir)
+	if len(left) != supervisor.MaxProcessLogs {
+		t.Fatalf("the host keeps %d logs, want %d", len(left), supervisor.MaxProcessLogs)
+	}
+	newest := stale[len(stale)-supervisor.MaxProcessLogs+2:]
+	for _, name := range append([]string{"old0", "web"}, newest...) {
+		if !slices.Contains(left, supervisor.ProcessLogPath(dir, name)) {
+			t.Errorf("the log of %s is gone, want it kept", name)
+		}
+	}
+	for _, name := range stale[1 : len(stale)-len(newest)] {
+		path := supervisor.ProcessLogPath(dir, name)
+		for _, file := range []string{path, path + ".1", filepath.Join(logs, name+".cursor")} {
+			if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s is still there: %v", file, err)
+			}
+		}
+	}
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v", got)
 	}
 }
