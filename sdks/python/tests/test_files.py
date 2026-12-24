@@ -263,6 +263,20 @@ def test_read_and_list_stop_past_max_response_bytes_and_a_stat_or_download_does_
     assert (tmp_path / "down.bin").read_bytes() == b"bytes"
 
 
+def test_an_encoded_answer_refused_as_the_sdk_asks_for_none(tmp_path: Path) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Accept-Encoding"] == "identity"
+        headers = {"X-Shard-Stat": json.dumps(STAT), "Content-Encoding": "gzip"}
+        return httpx.Response(200, headers=headers, content=b"\x1f\x8b")
+
+    sandbox = files(Daemon(answer))
+    with pytest.raises(ProtocolError, match="answered a gzip body"):
+        sandbox.read("/tmp/f")
+    with pytest.raises(ProtocolError, match="answered a gzip body"):
+        sandbox.download("/tmp/f", tmp_path / "down.bin")
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_async_read_stops_past_max_response_bytes() -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, stream=Chunks([b"by", b"tes"]))

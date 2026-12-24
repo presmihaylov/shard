@@ -46,7 +46,12 @@ class AsyncTransport:
         self.http = httpx.AsyncClient(
             base_url=settings.base_url,
             transport=transport,
-            headers={"Authorization": f"Bearer {settings.api_key}", "User-Agent": f"useshards-python/{__version__}"},
+            # An encoded body decodes past max_response_bytes, and in one piece past any chunk, so none is asked for.
+            headers={
+                "Authorization": f"Bearer {settings.api_key}",
+                "User-Agent": f"useshards-python/{__version__}",
+                "Accept-Encoding": "identity",
+            },
             verify=settings.verify,
             timeout=timeout,
             event_hooks={"request": [_bind], "response": [self._cap, _refuse]},
@@ -134,10 +139,13 @@ class AsyncTransport:
 
     async def _cap(self, response: httpx.Response) -> None:
         """Bound what the SDK reads of an answer into memory; a body the caller streams passes whole."""
-        if response.is_success and response.request.extensions.get(_STREAMED):
-            return
         request, limit = response.request, self.max_response_bytes
         what = f"{request.method} {request.url.path}"
+        encoding = response.headers.get("content-encoding", "identity").strip().lower()
+        if encoding != "identity":
+            raise ProtocolError(f"{what}: the daemon answered a {encoding} body, though the SDK asks for none")
+        if response.is_success and request.extensions.get(_STREAMED):
+            return
         length = response.headers.get("content-length", "")
         # A length the daemon declares up front is refused before a byte of it is read; a HEAD's names a body it
         # never sends.

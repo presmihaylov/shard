@@ -58,7 +58,7 @@ class OutputCapture:
             run = runs[self._first]
             if abs(run) > over:
                 runs[self._first] = run - over if run > 0 else run + over
-                return
+                break
             over -= abs(run)
             self._first += 1
         if self._first > 1024 and self._first * 2 > len(runs):

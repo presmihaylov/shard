@@ -246,3 +246,11 @@ def test_max_response_bytes_takes_a_whole_number_of_1_or_more() -> None:
             resolve(None, None, None, env=ENV, max_response_bytes=value)
     with pytest.raises(ConfigurationError, match="max_response_bytes"):
         Shard("https://shard.example.com", "k", max_response_bytes=0)
+
+
+def test_capture_lets_go_of_spent_runs_when_each_trim_ends_mid_run() -> None:
+    capture = OutputCapture(5)
+    for i in range(20_000):
+        capture.add(STDOUT if i % 2 == 0 else STDERR, b"ab")
+    assert len(capture._runs) < 3000
+    assert capture.output() == (b"ab", b"bab")
