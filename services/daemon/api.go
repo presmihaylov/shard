@@ -77,6 +77,8 @@ func checkStorage(given *int64) (int64, error) {
 
 // Run supervises the daemon's tasks over one root until ctx ends.
 func Run(ctx context.Context, cfg Config) error {
+	// The loggers below write through cfg.Out, so one wrap covers what a guest or a caller puts in their messages.
+	cfg.Out = oneLine{out: cfg.Out}
 	var extra []Task
 	if cfg.LogPath != "" {
 		// Before the log opens, so a rotation that lands in between still reaches the reopen.
