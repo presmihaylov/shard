@@ -12,6 +12,8 @@ func (a App) serve(ctx context.Context, args []string) error {
 	flags := newFlags("serve")
 	listen := flags.String("listen", serve.DefaultListen, "")
 	signingKeyFile := flags.String("signing-key-file", "", "")
+	var trustedProxies []string
+	flags.Var((*commaList)(&trustedProxies), "trusted-proxy", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -27,6 +29,7 @@ func (a App) serve(ctx context.Context, args []string) error {
 		Listen:         *listen,
 		SigningKeyFile: *signingKeyFile,
 		Root:           a.Root,
+		TrustedProxies: trustedProxies,
 		Out:            a.Out,
 	})
 }

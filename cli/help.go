@@ -881,10 +881,16 @@ var helps = map[string]verbHelp{
 		flags: []flagHelp{
 			{"--listen <address>", "listen address", serve.DefaultListen},
 			signingKeyHelp,
+			{"--trusted-proxy <ip|cidr>[,...]", "proxy that sends a PROXY protocol header; repeatable", ""},
 		},
 		notes: []note{
 			para("The local daemon must be active.", "Use 'shard tokens mint' to create API keys."),
 			para("Use an HTTPS proxy or tunnel for public access.", "HTTP is suitable for local access or an encrypted VPN."),
+			para(
+				"Each client may hold 32 connections that have not yet sent a valid token.",
+				"Behind a proxy, every client is the proxy's address unless the proxy sends a PROXY protocol header, v1 or v2, and --trusted-proxy names it.",
+				"Every connection from a trusted address must open with that header, so a direct request from it gets 400.",
+			),
 			signingKeyNote,
 			hostOnlyNote,
 		},
