@@ -163,8 +163,8 @@ func (m *Manager) LinkExists(ctx context.Context, name string) (bool, error) {
 	return true, nil
 }
 
-// EnsureBridge creates the bridge, gives it the gateway address and brings it up. It is idempotent,
-// so every sandbox create may call it.
+// EnsureBridge creates the bridge and gives it the gateway address, and leaves bringing it up to the
+// caller, once its rules are in. It is idempotent, so every sandbox create may call it.
 func (m *Manager) EnsureBridge(ctx context.Context, name string, gateway netip.Prefix) error {
 	if err := m.run(ctx, "link", "add", "name", name, "type", "bridge"); err != nil && !errors.Is(err, ErrExists) {
 		return err
@@ -174,7 +174,7 @@ func (m *Manager) EnsureBridge(ctx context.Context, name string, gateway netip.P
 		return err
 	}
 
-	return m.SetUp(ctx, name)
+	return nil
 }
 
 // AttachBridge makes the interface a port of the bridge.
@@ -202,6 +202,11 @@ func (m *Manager) IsolatePort(ctx context.Context, link string) error {
 // SetUp brings a host interface up.
 func (m *Manager) SetUp(ctx context.Context, link string) error {
 	return m.run(ctx, "link", "set", link, "up")
+}
+
+// SetDown takes a host interface down; a bridge that is down switches and routes nothing.
+func (m *Manager) SetDown(ctx context.Context, link string) error {
+	return m.run(ctx, "link", "set", link, "down")
 }
 
 // SetUpIn brings an interface inside a namespace up.
@@ -331,6 +336,22 @@ func (m *Manager) TableExists(ctx context.Context, family, table string) (bool, 
 	}
 
 	return true, nil
+}
+
+// ListTable is the table as nft prints it without the elements of its sets, which change as they time
+// out, and false when the table is gone.
+func (m *Manager) ListTable(ctx context.Context, family, table string) (string, bool, error) {
+	var stdout bytes.Buffer
+
+	err := m.execute(ctx, m.nftPath, nil, &stdout, "--terse", "list", "table", family, table)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+
+	return stdout.String(), true, nil
 }
 
 // DeleteTable drops a whole nft table, which takes every rule in it with it.
