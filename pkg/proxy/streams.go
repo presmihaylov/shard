@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -31,8 +33,16 @@ func (st *stream) hijack(conn net.Conn) {
 	defer st.mu.Unlock()
 	st.hijacked = conn
 	if st.cut {
-		_ = conn.Close()
+		closeNow(conn)
 	}
+}
+
+// closeNow closes a guest connection without a TLS close_notify, which can wait 5 seconds on a guest that reads nothing.
+func closeNow(conn net.Conn) {
+	if tc, ok := conn.(*tls.Conn); ok {
+		conn = tc.NetConn()
+	}
+	_ = conn.Close()
 }
 
 // finish marks the handler gone, after which nothing may touch its writer.
@@ -46,7 +56,7 @@ func (st *stream) finish() {
 func (st *stream) end() {
 	st.cancel()
 	if st.hijacked != nil {
-		_ = st.hijacked.Close()
+		closeNow(st.hijacked)
 
 		return
 	}
@@ -118,9 +128,11 @@ func (s *Server) Recheck(ctx context.Context) {
 }
 
 // rejudge asks the director about st again, with st.mu held, and logs a refusal or a fault.
+// A refusal the director reached but could not log is still a refusal: it is cut, and the lost record is said apart.
 func (s *Server) rejudge(ctx context.Context, st *stream) (Decision, bool, error) {
 	decision, err := s.cfg.Director.Recheck(ctx, st.req, st.upstream)
-	if err != nil {
+	unlogged := err != nil && errors.Is(err, ErrUnlogged) && !decision.Allowed
+	if err != nil && !unlogged {
 		s.log.Printf(st.req.Source, "proxy: %s %s:%d could not be judged again, so it stays up: %v", st.req.Source, st.req.Host, st.req.Port, err)
 
 		return Decision{}, false, err
@@ -129,6 +141,9 @@ func (s *Server) rejudge(ctx context.Context, st *stream) (Decision, bool, error
 		return decision, false, nil
 	}
 	s.log.Printf(st.req.Source, "proxy: %s %s:%d cut by %s after the rules changed", st.req.Source, st.req.Host, st.req.Port, decision.Rule)
+	if unlogged {
+		s.log.Printf(st.req.Source, "proxy: %s %s:%d: the cut is not in the egress log: %v", st.req.Source, st.req.Host, st.req.Port, err)
+	}
 
 	return decision, true, nil
 }

@@ -3,6 +3,8 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -328,5 +330,57 @@ func TestARecheckCutsAConnectionThatStalledAndFreesItsSlot(t *testing.T) {
 				t.Errorf("the stalled connection the policy refuses is still open: %v", err)
 			}
 		})
+	}
+}
+
+// A refusal the director reached but could not log still cuts the connection, and the log says the record is missing.
+func TestARecheckCutsOnARefusalTheLogMissed(t *testing.T) {
+	h := newHarness(t, http.HandlerFunc(upgradeEcho))
+	conn, r := upgraded(t, h, "cut.test")
+	h.director.refuse("cut.test")
+	h.director.mu.Lock()
+	h.director.recheckFail = fmt.Errorf("%w: the disk is full", ErrUnlogged)
+	h.director.mu.Unlock()
+
+	h.server.Recheck(t.Context())
+
+	if err := ends(conn, r); err != nil {
+		t.Errorf("the refused connection whose record failed is still open: %v", err)
+	}
+	if log := h.log.String(); cuts(log, "cut.test") != 1 || !strings.Contains(log, "the cut is not in the egress log") {
+		t.Errorf("the log after a cut the egress log missed is:\n%s", log)
+	}
+}
+
+// A cut closes an upgraded TLS guest at once: a close_notify to a guest that reads nothing could hold every later cut for 5 seconds.
+func TestACutClosesATLSGuestWithoutWaitingOnIt(t *testing.T) {
+	ca, err := LoadCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(ca.CertPEM())
+	// A pipe has no buffer, so any write the guest does not read blocks, as on a full socket.
+	serverEnd, guestEnd := net.Pipe()
+	defer guestEnd.Close()
+	server := tls.Server(serverEnd, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) { return ca.Leaf(hello.ServerName) }})
+	guest := tls.Client(guestEnd, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: "api.test"})
+	shook := make(chan error, 1)
+	go func() { shook <- guest.Handshake() }()
+	if err := server.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-shook; err != nil {
+		t.Fatal(err)
+	}
+
+	st := &stream{cancel: func() {}}
+	st.hijack(server)
+	start := time.Now()
+	st.mu.Lock()
+	st.end()
+	st.mu.Unlock()
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("the cut of an idle TLS guest took %s, want no wait on it", took)
 	}
 }

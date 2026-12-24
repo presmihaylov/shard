@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"errors"
 	"net/netip"
 	"testing"
 
@@ -66,5 +67,18 @@ func TestARecheckJudgesAnOpenStreamUnderEachPolicyChangeAndLogsTheRefusalsAlone(
 		case !step.allow && (len(logged) != 1 || logged[0].Verdict != string(models.ActionDeny) || logged[0].Host != "api.example.com" || logged[0].Address != upstream.String()):
 			t.Errorf("%s: the recheck logged %+v, want one deny for api.example.com at %s", step.name, logged, upstream)
 		}
+	}
+}
+
+// A refusal the log cannot take still comes back as a refusal, marked unlogged, so the proxy cuts on it.
+func TestARecheckTheLogRefusesStillAnswersTheRefusal(t *testing.T) {
+	narrow := models.Policy{Name: "narrow", Rules: []models.Rule{{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: "other.example.com"}, Protocol: "tcp", Ports: []int{80, 443}}}}
+	records := fakeRecords{sandboxes: []models.Sandbox{{ID: "sb", Policy: "narrow", Address: netip.MustParsePrefix("10.87.0.2/16")}}}
+	b, log := newBrokerLog(t, records, fakeSecrets{}, narrow)
+	log.err = errors.New("the disk is full")
+
+	got, err := b.Recheck(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 443, TLS: true}, netip.AddrPortFrom(upstream, 443))
+	if got.Allowed || !errors.Is(err, proxy.ErrUnlogged) || !errors.Is(err, log.err) {
+		t.Errorf("Recheck = %+v, %v; want the refusal with an unlogged error that wraps the log's", got, err)
 	}
 }

@@ -253,7 +253,12 @@ func (b *Broker) Recheck(_ context.Context, req proxy.Request, upstream netip.Ad
 		return out, nil
 	}
 
-	return out, b.record(sb.ID, req, models.ActionDeny, egress.Record{Address: upstream.Addr().String(), Rule: decision.ID, RuleText: rule, Reason: decision.Reason})
+	// The refusal stands without its record: the proxy cuts on it and says apart that the log missed it.
+	if err := b.record(sb.ID, req, models.ActionDeny, egress.Record{Address: upstream.Addr().String(), Rule: decision.ID, RuleText: rule, Reason: decision.Reason}); err != nil {
+		return out, fmt.Errorf("%w: %w", proxy.ErrUnlogged, err)
+	}
+
+	return out, nil
 }
 
 // Rewrite puts the value of every secret granted to the host where the guest wrote its placeholder in a request header, on TLS only.

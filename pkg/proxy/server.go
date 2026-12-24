@@ -108,8 +108,12 @@ type Director interface {
 	// Untrusted records an allowed request the proxy never sent, because the upstream failed the certificate check; reason is fixed text, never the error.
 	Untrusted(ctx context.Context, req Request, upstream netip.AddrPort, reason string) error
 	// Recheck judges a request already forwarding again under the rules now, against the upstream it reached, and records a refusal alone.
+	// A refusal it reached but could not record comes back with an error that wraps ErrUnlogged; any other error means no decision.
 	Recheck(ctx context.Context, req Request, upstream netip.AddrPort) (Decision, error)
 }
+
+// ErrUnlogged marks a decision the director reached but could not write to the egress log.
+var ErrUnlogged = errors.New("the decision is not in the egress log")
 
 // Config is what a Server is built from.
 type Config struct {
