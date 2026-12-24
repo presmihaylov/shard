@@ -29,8 +29,18 @@ var NotStarted = notStarted
 // CreateOnce exposes the create that frees an id sysbox-mgr kept and tries again.
 var CreateOnce = createOnce
 
-// Unregister asks the sysbox-mgr behind socket to forget id.
-func Unregister(ctx context.Context, socket, id string) error { return unregister(ctx, socket, id) }
+// Unregister makes the call forgetKept makes to method, which asks the sysbox daemon behind socket to forget id.
+func Unregister(ctx context.Context, socket, method, id, tolerated string) error {
+	rest := ""
+	if method == fsUnregister {
+		rest = emptyCtime
+	}
 
-// UnregisterPath is the gRPC method a fake sysbox-mgr answers.
-const UnregisterPath = unregisterPath
+	return unregister(ctx, socket, method, idFrame(id, rest), tolerated)
+}
+
+// MgrUnregister and FsUnregister are the gRPC methods a fake sysbox-mgr and sysbox-fs answer.
+const (
+	MgrUnregister = mgrUnregister
+	FsUnregister  = fsUnregister
+)

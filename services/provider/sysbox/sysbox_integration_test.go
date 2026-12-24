@@ -82,8 +82,6 @@ type harness struct {
 	image    image.Image
 
 	open func() (*sysbox.Provider, error)
-	// runcRoot is where sysbox-runc keeps its own state of each container.
-	runcRoot string
 
 	mu   sync.Mutex
 	dirs map[string]string
@@ -131,7 +129,6 @@ func newHarness(t *testing.T) *harness {
 		t.Fatalf("open the bundle service: %v", err)
 	}
 
-	h.runcRoot = runner.Root()
 	h.provider, err = sysbox.New(runner, bundles, h.stateDir)
 	if err != nil {
 		t.Fatalf("open the provider: %v", err)

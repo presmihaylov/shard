@@ -3,6 +3,7 @@ package sysbox_test
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -67,8 +68,8 @@ func TestAFailedForgetKeepsTheRefusal(t *testing.T) {
 	}
 }
 
-// fakeMgr serves sysbox-mgr's gRPC channel on a unix socket and answers every call with status and message.
-func fakeMgr(t *testing.T, status, message string, got *string) string {
+// fakeSysbox serves a sysbox daemon's gRPC channel on a unix socket and answers every call with status and message.
+func fakeSysbox(t *testing.T, status, message string, got *string) string {
 	t.Helper()
 
 	// t.TempDir is too long a path for a unix socket on macOS.
@@ -85,8 +86,8 @@ func fakeMgr(t *testing.T, status, message string, got *string) string {
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if r.URL.Path == sysbox.UnregisterPath && r.Header.Get("Content-Type") == "application/grpc" {
-			*got = decodeID(body)
+		if r.Header.Get("Content-Type") == "application/grpc" {
+			*got = r.URL.Path + " " + decodeID(body)
 		}
 		w.Header().Set("Content-Type", "application/grpc")
 		w.Header().Set("Trailer", "Grpc-Status, Grpc-Message")
@@ -104,38 +105,56 @@ func fakeMgr(t *testing.T, status, message string, got *string) string {
 	return socket
 }
 
-// decodeID reads the id out of one UnregisterReq frame, or answers what was wrong with it.
+// decodeID reads the id out of one gRPC frame whose message holds it as field 1, with any fields after it in hex.
 func decodeID(frame []byte) string {
 	if len(frame) < 7 || frame[0] != 0 || int(binary.BigEndian.Uint32(frame[1:5])) != len(frame)-5 || frame[5] != 0x0a {
 		return "a malformed frame"
 	}
 	n, size := binary.Uvarint(frame[6:])
-	if size <= 0 || int(n) != len(frame)-6-size {
+	end := 6 + size + int(n)
+	if size <= 0 || end > len(frame) {
 		return "a malformed id"
 	}
+	if end == len(frame) {
+		return string(frame[6+size:])
+	}
 
-	return string(frame[6+size:])
+	return fmt.Sprintf("%s +%x", frame[6+size:end], frame[end:])
 }
 
 func TestUnregisterAsksSysboxMgrToForgetOneID(t *testing.T) {
 	var got string
-	socket := fakeMgr(t, "0", "", &got)
+	socket := fakeSysbox(t, "0", "", &got)
 
-	if err := sysbox.Unregister(t.Context(), socket, "shard-93-17"); err != nil {
+	if err := sysbox.Unregister(t.Context(), socket, sysbox.MgrUnregister, "shard-93-17", ""); err != nil {
 		t.Fatalf("unregister: %v", err)
 	}
-	if got != "shard-93-17" {
-		t.Errorf("sysbox-mgr was asked to forget %q, want shard-93-17", got)
+	if want := sysbox.MgrUnregister + " shard-93-17"; got != want {
+		t.Errorf("sysbox-mgr got %q, want %q", got, want)
 	}
 }
 
 func TestUnregisterNamesWhatSysboxMgrRefused(t *testing.T) {
 	var got string
-	socket := fakeMgr(t, "2", "can't unregister container s1; not found in container table", &got)
+	socket := fakeSysbox(t, "2", "can't unregister container s1; not found in container table", &got)
 
-	err := sysbox.Unregister(t.Context(), socket, "s1")
+	err := sysbox.Unregister(t.Context(), socket, sysbox.MgrUnregister, "s1", "")
 
 	if err == nil || !strings.Contains(err.Error(), "not found in container table") {
 		t.Errorf("unregister returned %v, want sysbox-mgr's refusal named", err)
+	}
+}
+
+// sysbox-fs holds an id only once sysbox-runc got that far, so its not found is a forget already done.
+func TestUnregisterTakesTheToleratedStatusAsDone(t *testing.T) {
+	var got string
+	socket := fakeSysbox(t, "5", "Container s1 not found", &got)
+
+	if err := sysbox.Unregister(t.Context(), socket, sysbox.FsUnregister, "s1", "5"); err != nil {
+		t.Errorf("unregister returned %v, want sysbox-fs's not found taken as done", err)
+	}
+	// sysbox-fs refuses a ContainerData whose Ctime, field 4, is missing.
+	if want := sysbox.FsUnregister + " s1 +2200"; got != want {
+		t.Errorf("sysbox-fs got %q, want %q", got, want)
 	}
 }

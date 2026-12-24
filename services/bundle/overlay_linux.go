@@ -17,6 +17,9 @@ func (b Bundle) Mount(lower string) error {
 	if err := b.MountDisk(); err != nil {
 		return err
 	}
+	if err := b.dropDecoy(); err != nil {
+		return err
+	}
 
 	mounted, err := b.Mounted()
 	if err != nil {
@@ -40,6 +43,9 @@ func (b Bundle) Mount(lower string) error {
 // Unmount drops the merged view, then the disk under it; the layers stay in the image, which a stop and start relies on.
 func (b Bundle) Unmount() error {
 	if err := b.UnmountOverlay(); err != nil {
+		return err
+	}
+	if err := b.dropDecoy(); err != nil {
 		return err
 	}
 
