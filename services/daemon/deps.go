@@ -377,6 +377,7 @@ func (d *deps) stackLocked() (*netstack.Stack, error) {
 	if err != nil {
 		return nil, err
 	}
+	addresses.Watch(stack.Recheck)
 	d.stackSvc = stack
 
 	return d.stackSvc, nil

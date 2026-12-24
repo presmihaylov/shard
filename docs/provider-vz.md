@@ -227,7 +227,11 @@ rules in order and the default drop after them. A name rule on a port other than
 an address the guest resolved through the daemon's resolver, which keeps each answer per sandbox for
 its TTL held between a minute and an hour, as the host's named sets do on Linux. The daemon dials an allowed flow and splices it to
 the guest. It carries a TCP half-close across and ages out a UDP flow after thirty idle seconds. A
-refused flow gets no answer, as a netfilter drop gives none.
+refused flow gets no answer, as a netfilter drop gives none. Every apply of the chains (a policy
+attached, edited or detached, or a sandbox started) has the stack rule again on each flow it carries,
+as it would rule on a new one, and close the ones now refused with a drop record. This is the
+conntrack cut of the Linux host. A flow still opening when the chains change is ruled on again as
+it is tracked.
 
 Every drop is written into the sandbox's egress log with the shape of a host drop. The `rule` field
 names the rule that refused a judged flow, and other drops carry a fixed value in it. `private`

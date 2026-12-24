@@ -23,6 +23,8 @@ type Addresses struct {
 	names   *Names
 	// ensure serializes compile and apply, so an older snapshot never lands after a newer one; the host Service has the same lock.
 	ensure sync.Mutex
+	// recheck runs after each swap of the chains, so the flows a guest already has open are ruled on by the new ones.
+	recheck func()
 }
 
 // NewAddresses takes the same layout as New; the bridge and the nameservers in it are unused, since the host holds neither.
@@ -91,7 +93,14 @@ func (a *Addresses) Release(_ context.Context, id string) error {
 	return a.pool.release(id)
 }
 
-// Reapply compiles every chain again and hands them to the judge; the stack asks it per flow, so nothing else needs to change.
+// Watch takes what runs after each apply swaps the chains: the stack's Recheck, which ends the open flows the new chains refuse.
+func (a *Addresses) Watch(recheck func()) {
+	a.ensure.Lock()
+	defer a.ensure.Unlock()
+	a.recheck = recheck
+}
+
+// Reapply compiles every chain again, hands them to the judge, and has the stack rule again on the flows already open.
 func (a *Addresses) Reapply(ctx context.Context, id string) error {
 	if err := validName(id); err != nil {
 		return err
@@ -108,18 +117,20 @@ func (a *Addresses) ReapplyAll(ctx context.Context) error {
 func (a *Addresses) apply(ctx context.Context) error {
 	a.ensure.Lock()
 	defer a.ensure.Unlock()
-	if a.egress == nil {
-		a.judge.Apply(nil)
-		a.names.Retain(nil)
-
-		return nil
-	}
-	chains, held, err := splitHeld(a.egress.Chains(ctx))
-	if err != nil {
-		return fmt.Errorf("compile the egress chains: %w", err)
+	var chains []Chain
+	var held *HeldChains
+	if a.egress != nil {
+		var err error
+		chains, held, err = splitHeld(a.egress.Chains(ctx))
+		if err != nil {
+			return fmt.Errorf("compile the egress chains: %w", err)
+		}
 	}
 	a.judge.Apply(chains)
 	a.names.Retain(chains)
+	if a.recheck != nil {
+		a.recheck()
+	}
 	if held != nil {
 		return held
 	}

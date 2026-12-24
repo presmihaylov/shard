@@ -98,6 +98,60 @@ func (f Flow) judged(v Verdict) Drop {
 	return d
 }
 
+// rule answers how a new flow like this one is ruled on now: a redirected port of a redirected guest is the listener's alone, and the judge rules on the rest.
+func (s *Stack) rule(flow Flow) (Drop, bool) {
+	// Connection tracking keeps a tuple's first NAT answer, so a SYN resent after the guest became redirected still misses the redirect.
+	if _, ok := s.cfg.Redirects[flow.Destination.Port()]; ok && flow.Protocol == "tcp" && s.redirected(flow.Guest) {
+		return flow.drop(RuleRedirect), false
+	}
+	v := s.cfg.Judge(flow)
+
+	return flow.judged(v), v.Allow
+}
+
+// rechecked is how many policy swaps Recheck has walked; a flow ruled on before the latest is ruled on again when it is tracked.
+func (s *Stack) rechecked() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.rechecks
+}
+
+// Recheck rules again on every flow the links carry, as a new flow would be ruled on now, and ends each one now refused with a drop record; it never waits on a splice.
+func (s *Stack) Recheck() {
+	s.mu.Lock()
+	s.rechecks++
+	open := map[*Link]map[Flow][]io.Closer{}
+	for _, l := range s.links {
+		if l.closing {
+			continue
+		}
+		for c, flow := range l.flows {
+			if open[l] == nil {
+				open[l] = map[Flow][]io.Closer{}
+			}
+			open[l][flow] = append(open[l][flow], c)
+		}
+	}
+	s.mu.Unlock()
+
+	for l, flows := range open {
+		for flow, conns := range flows {
+			if drop, ok := s.rule(flow); !ok {
+				l.end(drop, conns)
+			}
+		}
+	}
+}
+
+// end closes the sides of a flow the policy now refuses and records why; a side already closed is no fault.
+func (l *Link) end(drop Drop, conns []io.Closer) {
+	l.report(drop)
+	for _, c := range conns {
+		l.fail(closeQuietly(c))
+	}
+}
+
 // forwardTCP rules on a SYN the guest sent off the address: a no is silent, like the host chains, and a yes dials the host before the guest sees a SYN-ACK.
 func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 	flow := flowOf(r.ID(), "tcp")
@@ -107,16 +161,10 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 
 		return
 	}
-	// Connection tracking keeps a tuple's first NAT answer, so a SYN resent after the guest became redirected still misses the redirect.
-	if _, ok := s.cfg.Redirects[flow.Destination.Port()]; ok && s.redirected(flow.Guest) {
-		l.report(flow.drop(RuleRedirect))
-		r.Complete(false)
-
-		return
-	}
-	v := s.cfg.Judge(flow)
-	if !v.Allow {
-		l.report(flow.judged(v))
+	epoch := s.rechecked()
+	verdict, ok := s.rule(flow)
+	if !ok {
+		l.report(verdict)
 		r.Complete(false)
 
 		return
@@ -127,13 +175,13 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 
 		return
 	}
-	if v.Name != "" {
-		l.report(flow.judged(v))
+	if verdict.Name != "" {
+		l.report(verdict)
 	}
-	go l.spliceTCP(r, flow)
+	go l.spliceTCP(r, flow, epoch)
 }
 
-func (l *Link) spliceTCP(r *tcp.ForwarderRequest, flow Flow) {
+func (l *Link) spliceTCP(r *tcp.ForwarderRequest, flow Flow, epoch uint64) {
 	defer l.release()
 	host, err := l.stack.dial(l.ctx, "tcp", flow.Destination.String())
 	if err != nil {
@@ -152,7 +200,7 @@ func (l *Link) spliceTCP(r *tcp.ForwarderRequest, flow Flow) {
 	}
 	r.Complete(false)
 	guest := gonet.NewTCPConn(&wq, ep)
-	if !l.track(guest, host) {
+	if !l.track(flow, epoch, guest, host) {
 		return
 	}
 	defer l.untrack(guest, host)
@@ -182,9 +230,9 @@ func (s *Stack) forwardUDP(r *udp.ForwarderRequest) bool {
 	if l == nil {
 		return false
 	}
-	v := s.cfg.Judge(flow)
-	if !v.Allow {
-		l.report(flow.judged(v))
+	epoch := s.rechecked()
+	if verdict, ok := s.rule(flow); !ok {
+		l.report(verdict)
 
 		return true
 	}
@@ -201,12 +249,12 @@ func (s *Stack) forwardUDP(r *udp.ForwarderRequest) bool {
 
 		return true
 	}
-	go l.spliceUDP(gonet.NewUDPConn(&wq, ep), flow)
+	go l.spliceUDP(gonet.NewUDPConn(&wq, ep), flow, epoch)
 
 	return true
 }
 
-func (l *Link) spliceUDP(guest net.Conn, flow Flow) {
+func (l *Link) spliceUDP(guest net.Conn, flow Flow, epoch uint64) {
 	defer l.release()
 	host, err := l.stack.dial(l.ctx, "udp", flow.Destination.String())
 	if err != nil {
@@ -214,7 +262,7 @@ func (l *Link) spliceUDP(guest net.Conn, flow Flow) {
 
 		return
 	}
-	if !l.track(guest, host) {
+	if !l.track(flow, epoch, guest, host) {
 		return
 	}
 	defer l.untrack(guest, host)
@@ -290,23 +338,36 @@ func (l *Link) release() {
 	l.stack.active--
 }
 
-// track keeps a flow's two sides for the link's close; a link already closing takes none and ends the sides here.
-func (l *Link) track(conns ...io.Closer) bool {
-	l.stack.mu.Lock()
-	defer l.stack.mu.Unlock()
-	if l.closing {
-		for _, c := range conns {
-			l.flowErr = errors.Join(l.flowErr, closeQuietly(c))
+// track keeps a flow's two sides for the link's close and Recheck; a link already closing takes none, and a flow ruled on before a Recheck it missed is ruled on again first.
+func (l *Link) track(flow Flow, epoch uint64, conns ...io.Closer) bool {
+	for {
+		l.stack.mu.Lock()
+		if l.closing {
+			for _, c := range conns {
+				l.flowErr = errors.Join(l.flowErr, closeQuietly(c))
+			}
+			l.stack.mu.Unlock()
+
+			return false
 		}
+		if epoch == l.stack.rechecks {
+			for _, c := range conns {
+				l.flows[c] = flow
+			}
+			l.splices.Add(1)
+			l.stack.mu.Unlock()
 
-		return false
-	}
-	for _, c := range conns {
-		l.flows[c] = struct{}{}
-	}
-	l.splices.Add(1)
+			return true
+		}
+		// The judge runs outside the lock, so the rule is taken again for any Recheck that lands meanwhile.
+		epoch = l.stack.rechecks
+		l.stack.mu.Unlock()
+		if drop, ok := l.stack.rule(flow); !ok {
+			l.end(drop, conns)
 
-	return true
+			return false
+		}
+	}
 }
 
 func (l *Link) untrack(conns ...io.Closer) {

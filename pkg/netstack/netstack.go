@@ -74,7 +74,9 @@ type Stack struct {
 	links  map[tcpip.NICID]*Link
 	// active counts the flows admitted across every link, against maxStackFlows.
 	active int
-	closed bool
+	// rechecks counts the Recheck calls, which a flow ruled on before the latest one is ruled on again against.
+	rechecks uint64
+	closed   bool
 	// tcpPorts and udpPorts are what the listeners opened, which is all a guest may reach on the address.
 	tcpPorts map[uint16]bool
 	udpPorts map[uint16]bool
@@ -131,8 +133,8 @@ type Link struct {
 	// overflowed counts the frames the guest had no room for, and reported is the count Overflow saw last; only send touches them.
 	overflowed, reported uint64
 	overflowLimit        *rate.Limiter
-	// flows are the two sides of every forwarded connection the link carries, and flowErr the first fault among them.
-	flows map[io.Closer]struct{}
+	// flows are the two sides of every forwarded connection the link carries, each with the flow Recheck rules on again, and flowErr the first fault among them.
+	flows map[io.Closer]Flow
 	// active counts the flows admitted on this link, against maxLinkFlows.
 	active  int
 	flowErr error
@@ -182,7 +184,7 @@ func (s *Stack) Attach(frames io.ReadWriteCloser, guest netip.Addr) (*Link, erro
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &Link{stack: s, id: id, guest: guest, frames: frames, ep: ep, ctx: ctx, cancel: cancel, done: make(chan struct{}), limiter: newLimiter(), overflowLimit: rate.NewLimiter(rate.Every(overflowEvery), 1), flows: map[io.Closer]struct{}{}}
+	l := &Link{stack: s, id: id, guest: guest, frames: frames, ep: ep, ctx: ctx, cancel: cancel, done: make(chan struct{}), limiter: newLimiter(), overflowLimit: rate.NewLimiter(rate.Every(overflowEvery), 1), flows: map[io.Closer]Flow{}}
 	s.links[id] = l
 	go l.pump(ctx)
 

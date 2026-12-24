@@ -240,3 +240,37 @@ func TestAddressesFailOnlyTheHeldSandbox(t *testing.T) {
 		t.Errorf("ReapplyAll with no report = %v, want the held error", err)
 	}
 }
+
+// Every apply has the stack rule again on its open flows, after the swap: attach, tighten and detach each reach the recheck with the chains they compiled.
+func TestAnApplyRechecksTheOpenFlowsUnderTheChainsItSwappedIn(t *testing.T) {
+	cut, kept := flow(judgedGuest, "tcp", "203.0.113.7:443"), flow(judgedGuest, "tcp", "198.51.100.1:443")
+	allowKept := Compiled{ID: "kept", Action: models.ActionAllow, Protocol: "tcp", Prefixes: []netip.Prefix{netip.MustParsePrefix("198.51.100.1/32")}}
+	var chains []Chain
+	a, err := NewAddresses(Config{Root: t.TempDir(), Subnet: netip.MustParsePrefix("10.200.0.0/29"), Egress: chainsFn(func(context.Context) ([]Chain, error) { return chains, nil })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen [][2]bool
+	a.Watch(func() { seen = append(seen, [2]bool{a.Judge(cut).Allow, a.Judge(kept).Allow}) })
+
+	for _, step := range []struct {
+		name   string
+		chains []Chain
+		want   [2]bool
+	}{
+		{"no policy", []Chain{{Address: judgedGuest}}, [2]bool{true, true}},
+		{"attach", []Chain{{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept}}}, [2]bool{false, true}},
+		{"detach", []Chain{{Address: judgedGuest}}, [2]bool{true, true}},
+		{"attach a wide one", []Chain{{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept, {ID: "wide", Action: models.ActionAllow, Prefixes: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}}}}, [2]bool{true, true}},
+		{"tighten", []Chain{{Address: judgedGuest, Policy: true, Rules: []Compiled{allowKept}}}, [2]bool{false, true}},
+	} {
+		chains = step.chains
+		if err := a.Reapply(t.Context(), "sb-1"); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if len(seen) == 0 || seen[len(seen)-1] != step.want {
+			t.Errorf("%s: the recheck saw %v, want the flows ruled %v under the new chains", step.name, seen, step.want)
+		}
+		seen = nil
+	}
+}
