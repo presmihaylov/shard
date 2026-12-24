@@ -86,6 +86,59 @@ func TestLeafCacheStaysBounded(t *testing.T) {
 	}
 }
 
+// Many misses for one host at once sign one leaf, so a guest that races a name costs one signing, and a cached host never waits on it.
+func TestConcurrentMissesForOneHostSignOnce(t *testing.T) {
+	ca, err := LoadCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := ca.Leaf("cached.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Every signer slot is taken, so a miss waits at the signer and only a hit can return.
+	for range maxSigners {
+		ca.signers <- struct{}{}
+	}
+	got := make(chan *tls.Certificate, 32)
+	for range cap(got) {
+		go func() {
+			cert, err := ca.Leaf("raced.example.com")
+			if err != nil {
+				t.Error(err)
+			}
+			got <- cert
+		}()
+	}
+	hit := make(chan *tls.Certificate, 1)
+	go func() {
+		cert, err := ca.Leaf("cached.example.com")
+		if err != nil {
+			t.Error(err)
+		}
+		hit <- cert
+	}()
+	select {
+	case cert := <-hit:
+		if cert != cached {
+			t.Error("a cached host got a fresh leaf")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a cached host waited on a signing for another host")
+	}
+	for range maxSigners {
+		<-ca.signers
+	}
+
+	first := <-got
+	for range cap(got) - 1 {
+		if cert := <-got; cert != first {
+			t.Fatal("concurrent misses for one host signed more than one leaf")
+		}
+	}
+}
+
 // fakeDirector allows every host but deny.test, holds every body but stream.test's, sends everything to upstream, and swaps the placeholder in every header and the body.
 type fakeDirector struct {
 	upstream netip.AddrPort

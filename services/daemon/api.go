@@ -27,6 +27,7 @@ import (
 	"github.com/presmihaylov/shard/services/datadir"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
+	"github.com/presmihaylov/shard/services/portforward"
 	"github.com/presmihaylov/shard/services/provider/vzvm"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/supervisor"
@@ -60,6 +61,8 @@ type Config struct {
 	Nameservers []string
 	// ImageLimits caps one pull; a zero field keeps its DefaultImageLimits value.
 	ImageLimits ImageLimits
+	// ForwardLimits caps the connections the port forwards hold; zero fields are the defaults.
+	ForwardLimits ForwardLimits
 }
 
 // ImageLimits are the caps of one pull, named here so the CLI sets them without reaching into the image layer.
@@ -67,6 +70,14 @@ type ImageLimits = image.Limits
 
 // DefaultImageLimits is what a pull is capped at when no flag raises a cap.
 func DefaultImageLimits() ImageLimits { return image.DefaultLimits() }
+
+// ForwardLimits bounds the connections the port forwards hold.
+type ForwardLimits = portforward.Limits
+
+// DefaultForwardLimits is what the forwards hold when no flag raises a cap; no idle close.
+func DefaultForwardLimits() ForwardLimits {
+	return ForwardLimits{MaxConns: portforward.DefaultMaxConns, MaxConnsPerPort: portforward.DefaultMaxConnsPerPort}
+}
 
 // checkStorage is the data image size a daemon was given, zero when none, held to the minimum before anything is written.
 func checkStorage(given *int64) (int64, error) {

@@ -33,6 +33,10 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	flags.Var(capBytes{&limits.Unpacked}, "image-max-unpacked-size", "")
 	flags.Var(capBytes{&limits.File}, "image-max-file-size", "")
 	flags.Var(capCount{&limits.Files}, "image-max-file-count", "")
+	var forwardConns, forwardConnsPerPort int64
+	flags.Var(capCount{&forwardConns}, "max-forward-conns", "")
+	flags.Var(capCount{&forwardConnsPerPort}, "max-forward-conns-per-port", "")
+	forwardIdle := flags.Duration("forward-idle-timeout", 0, "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -42,6 +46,9 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	}
 	if err := a.noRemote("daemon"); err != nil {
 		return err
+	}
+	if *forwardIdle < 0 {
+		return fmt.Errorf("--forward-idle-timeout must not be negative, got %s", *forwardIdle)
 	}
 
 	return daemon.Run(ctx, daemon.Config{
@@ -59,6 +66,7 @@ func (a App) daemon(ctx context.Context, args []string) error {
 		AllowPrivate:      allowPrivate,
 		Nameservers:       nameservers,
 		ImageLimits:       limits,
+		ForwardLimits:     daemon.ForwardLimits{MaxConns: int(forwardConns), MaxConnsPerPort: int(forwardConnsPerPort), IdleTimeout: *forwardIdle},
 	})
 }
 

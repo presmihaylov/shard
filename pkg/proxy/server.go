@@ -68,6 +68,9 @@ var (
 	heldBudget = 32 << 20
 	// responseHeaderTimeout ends an upstream wait that held a goroutine for ever; a model API sends no header until a call that is not streamed ends, and its SDKs wait 10 minutes (SHARD-547).
 	responseHeaderTimeout = 10 * time.Minute
+	// upstreamDialTimeout and upstreamHandshakeTimeout end an upstream that takes the connection and then stalls, apart from how long a stream may run.
+	upstreamDialTimeout      = 30 * time.Second
+	upstreamHandshakeTimeout = 30 * time.Second
 )
 
 var (
@@ -149,7 +152,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("the proxy needs an address to listen on")
 	}
 
-	var dialer net.Dialer
+	dialer := net.Dialer{Timeout: upstreamDialTimeout}
 
 	return &Server{
 		cfg:       cfg,
@@ -178,6 +181,7 @@ func New(cfg Config) (*Server, error) {
 			// A custom TLS config turns h2 off unless forced; a guest's h2 request goes on as h2 where the origin speaks it (SHARD-797).
 			ForceAttemptHTTP2:      true,
 			HTTP2:                  &http.HTTP2Config{MaxReceiveBufferPerConnection: upstreamH2Window, MaxReceiveBufferPerStream: upstreamH2Window},
+			TLSHandshakeTimeout:    upstreamHandshakeTimeout,
 			ResponseHeaderTimeout:  responseHeaderTimeout,
 			MaxResponseHeaderBytes: maxResponseHeaderBytes,
 		},

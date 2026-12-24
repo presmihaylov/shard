@@ -32,6 +32,8 @@ const (
 	maxInflight = 256
 	// maxPerSource bounds one sandbox's share of them, so no single guest can fill the pool for its siblings.
 	maxPerSource = 16
+	// maxTCPConns bounds the tcp connections held at once over every source, counted from accept, before any question arrives.
+	maxTCPConns = 512
 
 	// upstreamTimeout is each upstream's budget alone, so the two the daemon names both fit in the 5 s a guest's stub waits.
 	upstreamTimeout = 2 * time.Second
@@ -86,6 +88,7 @@ type Server struct {
 	// log bounds each source's fault lines, since a guest can send a packet that does not parse as fast as its link runs (SHARD-347).
 	log      *lograte.Log
 	inflight chan struct{}
+	tcpConns chan struct{}
 	timeout  time.Duration
 
 	mu sync.Mutex
@@ -104,7 +107,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("the resolver needs an upstream to forward to")
 	}
 
-	return &Server{cfg: cfg, log: lograte.New(cfg.Log, "dns"), inflight: make(chan struct{}, maxInflight), timeout: upstreamTimeout, sources: map[netip.Addr]int{}}, nil
+	return &Server{cfg: cfg, log: lograte.New(cfg.Log, "dns"), inflight: make(chan struct{}, maxInflight), tcpConns: make(chan struct{}, maxTCPConns), timeout: upstreamTimeout, sources: map[netip.Addr]int{}}, nil
 }
 
 // Run listens on the port at the address, over udp and tcp, and serves until ctx ends.
@@ -209,14 +212,23 @@ func (s *Server) serveTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listen
 
 			continue
 		}
-		// A connection past the source's bound is closed at accept, so a guest cannot hold the resolver open on its siblings.
+		// A connection past the source's bound, or past every source's, is closed at accept, so many sources cannot spend the daemon's descriptors.
 		if !s.admit(source) {
+			s.close(source, conn)
+
+			continue
+		}
+		select {
+		case s.tcpConns <- struct{}{}:
+		default:
+			s.leave(source)
 			s.close(source, conn)
 
 			continue
 		}
 
 		wg.Go(func() {
+			defer func() { <-s.tcpConns }()
 			defer s.leave(source)
 			s.serveConn(ctx, source, conn)
 		})

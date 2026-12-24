@@ -75,7 +75,7 @@ func (g *guests) dial(ctx context.Context, id string, port uint16) (net.Conn, er
 
 func newForwarder(t *testing.T, g *guests) *portforward.Forwarder {
 	t.Helper()
-	f := portforward.New(g.dial, func(line string) { t.Log(line) }, "shard0")
+	f := portforward.New(g.dial, func(line string) { t.Log(line) }, "shard0", portforward.Limits{})
 	t.Cleanup(func() {
 		for _, id := range f.Sandboxes() {
 			if err := f.CloseSandbox(id); err != nil {
@@ -266,7 +266,7 @@ func TestCloseFreesTheGuestEndOfAHalfClosedConnection(t *testing.T) {
 
 		return closeWatch{TCPConn: conn, closes: closes}, nil
 	}
-	f := portforward.New(dial, func(line string) { t.Log(line) }, "shard0")
+	f := portforward.New(dial, func(line string) { t.Log(line) }, "shard0", portforward.Limits{})
 	host := freePort(t)
 	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100}); err != nil {
 		t.Fatal(err)
@@ -326,7 +326,7 @@ func (c closeWatch) Close() error {
 // The ports task retries every tick, so a host port another process holds logs once, not once a tick.
 func TestSetKeepsARefusedPortInItsStatusAndReportsItOnce(t *testing.T) {
 	var reports []string
-	f := portforward.New(newGuests(t).dial, func(line string) { reports = append(reports, line) }, "shard0")
+	f := portforward.New(newGuests(t).dial, func(line string) { reports = append(reports, line) }, "shard0", portforward.Limits{})
 	t.Cleanup(func() {
 		for _, id := range f.Sandboxes() {
 			if err := f.CloseSandbox(id); err != nil {
@@ -577,5 +577,161 @@ func waitFor(t *testing.T, ok func() bool, what string) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// limited is a forwarder with the given caps whose reports the test reads.
+func limited(t *testing.T, g *guests, limits portforward.Limits) (*portforward.Forwarder, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var reports []string
+	f := portforward.New(g.dial, func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reports = append(reports, line)
+	}, "shard0", limits)
+	t.Cleanup(func() {
+		for _, id := range f.Sandboxes() {
+			if err := f.CloseSandbox(id); err != nil {
+				t.Errorf("close the forwards of %s: %v", id, err)
+			}
+		}
+	})
+
+	return f, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return slices.Clone(reports)
+	}
+}
+
+// holdOpen connects to the host port and waits until the guest side took the connection, so it holds its slot.
+func holdOpen(t *testing.T, g *guests, host uint16, dials int) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host))), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		g.mu.Lock()
+		n := len(g.dials)
+		g.mu.Unlock()
+		if n >= dials {
+			return conn
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the forward dialed the guest %d times, want %d", n, dials)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A connection past the port's cap is closed at accept, the status and the log name the flag, and a slot frees with its connection.
+func TestAConnectionPastThePortCapIsRefused(t *testing.T) {
+	g := newGuests(t, 8100)
+	f, reports := limited(t, g, portforward.Limits{MaxConnsPerPort: 2})
+	host := freePort(t)
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	first := holdOpen(t, g, host, 1)
+	holdOpen(t, g, host, 2)
+
+	got, err := roundTrip(t, host, "ping")
+	if err == nil && got == "PING" {
+		t.Fatal("a third connection over a cap of 2 was carried")
+	}
+	if status := f.Status(host); !strings.Contains(status.Error, "--max-forward-conns-per-port") {
+		t.Errorf("the status says %q, want it to name the flag", status.Error)
+	}
+	if lines := reports(); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "--max-forward-conns-per-port") }) {
+		t.Errorf("the log has %q, want the refusal", lines)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := roundTrip(t, host, "ping")
+		if err == nil && got == "PING" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no slot freed with the closed connection: %q, %v", got, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The cap over every forward refuses a port still under its own.
+func TestAConnectionPastTheDaemonCapIsRefused(t *testing.T) {
+	g := newGuests(t, 8100, 8101)
+	f, _ := limited(t, g, portforward.Limits{MaxConns: 1})
+	a, b := freePort(t), freePort(t)
+	for _, fw := range []models.PortForward{{HostPort: a, GuestPort: 8100}, {HostPort: b, GuestPort: 8101}} {
+		if err := f.Open("sb-1", fw); err != nil {
+			t.Fatalf("open: %v", err)
+		}
+	}
+
+	holdOpen(t, g, a, 1)
+	if got, err := roundTrip(t, b, "ping"); err == nil && got == "PING" {
+		t.Fatal("a connection on another port past the daemon's cap of 1 was carried")
+	}
+	if status := f.Status(b); !strings.Contains(status.Error, "--max-forward-conns)") {
+		t.Errorf("the status says %q, want it to name the daemon's flag", status.Error)
+	}
+}
+
+// A connection that carries nothing for the idle timeout is closed both ways.
+// With the default limits a quiet connection outlives the watchdog's shortest tick and still carries both ways.
+func TestAQuietForwardedConnectionStaysOpenByDefault(t *testing.T) {
+	g := newGuests(t, 8100)
+	f, _ := limited(t, g, portforward.Limits{})
+	host := freePort(t)
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	conn := holdOpen(t, g, host, 1)
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := conn.Write([]byte("quiet")); err != nil {
+		t.Fatalf("write after a quiet spell: %v", err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "QUIET" {
+		t.Fatalf("the quiet connection answered %q, %v; want QUIET", got, err)
+	}
+}
+
+func TestAnIdleForwardedConnectionIsClosed(t *testing.T) {
+	g := newGuests(t, 8100)
+	f, _ := limited(t, g, portforward.Limits{IdleTimeout: 100 * time.Millisecond})
+	host := freePort(t)
+	if err := f.Open("sb-1", models.PortForward{HostPort: host, GuestPort: 8100}); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	conn := holdOpen(t, g, host, 1)
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := io.ReadAll(conn); err != nil {
+		t.Fatalf("the idle connection ended with %v, want a close", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("the idle connection was closed after %v", took)
 	}
 }
