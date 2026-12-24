@@ -1,0 +1,7 @@
+# The workflows pin each action to a commit SHA, so a moved tag never runs; this keeps the pins current.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
