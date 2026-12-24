@@ -100,11 +100,11 @@ func TestReadProxyHeaderRefusesWhatIsNotOne(t *testing.T) {
 }
 
 func TestParseTrustedProxiesTakesAddressesAndPrefixes(t *testing.T) {
-	got, err := parseTrustedProxies([]string{"127.0.0.1", "10.1.2.3/8", "::1", "::ffff:192.0.2.1"})
+	got, err := parseTrustedProxies([]string{"127.0.0.1", "10.1.2.3/8", "::1", "::ffff:192.0.2.1", "::ffff:192.0.2.1/128", "::ffff:198.51.100.0/120"})
 	if err != nil {
 		t.Fatalf("parseTrustedProxies: %v", err)
 	}
-	want := []string{"127.0.0.1/32", "10.0.0.0/8", "::1/128", "192.0.2.1/32"}
+	want := []string{"127.0.0.1/32", "10.0.0.0/8", "::1/128", "192.0.2.1/32", "192.0.2.1/32", "198.51.100.0/24"}
 	for i := range want {
 		if got[i].String() != want[i] {
 			t.Errorf("trusted proxy %d parsed as %s, want %s", i, got[i], want[i])
@@ -121,6 +121,47 @@ func TestParseTrustedProxiesTakesAddressesAndPrefixes(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `trusted proxy "proxy.example.com"`) {
 		t.Errorf("New with a host name for a trusted proxy answered %v, want it refused before it binds", err)
 	}
+}
+
+// A proxy listed by an IPv4-mapped address or prefix matches the peer it names, which the front sees unmapped.
+func TestAMappedTrustedProxyMatchesItsPeer(t *testing.T) {
+	for _, listed := range []string{"::ffff:192.0.2.1", "::ffff:192.0.2.1/128", "::ffff:192.0.2.0/120"} {
+		trusted, err := parseTrustedProxies([]string{listed})
+		if err != nil {
+			t.Fatalf("parseTrustedProxies(%s): %v", listed, err)
+		}
+		s := &Server{trusted: trusted}
+
+		for _, peer := range []net.Addr{
+			&net.TCPAddr{IP: net.ParseIP("192.0.2.1").To4(), Port: 40000},
+			&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.1"), Port: 40000},
+		} {
+			if !s.trusts(sourceOf(peer)) {
+				t.Errorf("--trusted-proxy %s does not match the peer %s", listed, peer)
+			}
+		}
+		if s.trusts(sourceOf(&net.TCPAddr{IP: net.ParseIP("192.0.3.1").To4(), Port: 40000})) {
+			t.Errorf("--trusted-proxy %s matches 192.0.3.1", listed)
+		}
+	}
+}
+
+// awaitSettled waits until client holds n slots of gate, since each handler settles its connection on its own goroutine.
+func awaitSettled(t *testing.T, gate *preAuth, client string, n int) {
+	t.Helper()
+
+	key := bucketOf(netip.MustParseAddr(client))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		gate.mu.Lock()
+		held := gate.sources[key]
+		gate.mu.Unlock()
+		if held == n {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("client %s never held %d slots", client, n)
 }
 
 // lockedLog collects the front's log lines across its goroutines.
@@ -194,12 +235,14 @@ func TestIdleConnectionsOfOneProxiedClientDoNotLockOutAnother(t *testing.T) {
 	up := fakeDaemon(t)
 	env := newTokenEnv(t)
 	logs := &lockedLog{}
+	gate := newPreAuth(8, 8, 2)
 	address := behindProxy(t, up.root, env.secret, func(s *Server) {
-		s.preAuth = newPreAuth(8, 8, 2)
+		s.preAuth = gate
 		s.log = log.New(logs, "", 0)
 	})
 
 	held := []net.Conn{through(t, address, "198.51.100.1:40001"), through(t, address, "198.51.100.1:40002")}
+	awaitSettled(t, gate, "198.51.100.1", 2)
 	if !closedWithin(t, through(t, address, "198.51.100.1:40003"), 2*time.Second) {
 		t.Fatal("the front kept a third idle connection of a client whose cap is 2")
 	}

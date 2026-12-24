@@ -129,7 +129,12 @@ func parseTrustedProxies(list []string) ([]netip.Prefix, error) {
 			if err != nil {
 				return nil, fmt.Errorf("trusted proxy %q is not an IP address or a CIDR prefix, such as 127.0.0.1 or 10.0.0.0/8: %w", item, err)
 			}
-			trusted = append(trusted, prefix.Masked())
+			prefix = prefix.Masked()
+			// A peer is unmapped before the check, so a prefix inside ::ffff:0:0/96 must be its IPv4 twin to match it.
+			if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+			}
+			trusted = append(trusted, prefix)
 
 			continue
 		}
