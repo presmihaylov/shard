@@ -364,11 +364,6 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	}
 	latest, _ := stableVersion(rel.Tag)
 	if installed, ok := stableVersion(m.Version); ok && !newer(latest, installed) {
-		// An older CLI may have run the upgrade, which never wrote serve.log rotation; the current one adds it here.
-		if err := s.migrateServeLog(ctx, m); err != nil {
-			return err
-		}
-
 		return s.UI.Print("", "Up to date: shard "+m.Version+".")
 	}
 	// Refused before any file is replaced, so the daemon that runs keeps the runsc it works with.
@@ -443,9 +438,6 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 			return saveManifest(ctx, h, m)
 		}},
 	}
-	if h.OS == "darwin" {
-		steps = append(steps, Step{Title: serveLogTitle, Do: func(ctx context.Context) error { return addServeLog(ctx, h, m) }})
-	}
 	done := "Upgraded to shard " + rel.Tag + "."
 	if service == ServiceActive {
 		steps = append(steps,
@@ -454,202 +446,17 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 		)
 		done = "Upgraded to shard " + rel.Tag + ", and the daemon is running."
 	}
-	restart, err := apiRestarts(ctx, h, m, service)
-	if err != nil {
-		return err
-	}
-	if restart {
-		steps = append(steps, Step{Title: "Restart the HTTP API", Do: func(ctx context.Context) error { return restartAPI(ctx, h) }})
-	}
-	// The API answers only through a running daemon, so it is checked only then.
-	if restart && service == ServiceActive {
-		steps = append(steps, Step{Title: verifyAPITitle, Do: func(ctx context.Context) error { return verifyAPI(ctx, h, m.API) }})
+	if service == ServiceActive && m.API != "" {
+		steps = append(steps,
+			Step{Title: "Restart the HTTP API", Do: func(ctx context.Context) error { return restartAPI(ctx, h) }},
+			Step{Title: verifyAPITitle, Do: func(ctx context.Context) error { return verifyAPI(ctx, h, m.API) }},
+		)
 	}
 	if err := s.apply(ctx, "Upgrading shard", steps); err != nil {
 		return err
 	}
 
 	return s.UI.Print("", done)
-}
-
-const serveLogTitle = "Rotate the HTTP API log"
-
-// apiRestarts says whether an upgrade restarts the HTTP API: with the daemon on Linux, where systemd binds them, and by the API job's own state on a Mac, where launchd runs it apart.
-func apiRestarts(ctx context.Context, h Host, m Manifest, daemon ServiceState) (bool, error) {
-	if m.API == "" {
-		return false, nil
-	}
-	if h.OS != "darwin" {
-		return daemon == ServiceActive, nil
-	}
-
-	return apiLoaded(ctx, h)
-}
-
-// apiLoaded reports whether launchd holds the HTTP API job, running or not.
-func apiLoaded(ctx context.Context, h Host) (bool, error) {
-	out, err := h.Run(ctx, "launchctl", "print", serveLabel)
-	if err != nil && bytes.Contains(out, []byte("Could not find service")) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("check the %s service: %w%s", serveLabel, err, outputTail(out))
-	}
-
-	return true, nil
-}
-
-// migrateServeLog adds serve.log rotation to a Mac install already at the latest release, and restarts a loaded API job to take it.
-func (s *Setup) migrateServeLog(ctx context.Context, m Manifest) error {
-	h := s.Host
-	if h.OS != "darwin" {
-		return nil
-	}
-	plist, rotate, err := serveLogPending(h, m)
-	if err != nil || (!plist && !rotate) {
-		return err
-	}
-	if err := s.admin(ctx); err != nil {
-		return err
-	}
-	steps := []Step{{Title: serveLogTitle, Do: func(ctx context.Context) error { return addServeLog(ctx, h, m) }}}
-	restart, err := apiLoaded(ctx, h)
-	if err != nil {
-		return err
-	}
-	if plist && restart {
-		steps = append(steps, Step{Title: "Restart the HTTP API", Do: func(ctx context.Context) error { return restartAPI(ctx, h) }})
-	}
-
-	return s.apply(ctx, "Updating the launchd files", steps)
-}
-
-// serveLogFlag is the plist argument that makes serve open its own log, which an install from before it lacks.
-const serveLogFlag = "<string>--log</string>"
-
-// serveLogPending reports which setup-owned launchd file predates serve.log rotation: the serve plist, the newsyslog file, or both.
-func serveLogPending(h Host, m Manifest) (plist, rotate bool, err error) {
-	owned := func(p string) bool { return slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == p }) }
-	if m.API != "" && owned(servePlist) {
-		data, err := os.ReadFile(rooted(h, servePlist))
-		if err != nil {
-			return false, false, fmt.Errorf("read %s: %w", servePlist, err)
-		}
-		plist = !bytes.Contains(data, []byte(serveLogFlag))
-	}
-	if owned(newsyslog) {
-		data, err := os.ReadFile(rooted(h, newsyslog))
-		if err != nil {
-			return false, false, fmt.Errorf("read %s: %w", newsyslog, err)
-		}
-		rotate = !bytes.Contains(data, []byte(serveLog))
-	}
-
-	return plist, rotate, nil
-}
-
-// addServeLog edits the setup-owned files in place, so arguments an operator added, such as --trusted-proxy, stay.
-func addServeLog(ctx context.Context, h Host, m Manifest) (err error) {
-	plist, rotate, err := serveLogPending(h, m)
-	if err != nil || (!plist && !rotate) {
-		return err
-	}
-	dir, err := os.MkdirTemp("", "shard-launchd-*")
-	if err != nil {
-		return fmt.Errorf("update the launchd files: %w", err)
-	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-
-	if plist {
-		data, err := os.ReadFile(rooted(h, servePlist))
-		if err != nil {
-			return fmt.Errorf("read %s: %w", servePlist, err)
-		}
-		edited, err := withServeLog(string(data))
-		if err != nil {
-			return err
-		}
-		if err := replaceRooted(ctx, h, dir, servePlist, edited); err != nil {
-			return err
-		}
-	}
-	if rotate {
-		data, err := os.ReadFile(rooted(h, newsyslog))
-		if err != nil {
-			return fmt.Errorf("read %s: %w", newsyslog, err)
-		}
-		user, err := launchdUser(h, m)
-		if err != nil {
-			return err
-		}
-		if err := replaceRooted(ctx, h, dir, newsyslog, string(data)+serveRotation(user)); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// withServeLog adds --log to the end of the plist's ProgramArguments.
-func withServeLog(plist string) (string, error) {
-	key := strings.Index(plist, "<key>ProgramArguments</key>")
-	if key < 0 {
-		return "", fmt.Errorf("%s has no ProgramArguments; run shard setup and set up the HTTP API again", servePlist)
-	}
-	end := strings.Index(plist[key:], "</array>")
-	if end < 0 {
-		return "", fmt.Errorf("%s has no end to its ProgramArguments; run shard setup and set up the HTTP API again", servePlist)
-	}
-	// The closing tag sits after a tab, so the new lines go before that indentation.
-	at := strings.LastIndex(plist[:key+end], "\n") + 1
-
-	return plist[:at] + "\t\t" + serveLogFlag + "\n\t\t<string>" + serveLog + "</string>\n" + plist[at:], nil
-}
-
-// serveRotation is the serve.log part of this release's newsyslog file.
-func serveRotation(user string) string {
-	var lines []string
-	for line := range strings.Lines(newsyslogText(user)) {
-		if strings.Contains(line, "serve") {
-			lines = append(lines, line)
-		}
-	}
-
-	return strings.Join(lines, "")
-}
-
-// replaceRooted installs text as the root-owned file dst, which install swaps in whole.
-func replaceRooted(ctx context.Context, h Host, dir, dst, text string) error {
-	src := filepath.Join(dir, filepath.Base(dst))
-	if err := os.WriteFile(src, []byte(text), 0o600); err != nil {
-		return err
-	}
-	if _, err := privileged(ctx, h, "install", "-m", "0644", src, rooted(h, dst)); err != nil {
-		return fmt.Errorf("update %s: %w", dst, err)
-	}
-
-	return nil
-}
-
-// userNamePattern finds the account a setup-written plist runs as.
-var userNamePattern = regexp.MustCompile(`<key>UserName</key>\s*<string>([^<]+)</string>`)
-
-// launchdUser reads the account from the plist setup wrote, so a person other than the installer can run the upgrade.
-func launchdUser(h Host, m Manifest) (string, error) {
-	for _, p := range []string{launchdPlist, servePlist} {
-		if !slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == p }) {
-			continue
-		}
-		data, err := os.ReadFile(rooted(h, p))
-		if err != nil {
-			return "", fmt.Errorf("read %s: %w", p, err)
-		}
-		if found := userNamePattern.FindSubmatch(data); found != nil {
-			return string(found[1]), nil
-		}
-	}
-
-	return "", errors.New("no launchd file setup wrote names the account shard runs as")
 }
 
 // upgradeTargets is every binary the manifest owns, and the CLI that runs setup when the manifest does not own it.

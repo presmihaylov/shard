@@ -16,7 +16,6 @@ func (a App) serve(ctx context.Context, args []string) error {
 	flags.Var((*commaList)(&trustedProxies), "trusted-proxy", "")
 	maxConnections := flags.Int("max-connections", serve.DefaultConnections, "")
 	maxPerToken := flags.Int("max-connections-per-token", serve.DefaultConnectionsPerToken, "")
-	logPath := flags.String("log", "", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -36,6 +35,5 @@ func (a App) serve(ctx context.Context, args []string) error {
 		Out:                    a.Out,
 		MaxConnections:         *maxConnections,
 		MaxConnectionsPerToken: *maxPerToken,
-		LogPath:                *logPath,
 	})
 }

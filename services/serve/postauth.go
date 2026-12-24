@@ -8,10 +8,10 @@ import (
 )
 
 const (
-	// DefaultConnectionsPerToken leaves a busy client room for every exec stream and logs -f it holds, and no token the whole front.
-	DefaultConnectionsPerToken = 512
+	// DefaultConnectionsPerToken is four times the 256 execs a daemon runs at once, so one client with an attach on every exec and a follow on many sandboxes stays far under it.
+	DefaultConnectionsPerToken = 1024
 	// DefaultConnections bounds the connections every valid token holds together, each up to six fds once spliced.
-	DefaultConnections = 2048
+	DefaultConnections = 4096
 )
 
 // ConnectionLimitError is a connection past the authorized connections one token, or every token together, holds at once.

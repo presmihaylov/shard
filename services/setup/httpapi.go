@@ -799,19 +799,11 @@ func apiState(ctx context.Context, h Host) (ServiceState, error) {
 
 // restartAPI follows a daemon restart, so a Mac front, which launchd does not tie to the daemon, runs the new binary too.
 func restartAPI(ctx context.Context, h Host) error {
-	if h.OS != "darwin" {
-		if _, err := privileged(ctx, h, "systemctl", "restart", serveUnitName); err != nil {
-			return fmt.Errorf("restart the HTTP API: %w", err)
-		}
-
-		return nil
+	cmd := []string{"systemctl", "restart", serveUnitName}
+	if h.OS == "darwin" {
+		cmd = []string{"launchctl", "kickstart", "-k", serveLabel}
 	}
-
-	// A kickstart keeps the plist launchd loaded, so the job is reloaded to take the one the upgrade wrote.
-	if err := bootout(ctx, h, serveLabel); err != nil {
-		return fmt.Errorf("stop the HTTP API: %w", err)
-	}
-	if _, err := privileged(ctx, h, "launchctl", "bootstrap", "system", rooted(h, servePlist)); err != nil {
+	if _, err := privileged(ctx, h, cmd[0], cmd[1:]...); err != nil {
 		return fmt.Errorf("restart the HTTP API: %w", err)
 	}
 
@@ -937,9 +929,6 @@ const servePlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 		<string>serve</string>
 		<string>--listen</string>
 		<string>127.0.0.1:7850</string>
-		<!-- launchd opens the log once, so serve opens it itself and reopens it once newsyslog moves it aside. -->
-		<string>--log</string>
-		<string>/var/log/shard/serve.log</string>
 	</array>
 	<!-- The daemon's own user, who owns its socket and the signing key under /var/lib/shard/auth. -->
 	<key>UserName</key>
@@ -954,7 +943,6 @@ const servePlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	</dict>
 	<key>ThrottleInterval</key>
 	<integer>1</integer>
-	<!-- The same file, for what serve prints before --log takes over, and a refusal to start. -->
 	<key>StandardOutPath</key>
 	<string>/var/log/shard/serve.log</string>
 	<key>StandardErrorPath</key>

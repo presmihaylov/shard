@@ -896,7 +896,6 @@ var helps = map[string]verbHelp{
 			{"--trusted-proxy <ip|cidr>[,...]", "proxy that sends a PROXY protocol header; repeatable", ""},
 			{"--max-connections <n>", "authorized connections held open at once, across all tokens", strconv.Itoa(serve.DefaultConnections)},
 			{"--max-connections-per-token <n>", "authorized connections one token holds open at once", strconv.Itoa(serve.DefaultConnectionsPerToken)},
-			{"--log <path>", "log file, reopened once rotated and moved aside past 64MiB", ""},
 		},
 		notes: []note{
 			para("The local daemon must be active.", "Use 'shard tokens mint' to create API keys."),
