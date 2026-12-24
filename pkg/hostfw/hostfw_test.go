@@ -194,42 +194,97 @@ func newFilterTable(t *testing.T, forwardPolicy string, chains map[string][]stri
 	return f, hostfw.New(f.run, "iptables", "")
 }
 
+// newAtomicFilterTable is newFilterTable with iptables-restore, which moves rules in one transaction.
+func newAtomicFilterTable(t *testing.T, forwardPolicy string, chains map[string][]string) (*filterTable, *hostfw.Manager) {
+	f, m := newFilterTable(t, forwardPolicy, chains)
+
+	return f, m.WithRestore(f.restore)
+}
+
 func (f *filterTable) run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, strings.Join(append([]string{name}, args...), " "))
 	if args[1] == "-S" {
 		return []byte(f.listing()), nil
 	}
 
-	chain := args[2]
-	before := slices.Clone(f.chains[chain])
-	switch args[1] {
-	case "-A":
-		f.chains[chain] = append(f.chains[chain], strings.Join(args[3:], " "))
-	case "-I":
-		at, err := strconv.Atoi(args[3])
-		if err != nil || at < 1 || at > len(f.chains[chain])+1 {
-			return nil, fmt.Errorf("index of insertion %q too big: %w", args[3], exitError(1))
+	before := f.snapshot()
+	if err := f.apply(args[1:]); err != nil {
+		return nil, err
+	}
+	f.requireLive(before)
+
+	return nil, nil
+}
+
+// restore applies the script's lines in order and checks continuity only once, after the commit, as the kernel would show it.
+func (f *filterTable) restore(_ context.Context, script string) error {
+	f.calls = append(f.calls, "iptables-restore "+script)
+	lines := strings.Split(strings.TrimSpace(script), "\n")
+	if len(lines) < 2 || lines[0] != "*filter" || lines[len(lines)-1] != "COMMIT" {
+		return fmt.Errorf("a script outside *filter ... COMMIT: %q", script)
+	}
+
+	before := f.snapshot()
+	staged := f.snapshot()
+	committed := f.chains
+	f.chains = staged
+	for _, line := range lines[1 : len(lines)-1] {
+		if err := f.apply(strings.Fields(line)); err != nil {
+			f.chains = committed
+
+			return fmt.Errorf("line %q: %w", line, err)
 		}
-		f.chains[chain] = slices.Insert(f.chains[chain], at-1, strings.Join(args[4:], " "))
+	}
+	f.requireLive(before)
+
+	return nil
+}
+
+// apply is one iptables verb, its arguments after -w.
+func (f *filterTable) apply(args []string) error {
+	chain := args[1]
+	switch args[0] {
+	case "-A":
+		f.chains[chain] = append(f.chains[chain], strings.Join(args[2:], " "))
+	case "-I":
+		at, err := strconv.Atoi(args[2])
+		if err != nil || at < 1 || at > len(f.chains[chain])+1 {
+			return fmt.Errorf("index of insertion %q too big: %w", args[2], exitError(1))
+		}
+		f.chains[chain] = slices.Insert(f.chains[chain], at-1, strings.Join(args[3:], " "))
 	case "-D":
-		at := slices.Index(f.chains[chain], strings.Join(args[3:], " "))
+		at := slices.Index(f.chains[chain], strings.Join(args[2:], " "))
 		if at < 0 {
-			return nil, exitError(1)
+			return exitError(1)
 		}
 		f.chains[chain] = slices.Delete(f.chains[chain], at, at+1)
 	case "-C":
-		if !slices.Contains(f.chains[chain], strings.Join(args[3:], " ")) {
-			return nil, exitError(1)
+		if !slices.Contains(f.chains[chain], strings.Join(args[2:], " ")) {
+			return exitError(1)
 		}
 	}
 
-	for _, rule := range []string{inputRule, forwardOut, forwardBack} {
-		if slices.Contains(live(before), rule) && !slices.Contains(live(f.chains[chain]), rule) {
-			f.t.Errorf("%q left %s without %q", f.calls[len(f.calls)-1], chain, rule)
-		}
+	return nil
+}
+
+func (f *filterTable) snapshot() map[string][]string {
+	copied := make(map[string][]string, len(f.chains))
+	for chain, rules := range f.chains {
+		copied[chain] = slices.Clone(rules)
 	}
 
-	return nil, nil
+	return copied
+}
+
+// requireLive fails the test when a change left a chain without a bridge accept a packet could reach before it.
+func (f *filterTable) requireLive(before map[string][]string) {
+	for chain := range before {
+		for _, rule := range []string{inputRule, forwardOut, forwardBack} {
+			if slices.Contains(live(before[chain]), rule) && !slices.Contains(live(f.chains[chain]), rule) {
+				f.t.Errorf("%q left %s without %q", f.calls[len(f.calls)-1], chain, rule)
+			}
+		}
+	}
 }
 
 // live is the rules a packet can reach: those ahead of the first that drops everything.
@@ -329,6 +384,65 @@ func TestEnsureRulesBringsRulesBackFromBehindACatchAll(t *testing.T) {
 		t.Fatalf("EnsureRules: %v", err)
 	}
 	requireChain(t, f, "FORWARD", hostDeny, forwardOut, forwardBack, "-j DROP")
+}
+
+// With iptables-restore, a catch-all between the bridge's rules splits them into a live copy and a shadowed
+// one; the move is one transaction, so the live accept never leaves before its replacement is in.
+func TestEnsureRulesMovesASplitGroupInOneTransaction(t *testing.T) {
+	for name, forward := range map[string][]string{
+		"split":     {forwardOut, hostDeny, "-j DROP", forwardBack},
+		"duplicate": {forwardOut, "-j DROP", forwardOut, forwardBack},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, m := newAtomicFilterTable(t, "ACCEPT", map[string][]string{"INPUT": {inputRule}, "FORWARD": slices.Clone(forward)})
+
+			for range 2 {
+				if err := m.EnsureRules(t.Context(), twoWay); err != nil {
+					t.Fatalf("EnsureRules: %v", err)
+				}
+			}
+			want := []string{forwardOut, forwardBack, "-j DROP"}
+			if name == "split" {
+				want = slices.Insert(want, 0, hostDeny)
+			}
+			requireChain(t, f, "FORWARD", want...)
+			requireChain(t, f, "INPUT", inputRule)
+		})
+	}
+}
+
+// The upgrade from rules an older shard put at the top is one iptables-restore transaction per chain.
+func TestEnsureRulesMovesItsRulesInOneTransaction(t *testing.T) {
+	f, m := newAtomicFilterTable(t, "DROP", map[string][]string{
+		"INPUT":   {inputRule},
+		"FORWARD": {forwardOut, forwardBack, "-j DOCKER-USER", "-j DOCKER-FORWARD"},
+	})
+
+	if err := m.EnsureRules(t.Context(), twoWay); err != nil {
+		t.Fatalf("EnsureRules: %v", err)
+	}
+	requireChain(t, f, "FORWARD", "-j DOCKER-USER", "-j DOCKER-FORWARD", forwardOut, forwardBack)
+	requireCalls2(t, f.calls,
+		"iptables -w -S",
+		"iptables-restore *filter\n"+
+			"-D FORWARD "+forwardOut+"\n"+
+			"-D FORWARD "+forwardBack+"\n"+
+			"-A FORWARD "+forwardOut+"\n"+
+			"-A FORWARD "+forwardBack+"\n"+
+			"COMMIT\n",
+	)
+}
+
+// A transaction iptables-restore refuses changes nothing and says which interface it was for.
+func TestEnsureRulesReturnsARefusedTransaction(t *testing.T) {
+	f, m := newFilterTable(t, "DROP", map[string][]string{"INPUT": {inputRule}, "FORWARD": {forwardOut, forwardBack, hostDeny}})
+	m.WithRestore(func(context.Context, string) error { return errors.New("iptables-restore: line 2 failed") })
+
+	err := m.EnsureRules(t.Context(), twoWay)
+	if err == nil || !strings.Contains(err.Error(), "line 2 failed") {
+		t.Fatalf("EnsureRules = %v, want the refusal", err)
+	}
+	requireChain(t, f, "FORWARD", forwardOut, forwardBack, hostDeny)
 }
 
 func requireCalls2(t *testing.T, calls []string, want ...string) {

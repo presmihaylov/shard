@@ -36,11 +36,17 @@ type Hole struct {
 	Rules  []Rule
 }
 
+// Restore loads an iptables-restore script into the filter table as one change, so no packet meets a
+// state between two of its lines.
+type Restore func(ctx context.Context, script string) error
+
 // Manager drives one host's iptables and firewall-cmd. An empty path is a host without that tool, where every call about it does nothing.
 type Manager struct {
 	run         Run
 	iptables    string
 	firewallCmd string
+	// restore moves the bridge's rules in one transaction; without it they move one command at a time.
+	restore Restore
 }
 
 // New takes the runner and the two binaries as the caller found them.
@@ -48,9 +54,36 @@ func New(run Run, iptables, firewallCmd string) *Manager {
 	return &Manager{run: run, iptables: iptables, firewallCmd: firewallCmd}
 }
 
+// WithRestore makes every move of the bridge's rules one transaction through restore.
+func (m *Manager) WithRestore(restore Restore) *Manager {
+	m.restore = restore
+
+	return m
+}
+
 // Local is this host's Manager, which runs each tool as the caller and finds it on PATH.
 func Local() *Manager {
-	return New(local, found("iptables"), found("firewall-cmd"))
+	m := New(local, found("iptables"), found("firewall-cmd"))
+	if restore := found("iptables-restore"); restore != "" && m.iptables != "" {
+		m.restore = func(ctx context.Context, script string) error { return localRestore(ctx, restore, script) }
+	}
+
+	return m
+}
+
+// localRestore adds the script's lines to the rules the table holds, --noflush keeping every other rule.
+func localRestore(ctx context.Context, name, script string) error {
+	var stderr bytes.Buffer
+
+	cmd := exec.CommandContext(ctx, name, "-w", "--noflush")
+	cmd.Stdin = strings.NewReader(script)
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = waitDelay
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s -w --noflush: %w: %s", filepath.Base(name), err, strings.TrimSpace(stderr.String()))
+	}
+
+	return nil
 }
 
 func found(name string) string {
@@ -175,9 +208,13 @@ func (m *Manager) place(ctx context.Context, hole Hole, chain string, listed [][
 	if err != nil || settled {
 		return err
 	}
+	if m.restore != nil {
+		return m.moveAtOnce(ctx, hole, chain, rules, listed, ours, end)
+	}
 
-	// A copy behind the catch-all carries nothing, so the old copies go first; otherwise the new ones go in
-	// first, ahead of the old ones' delete, so the bridge is never shut.
+	// Without iptables-restore: a copy behind the catch-all carries nothing, so the old copies go first, which
+	// shuts a copy still ahead of it until its replacement is in; otherwise the new ones go in first, ahead of
+	// the old ones' delete, so the bridge is never shut.
 	if len(ours) != 0 && ours[len(ours)-1] >= end {
 		if err := m.drop(ctx, hole.Marker, listed, ours); err != nil {
 			return err
@@ -200,6 +237,36 @@ func (m *Manager) place(ctx context.Context, hole Hole, chain string, listed [][
 }
 
 // settled is whether the chain holds exactly the hole's rules, as the last ones before its end, the host's own all ahead of them.
+// moveAtOnce drops every copy of the bridge's rules and puts them in just ahead of end, in one
+// transaction: an accept a packet still reaches stays until its replacement is in. -D drops the first
+// copy that matches, so one line per copy drops them all, before the inserts add theirs.
+func (m *Manager) moveAtOnce(ctx context.Context, hole Hole, chain string, rules []Rule, listed [][]string, ours []int, end int) error {
+	var b strings.Builder
+	b.WriteString("*filter\n")
+	ahead := 0
+	for _, at := range ours {
+		fmt.Fprintf(&b, "-D %s\n", strings.Join(listed[at][1:], " "))
+		if at < end {
+			ahead++
+		}
+	}
+	for i, rule := range rules {
+		args := strings.Join(rule.args(hole.Marker), " ")
+		if end == len(listed) {
+			fmt.Fprintf(&b, "-A %s %s\n", rule.Chain, args)
+
+			continue
+		}
+		fmt.Fprintf(&b, "-I %s %d %s\n", rule.Chain, end-ahead+i+1, args)
+	}
+	b.WriteString("COMMIT\n")
+	if err := m.restore(ctx, b.String()); err != nil {
+		return fmt.Errorf("let %s through the %s chain: %w", hole.Interface, chain, err)
+	}
+
+	return nil
+}
+
 func (m *Manager) settled(ctx context.Context, hole Hole, rules []Rule, listed [][]string, ours []int, end int) (bool, error) {
 	if len(ours) != len(rules) {
 		return false, nil
