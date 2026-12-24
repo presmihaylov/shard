@@ -153,7 +153,9 @@ func Run(ctx context.Context, cfg Config) error {
 	// One registry, shared before any task runs, so process.Daemon reports the state supervise keeps.
 	d.states = dmn.states
 	// The background creates end under the locks, so no daemon on another root renders the host while one rolls back.
-	return dmn.WithReconciler(reconciler{deps: d, lifecycle: life}).WithDrain(life.wait).Run(ctx)
+	err = dmn.WithReconciler(reconciler{deps: d, lifecycle: life}).WithDrain(life.wait).Run(ctx)
+
+	return errors.Join(err, d.ports.release())
 }
 
 // reconciler checks the records against the substrate at start. An empty root needs no provider, so a
@@ -164,6 +166,9 @@ type reconciler struct {
 }
 
 func (r reconciler) Reconcile(ctx context.Context, report func(string)) error {
+	if err := r.deps.holdPorts(); err != nil {
+		return err
+	}
 	// Under the lock every exec scratch under the root is the last daemon's, and its drivers died with it.
 	if err := sweepExecs(filepath.Join(r.deps.cfg.Root, execDir), report); err != nil {
 		return err
