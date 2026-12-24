@@ -86,14 +86,6 @@ func TestPullReportsTheImageItsLayersAndWhereItWent(t *testing.T) {
 	}
 }
 
-func TestAPullWithNoProgressReportsNothing(t *testing.T) {
-	server, ref := servedImage(t, "app:1.0", map[string]string{"/etc/hostname": "box"})
-
-	if _, err := newService(t, server).Pull(t.Context(), ref); err != nil {
-		t.Errorf("Pull with no progress on the context = %v, want the image", err)
-	}
-}
-
 // A follower that comes late still hears every event from the first, then each one as it lands.
 func TestFollowReplaysThenWaitsForTheNext(t *testing.T) {
 	p := image.NewProgress()

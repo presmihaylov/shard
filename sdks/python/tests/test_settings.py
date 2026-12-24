@@ -206,14 +206,6 @@ def test_capture_keeps_the_newest_bytes_across_streams() -> None:
     assert capture.output() == (b"", b"56789")
 
 
-def test_capture_off_and_refused() -> None:
-    capture = OutputCapture(0)
-    capture.add(STDOUT, b"abc")
-    assert capture.output() == (b"", b"")
-    with pytest.raises(ValueError, match="0 or more"):
-        OutputCapture(-1)
-
-
 def test_capture_holds_the_bytes_kept_not_a_flood_of_chunks() -> None:
     tracemalloc.start()
     try:

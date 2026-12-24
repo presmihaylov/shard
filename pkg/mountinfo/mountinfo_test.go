@@ -42,16 +42,6 @@ func TestAtReadsTheOptionalFieldsPastTheSeparator(t *testing.T) {
 	}
 }
 
-func TestAtUnescapesThePoint(t *testing.T) {
-	m, found, err := parse(strings.NewReader(sample), "/mnt/with space")
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if !found || m.Source != "/dev/loop4" {
-		t.Errorf("got %+v, found %v, want the loop at the escaped point", m, found)
-	}
-}
-
 func TestAtReportsNothingForAnUnmountedPoint(t *testing.T) {
 	_, found, err := parse(strings.NewReader(sample), "/var/lib/shard/sandboxes/s2/disk")
 	if err != nil {

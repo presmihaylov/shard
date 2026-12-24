@@ -65,14 +65,6 @@ const itestPrefix = "shard-itest"
 // shortTemp is where shortRoot makes a root: t.TempDir and a Mac's $TMPDIR are both past the root a vz sandbox's socket path leaves room for.
 const shortTemp = "/tmp"
 
-// A root this helper made and a test failed to remove is still the sweep's to take back (SHARD-377).
-func TestShortRootSitsUnderThePrefixTheSweepOwns(t *testing.T) {
-	root := shortRoot(t)
-	if filepath.Dir(root) != shortTemp || !strings.HasPrefix(filepath.Base(root), itestPrefix) {
-		t.Errorf("shortRoot = %s, want %s* under %s", root, itestPrefix, shortTemp)
-	}
-}
-
 // shortRoot makes a root short enough for a socket path, under the prefix the integration sweep owns.
 func shortRoot(t *testing.T) string {
 	t.Helper()

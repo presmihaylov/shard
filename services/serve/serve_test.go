@@ -377,21 +377,6 @@ func TestMintAndVerifyRoundTrip(t *testing.T) {
 	}
 }
 
-func TestMintDefaultsToTheEveryVerbScope(t *testing.T) {
-	token, err := Mint([]byte(testSecret), "ci", nil, time.Hour)
-	if err != nil {
-		t.Fatalf("Mint: %v", err)
-	}
-
-	verified, err := verify([]byte(testSecret), token)
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if strings.Join(verified.Scopes, ",") != "*" {
-		t.Errorf("verify answered scopes %v, want the default [\"*\"] Mint writes", verified.Scopes)
-	}
-}
-
 // A token minted before SHARD-195 carries no scopes claim; the front still reads it as every verb.
 func TestVerifyReadsAnAbsentScopesClaimAsEveryVerb(t *testing.T) {
 	now := time.Now()

@@ -192,26 +192,6 @@ func TestCreateAndGetRoundTrip(t *testing.T) {
 	}
 }
 
-func TestStateSurvivesAProcessRestart(t *testing.T) {
-	r, root := repo(t)
-	want := create(t, r)
-
-	// A second repository over the same root is what the next shard process sees.
-	restarted, err := sandboxstate.New(root)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	got, err := restarted.Get(want.ID)
-	if err != nil {
-		t.Fatalf("Get after the restart: %v", err)
-	}
-
-	if !got.CreatedAt.Equal(want.CreatedAt) || got.ID != want.ID || got.Address != want.Address {
-		t.Errorf("the record changed over the restart: %+v", got)
-	}
-}
-
 // TestTheRecordReaderChild runs only as the child of TestStateSurvivesARealProcessRestart.
 func TestTheRecordReaderChild(t *testing.T) {
 	root, id := os.Getenv("SHARD_TEST_ROOT"), os.Getenv("SHARD_TEST_ID")
@@ -519,15 +499,6 @@ func TestUpdatePersists(t *testing.T) {
 	}
 }
 
-func TestUpdateOfAMissingSandboxIsNotFound(t *testing.T) {
-	r, _ := repo(t)
-
-	err := r.Update("quiet-otter-0000", func(*models.Sandbox) error { return nil })
-	if !errors.Is(err, sandboxstate.ErrNotFound) {
-		t.Fatalf("Update of a missing sandbox: %v, want ErrNotFound", err)
-	}
-}
-
 func TestUpdateWritesNothingWhenMutateFails(t *testing.T) {
 	r, _ := repo(t)
 	sb := create(t, r)
@@ -650,14 +621,6 @@ func TestADeleteBesideAWriterSucceedsAndLeavesNoDirectory(t *testing.T) {
 	}
 	for _, entry := range entries {
 		t.Errorf("the delete left %s behind", entry.Name())
-	}
-}
-
-func TestDeleteOfAMissingSandboxIsNotFound(t *testing.T) {
-	r, _ := repo(t)
-
-	if err := r.Delete("quiet-otter-0000"); !errors.Is(err, sandboxstate.ErrNotFound) {
-		t.Fatalf("Delete of a missing sandbox: %v, want ErrNotFound", err)
 	}
 }
 

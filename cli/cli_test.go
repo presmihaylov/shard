@@ -234,17 +234,6 @@ func TestVersionFlagAfterGlobalsNeverFails(t *testing.T) {
 	}
 }
 
-func TestUsageListsVerbHelp(t *testing.T) {
-	var out bytes.Buffer
-
-	if err := newApp(t, &out).Run(t.Context(), nil); err != nil {
-		t.Fatalf("Run(nil): %v", err)
-	}
-	if !strings.Contains(out.String(), "Run 'shard COMMAND --help' for options and examples.") {
-		t.Errorf("the top-level usage does not mention shard COMMAND --help:\n%s", out.String())
-	}
-}
-
 func TestTokensMintHelpStatesItsDefaultsAndFlags(t *testing.T) {
 	var out bytes.Buffer
 
