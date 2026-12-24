@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -1423,11 +1424,15 @@ func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
 		owned    bool
 		rewrite  bool
 		backedUp bool
+		service  string
 	}{
 		"the old line":         {held: old, owned: true, rewrite: true},
 		"an admin's own lines": {held: old + "/var/log/other.log  root:wheel 644 3 100 * -\n", owned: true, rewrite: true, backedUp: true},
 		"already current":      {held: newsyslogText("u"), owned: true},
 		"not setup's file":     {held: old},
+		// Alice installed the service and u runs the upgrade: the line keeps naming the account the daemon runs as.
+		"another admin's service":     {held: strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice"), owned: true, rewrite: true, service: "alice"},
+		"a service that names no one": {held: old, owned: true, service: "-"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1443,6 +1448,12 @@ func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
 			}
 			f.installed(t, m)
 			f.write(t, newsyslog, c.held)
+			service := cmp.Or(c.service, "u")
+			plist := launchdPlistText(service)
+			if service == "-" {
+				plist = "<plist><dict></dict></plist>"
+			}
+			f.write(t, launchdPlist, plist)
 			h := f.host(rs)
 			h.OS, h.Arch = "darwin", "arm64"
 			ui := confirming(true)
@@ -1452,7 +1463,7 @@ func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
 			}
 			want := c.held
 			if c.rewrite {
-				want = newsyslogText("u")
+				want = newsyslogText(service)
 			}
 			if got, _ := f.read(t, newsyslog); got != want {
 				t.Errorf("%s holds %q, want %q", newsyslog, got, want)
@@ -1476,5 +1487,84 @@ func TestUpgradeRewritesTheMacRotationFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// macInstall is a current VZ install on a Mac whose service runs as u, with the vz files the daemon wrote, so only the rotation file can be wrong.
+func macInstall(t *testing.T, f *fakeHost, rs *releaseServer, held string) (Host, Manifest) {
+	t.Helper()
+	m := Manifest{Version: "v0.2.0", Provider: VZ, StartAtBoot: true, Files: []Owned{
+		{Path: "/usr/local/bin/shard", Kind: KindBinary},
+		{Path: launchdPlist, Kind: KindService},
+		{Path: newsyslog, Kind: KindConfig},
+	}}
+	f.installed(t, m)
+	f.write(t, launchdPlist, launchdPlistText("u"))
+	f.write(t, newsyslog, held)
+	h := f.host(rs)
+	h.OS, h.Arch, h.Env = "darwin", "arm64", func(string) string { return "u" }
+	runtime, err := runtimeFiles(h, VZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range runtime {
+		f.write(t, p, "x")
+	}
+
+	return h, m
+}
+
+// v0.1.21's own upgrade records the new version and keeps the old file: repair finds it and replaces it alone, and an upgrade that is up to date points there.
+func TestRepairReplacesTheOldMacRotationFile(t *testing.T) {
+	old := strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u")
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, nil, old)
+	ui := confirming(true)
+
+	if err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("repair: %v", err)
+	}
+	said(t, ui, rotationChange{}.problem(), "  Update the log rotation file")
+	if got, _ := f.read(t, newsyslog); got != newsyslogText("u") {
+		t.Errorf("%s holds %q, want the current file", newsyslog, got)
+	}
+	if slices.Contains(ui.printed, "  "+verifyDaemonTitle) {
+		t.Errorf("repair runs the install steps again for the rotation file alone: %q", ui.printed)
+	}
+	if again := (&fakeUI{}); (&Setup{Host: h, UI: again}).repair(t.Context(), m, ServiceActive, "") != nil || !slices.Contains(again.printed, "✓ No problems found") {
+		t.Errorf("a second repair still finds a problem: %q", again.printed)
+	}
+}
+
+func TestAnUpToDateUpgradePointsToRepairForTheOldMacRotationFile(t *testing.T) {
+	rs := newReleaseServer(t)
+	rs.add("v0.2.0", false, false, true, map[string]string{"shard-darwin-arm64": "#!/bin/sh\necho client v0.2.0\n"})
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, rs, strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u"))
+	ui := &fakeUI{}
+
+	if err := (&Setup{Host: h, UI: ui}).upgrade(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	said(t, ui, "Up to date: shard v0.2.0.", "Run shard setup again and choose to check or repair the installation.")
+}
+
+// An edit made while the review waits is never overwritten: the rewrite checks the file against what the review showed.
+func TestTheRotationRewriteStopsIfTheFileChangedAfterTheReview(t *testing.T) {
+	f := newFakeHost(t)
+	h, m := macInstall(t, f, nil, strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "u"))
+	c, err := planRotation(h, m)
+	if err != nil || !c.rewrite || c.backup {
+		t.Fatalf("plan = %+v, %v; want a rewrite without a copy", c, err)
+	}
+	edited := c.held + "/var/log/other.log  root:wheel 644 3 100 * -\n"
+	f.write(t, newsyslog, edited)
+
+	var p *Problem
+	if err := rewriteRotation(t.Context(), h, c, rotationBackup(time.Now())); !errors.As(err, &p) {
+		t.Fatalf("rewrite = %v, want a Problem", err)
+	}
+	if got, _ := f.read(t, newsyslog); got != edited {
+		t.Errorf("%s holds %q, want the edit kept", newsyslog, got)
 	}
 }

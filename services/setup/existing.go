@@ -181,13 +181,31 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 		problems = append(problems, apiProblems...)
 	}
 
+	// An upgrade run by a CLI from before the rotation step records the new version and keeps the old file, so repair moves it over too.
+	rotation, err := planRotation(s.Host, m)
+	if err != nil {
+		return err
+	}
+	if rotation.rewrite {
+		problems = append(problems, rotation.problem())
+	}
+	backup := rotationBackup(time.Now())
+
 	if len(problems) == 0 {
 		return s.UI.Print("✓ No problems found", "", "Installed correctly: shard "+m.Version+" with "+providerTitle(m.Provider)+".")
 	}
 
-	steps, err := s.localSteps(ctx, l)
-	if err != nil {
-		return err
+	var steps []Step
+	if rotation.rewrite {
+		steps = append(steps, Step{Title: "Update the log rotation file", Do: func(ctx context.Context) error { return rewriteRotation(ctx, s.Host, rotation, backup) }})
+	}
+	// The rotation file alone needs only its own step; anything else runs the install steps again.
+	if len(problems) > 1 || !rotation.rewrite {
+		local, err := s.localSteps(ctx, l)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, local...)
 	}
 	// A running daemon built its provider already, and puts the runtime files back only when it builds it again; it gives a new shard group its socket only at a start too.
 	if (len(runtime) > 0 || account) && service == ServiceActive {
@@ -205,6 +223,7 @@ func (s *Setup) repair(ctx context.Context, m Manifest, service ServiceState, re
 	for _, st := range steps {
 		lines = append(lines, "  "+st.Title)
 	}
+	lines = append(lines, rotationReview(rotation, backup)...)
 	if removal != "" {
 		lines = append(lines, "", "Then setup will:", removal)
 	}
@@ -364,6 +383,14 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	}
 	latest, _ := stableVersion(rel.Tag)
 	if installed, ok := stableVersion(m.Version); ok && !newer(latest, installed) {
+		// An older CLI's upgrade can record this version without the rotation step it lacked, so point to repair, which has it.
+		rotation, err := planRotation(h, m)
+		if err != nil {
+			return err
+		}
+		if rotation.rewrite {
+			return s.UI.Print("", "Up to date: shard "+m.Version+".", rotation.problem(), "Run shard setup again and choose to check or repair the installation.")
+		}
 		return s.UI.Print("", "Up to date: shard "+m.Version+".")
 	}
 	// Refused before any file is replaced, so the daemon that runs keeps the runsc it works with.
@@ -416,9 +443,7 @@ func (s *Setup) upgrade(ctx context.Context, m Manifest, service ServiceState, r
 	if rotation.rewrite {
 		lines = append(lines, "  "+newsyslog)
 	}
-	if rotation.backup {
-		lines = append(lines, "    It holds lines setup did not write. Setup keeps a copy at "+backup+".")
-	}
+	lines = append(lines, rotationReview(rotation, backup)...)
 	if removal != "" {
 		lines = append(lines, "", "Then setup will:", removal)
 	}
