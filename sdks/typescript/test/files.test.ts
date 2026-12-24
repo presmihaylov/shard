@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, test } from "node:test";
 import { pack, unpack } from "../src/archive.js";
-import { NotFoundError, ProtocolError, UnknownLengthError } from "../src/errors.js";
+import { NotFoundError, ProtocolError, ResponseTooLargeError, UnknownLengthError } from "../src/errors.js";
 import { Files } from "../src/files.js";
 import { Transport } from "../src/transport.js";
 import { FakeDaemon, type Answer, type Request } from "./helpers/daemon.js";
@@ -135,6 +135,25 @@ test("a download lands the file whole, at the sandbox's mode, through a temp nam
   assert.equal(await fs.readFile(local, "utf8"), "hello");
   assert.equal((await fs.stat(local)).mode & 0o777, 0o600);
   assert.deepEqual(await fs.readdir(dir), ["out.txt"]);
+});
+
+test("a read or a list past maxResponseBytes throws, and a stat or a download of the same file does not", async () => {
+  const bounded = new Transport({ baseUrl: daemon.url, apiKey: "test-key", ca: undefined, maxResponseBytes: 4 });
+  const small = new Files(bounded, "sb_1");
+  try {
+    routes.set(`GET ${files}`, () => ({ status: 200, raw: "hello", headers: stat() }));
+    routes.set("GET /v0/sandboxes/sb_1/ls", () => ({ status: 200, json: { entries: [] } }));
+    await assert.rejects(small.read("/srv/a.txt"), ResponseTooLargeError);
+    await assert.rejects(small.list("/srv"), ResponseTooLargeError);
+    // A HEAD declares the length of the body it leaves out.
+    routes.set(`HEAD ${files}`, () => ({ status: 200, headers: { ...stat(), "content-length": "5" } }));
+    assert.equal((await small.stat("/srv/a.txt")).type, "file");
+    const local = path.join(dir, "out.txt");
+    await small.download("/srv/a.txt", local);
+    assert.equal(await fs.readFile(local, "utf8"), "hello");
+  } finally {
+    bounded.close();
+  }
 });
 
 test("a download with no stat lands nothing", async () => {

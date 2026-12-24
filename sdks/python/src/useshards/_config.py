@@ -14,6 +14,8 @@ from .errors import ConfigurationError
 REMOTE_ENV = "SHARD_REMOTE"
 API_KEY_ENV = "SHARD_API_KEY"
 CA_FILE_ENV = "SHARD_CA_FILE"
+# The most an answer read whole may hold; a download streams to disk and is not bound by it.
+DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 # The CLI's line for an http remote, less the "Warning: " that Python's UserWarning label already prints.
 PLAIN_WARNING = (
     "HTTP does not encrypt this connection. Use it only on localhost or through a trusted encrypted network."
@@ -28,6 +30,7 @@ class Settings:
     base_url: str
     api_key: str
     verify: ssl.SSLContext | bool
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
 
     def __repr__(self) -> str:
         return f"Settings(base_url={self.base_url!r})"
@@ -43,13 +46,18 @@ def resolve(
     api_key: str | None,
     ca_file: StrPath | None,
     env: Mapping[str, str] | None = None,
+    *,
+    max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
 ) -> Settings:
     environ = os.environ if env is None else env
     base_url = _base_url(remote, environ)
+    if isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int) or max_response_bytes < 1:
+        raise ConfigurationError("max_response_bytes must be a whole number of 1 or more")
     return Settings(
         base_url=base_url,
         api_key=_api_key(api_key, environ),
         verify=_verify(ca_file, environ, base_url),
+        max_response_bytes=max_response_bytes,
     )
 
 

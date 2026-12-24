@@ -10,7 +10,7 @@ from types import TracebackType
 from typing import Self
 
 from .. import _types
-from .._config import PLAIN_WARNING, StrPath, resolve
+from .._config import DEFAULT_MAX_RESPONSE_BYTES, PLAIN_WARNING, StrPath, resolve
 from .._generated import models
 from .._generated.api.meta import get_capabilities, get_version
 from .._generated.api.policies import get_policy, list_policies, put_policy, remove_policy
@@ -52,7 +52,8 @@ SandboxRef = Sandbox | str
 
 
 class Shard:
-    """A client of one shard daemon. remote and api_key default to SHARD_REMOTE and SHARD_API_KEY."""
+    """A client of one shard daemon. remote and api_key default to SHARD_REMOTE and SHARD_API_KEY. max_response_bytes
+    bounds an answer read whole into memory, as files.read, and past it a call raises ResponseTooLargeError."""
 
     def __init__(
         self,
@@ -61,8 +62,9 @@ class Shard:
         *,
         ca_file: StrPath | None = None,
         timeout: float | None = DEFAULT_TIMEOUT,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
-        settings = resolve(remote, api_key, ca_file)
+        settings = resolve(remote, api_key, ca_file, max_response_bytes=max_response_bytes)
         if settings.plain:
             warnings.warn(PLAIN_WARNING, stacklevel=2)
         self._transport = Transport(settings, timeout)

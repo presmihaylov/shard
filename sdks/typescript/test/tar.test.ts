@@ -145,18 +145,33 @@ test("a header after one zero block is refused", async () => {
   await assert.rejects(read(archive), (err) => err instanceof ProtocolError && /after a zero block/.test(err.message));
 });
 
-test("a name with a NUL in a PAX path is refused", async () => {
-  const record = (key: string, value: string): string => {
-    const body = ` ${key}=${value}\n`;
-    let length = body.length + 1;
-    while (`${length}${body}`.length !== length) {
-      length++;
-    }
+function record(key: string, value: string): string {
+  const body = ` ${key}=${value}\n`;
+  let length = body.length + 1;
+  while (`${length}${body}`.length !== length) {
+    length++;
+  }
 
-    return `${length}${body}`;
-  };
+  return `${length}${body}`;
+}
+
+test("a name with a NUL in a PAX path is refused", async () => {
   const archive = Buffer.concat([file("pax", record("path", "a\0b"), { type: "x" }), file("a", "x"), tar.end]);
   await assert.rejects(read(archive), (err) => err instanceof ProtocolError && /NUL/.test(err.message));
+});
+
+test("extended headers past 1 MiB for one entry are refused, though each is under it", async () => {
+  const pax = file("pax", record("comment", "c".repeat(600 * 1024)), { type: "x" });
+  const stacked = Buffer.concat([pax, pax, file("a", "x"), tar.end]);
+  await assert.rejects(read(stacked), (err) => err instanceof ProtocolError && /more than 1048576 bytes of extended headers for one entry/.test(err.message));
+  const spread = Buffer.concat([pax, file("a", "x"), pax, file("b", "y", { name: "b" }), tar.end]);
+  assert.deepEqual(
+    (await read(spread)).map(({ header, data }) => [header.name, data]),
+    [
+      ["a", "x"],
+      ["b", "y"],
+    ],
+  );
 });
 
 test("padding fills an entry to a whole block", () => {

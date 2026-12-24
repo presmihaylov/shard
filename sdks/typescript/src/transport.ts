@@ -3,8 +3,8 @@ import * as http from "node:http";
 import * as https from "node:https";
 import { Readable, type Duplex, pipeline } from "node:stream";
 import createClient, { type Client } from "openapi-fetch";
-import type { Settings } from "./config.js";
-import { ProtocolError, ShardConnectionError, apiError, statusError } from "./errors.js";
+import { defaultMaxResponseBytes, type Settings } from "./config.js";
+import { ProtocolError, ResponseTooLargeError, ShardConnectionError, apiError, statusError } from "./errors.js";
 import type { paths } from "./generated/schema.js";
 import { version } from "./version.js";
 
@@ -58,14 +58,16 @@ export class Transport {
   /** waiting is the fetch a call passes to api when it waits on the guest, so no bound cuts it. */
   readonly waiting: Fetch;
   private readonly base: URL;
+  private readonly maxResponseBytes: number;
   // ES private fields, so no print of any handle reaches the key, nor the pooled sockets that hold its header.
   readonly #agent: http.Agent;
   readonly #authorization: string;
 
   constructor(
-    settings: Pick<Settings, "baseUrl" | "apiKey" | "ca">,
+    settings: Pick<Settings, "baseUrl" | "apiKey" | "ca"> & Partial<Pick<Settings, "maxResponseBytes">>,
     private readonly timeoutMs = defaultTimeoutMs,
   ) {
+    this.maxResponseBytes = settings.maxResponseBytes ?? defaultMaxResponseBytes;
     this.#authorization = `Bearer ${settings.apiKey}`;
     this.base = new URL(settings.baseUrl);
     this.#agent =
@@ -96,11 +98,11 @@ export class Transport {
     };
   }
 
-  /** fetch answers a 2xx with its whole body. */
+  /** fetch answers a 2xx with its whole body, of at most maxResponseBytes. */
   async fetch(method: string, path: string, options: SendOptions = {}): Promise<Answer> {
     const what = `${method} ${path}`;
     const res = await this.send(method, path, options);
-    const body = await read(res, what, options.signal);
+    const body = await this.read(res, method, what, options.signal);
     const status = res.statusCode ?? 0;
     if (!ok(status)) {
       throw apiError(status, body);
@@ -115,7 +117,7 @@ export class Transport {
     const res = await this.send(method, path, options);
     const status = res.statusCode ?? 0;
     if (!ok(status)) {
-      throw apiError(status, await read(res, what, options.signal));
+      throw apiError(status, await this.read(res, method, what, options.signal));
     }
 
     return { headers: res.headers, body: stream(res, what, options.signal), cancel: () => res.destroy() };
@@ -124,7 +126,7 @@ export class Transport {
   /** head answers a 2xx's headers; a refusal to a HEAD has no body, so what names the request in its error. */
   async head(path: string, what: string, options: CallOptions = {}): Promise<http.IncomingHttpHeaders> {
     const res = await this.send("HEAD", path, options);
-    await read(res, `HEAD ${path}`, options.signal);
+    await this.read(res, "HEAD", `HEAD ${path}`, options.signal);
     const status = res.statusCode ?? 0;
     if (!ok(status)) {
       throw statusError(status, `the daemon answered ${status} to ${what}`);
@@ -147,7 +149,7 @@ export class Transport {
         resolve({ socket, head, headers: res.headers });
       });
       req.on("response", (res) => {
-        read(res, what, signal).then((bytes) => reject(apiError(res.statusCode ?? 0, bytes)), reject);
+        this.read(res, "GET", what, signal).then((bytes) => reject(apiError(res.statusCode ?? 0, bytes)), reject);
       });
       req.on("error", (err) => reject(failed(what, err, signal)));
       req.end();
@@ -156,6 +158,40 @@ export class Transport {
 
   close(): void {
     this.#agent.destroy();
+  }
+
+  /** read answers a whole body, and lets go of the connection once it runs past maxResponseBytes, so a sandbox cannot grow this process. */
+  private read(res: http.IncomingMessage, method: string, what: string, signal: AbortSignal | undefined): Promise<Buffer> {
+    const limit = this.maxResponseBytes;
+
+    return new Promise((resolve, reject) => {
+      const refuse = (): void => {
+        reject(new ResponseTooLargeError(what, limit));
+        res.destroy();
+      };
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > limit) {
+          refuse();
+
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => resolve(Buffer.concat(chunks)));
+      res.on("error", (err) => reject(cut(what, err, signal)));
+      res.on("close", () => {
+        if (!res.complete) {
+          reject(cut(what, undefined, signal));
+        }
+      });
+      // A length the daemon declares up front is refused before a byte of it is read; a HEAD's names a body it never sends.
+      if (method !== "HEAD" && Number(res.headers["content-length"] ?? 0) > limit) {
+        refuse();
+      }
+    });
   }
 
   /** send resolves on the response, whatever its status; a body source that fails rejects with its own error. */
@@ -280,18 +316,4 @@ async function* stream(res: http.IncomingMessage, what: string, signal: AbortSig
   if (!res.complete) {
     throw cut(what, undefined, signal);
   }
-}
-
-function read(res: http.IncomingMessage, what: string, signal: AbortSignal | undefined): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    res.on("data", (chunk: Buffer) => chunks.push(chunk));
-    res.on("end", () => resolve(Buffer.concat(chunks)));
-    res.on("error", (err) => reject(cut(what, err, signal)));
-    res.on("close", () => {
-      if (!res.complete) {
-        reject(cut(what, undefined, signal));
-      }
-    });
-  });
 }

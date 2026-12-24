@@ -20,6 +20,16 @@ from .errors import ProtocolError, UnsafeArchiveError
 MAX_BYTES = 64 << 30
 MAX_ENTRIES = 1 << 20
 _CHUNK = 1 << 20
+# The extended headers one entry may carry, which tarfile reads whole into memory before the entry.
+_META_BYTES = 1 << 20
+_META_HEADERS = 16
+_META_TYPES = (
+    tarfile.XHDTYPE,
+    tarfile.XGLTYPE,
+    tarfile.SOLARIS_XHDTYPE,
+    tarfile.GNUTYPE_LONGNAME,
+    tarfile.GNUTYPE_LONGLINK,
+)
 _CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
 _DRIVE = re.compile(r"[A-Za-z]:")
 
@@ -68,11 +78,15 @@ class _Unpacker:
 
     def _entries(self, source: IO[bytes]) -> None:
         try:
-            with tarfile.open(fileobj=source, mode="r|") as tar:
-                for count, member in enumerate(tar):
+            with _Tar.open(fileobj=source, mode="r|", tarinfo=_Info) as tar:
+                count = 0
+                while (member := tar.next()) is not None:
                     if count >= MAX_ENTRIES:
                         raise UnsafeArchiveError(member.name, f"the archive runs past {MAX_ENTRIES} entries")
+                    count += 1
                     self._entry(tar, member)
+                    # tarfile keeps every entry it read, which a tar read once in order never looks at again.
+                    tar.members.clear()
         except tarfile.TarError as e:
             raise ProtocolError(f"the sandbox sent a tar the SDK cannot read: {e}") from e
 
@@ -224,6 +238,41 @@ class _Unpacker:
                 refused.append(e)
         self.links = []
         return refused
+
+
+class _Tar(tarfile.TarFile):
+    """Counts the extended headers of the entry being read, and of the whole tar for global ones."""
+
+    members: list[tarfile.TarInfo]
+    meta_bytes = 0
+    meta_headers = 0
+    global_bytes = 0
+
+    def bound(self, info: tarfile.TarInfo) -> None:
+        if info.type == tarfile.GNUTYPE_SPARSE:
+            raise UnsafeArchiveError(info.name, "a GNU sparse file, which an unpack does not make")
+        if info.type not in _META_TYPES:
+            self.meta_bytes = self.meta_headers = 0
+            return
+        self.meta_bytes += info.size
+        self.meta_headers += 1
+        if info.type == tarfile.XGLTYPE:
+            self.global_bytes += info.size
+        if self.meta_bytes > _META_BYTES or self.global_bytes > _META_BYTES or self.meta_headers > _META_HEADERS:
+            raise ProtocolError(
+                f"the sandbox sent a tar with more than {_META_BYTES} bytes or {_META_HEADERS} extended headers "
+                "for one entry"
+            )
+
+
+class _Info(tarfile.TarInfo):
+    """Refuses extended headers past their bound before tarfile reads them into memory."""
+
+    def _proc_member(self, tar: _Tar) -> tarfile.TarInfo:
+        tar.bound(self)
+        # tarfile calls this private hook for each header it reads, and the stub leaves it out.
+        info: tarfile.TarInfo = super()._proc_member(tar)  # type: ignore[misc]
+        return info
 
 
 def _hostile(name: str, flavour: ModuleType = os.path) -> str | None:
