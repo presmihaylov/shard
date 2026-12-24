@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -180,8 +181,9 @@ func TestALayerWhoseRootACLCannotBeWrittenStaysMarkedShifted(t *testing.T) {
 	immutable(t, upper, true)
 
 	b := Bundle{Upper: upper, Userns: sysboxNS}
-	if err := b.unshiftLayer(); err == nil {
-		t.Fatal("an immutable root took the unshift")
+	// The ACL has to be what failed: an immutable root refuses the chown too, so a chown that came first would end here as well.
+	if err := b.unshiftLayer(); err == nil || !strings.Contains(err.Error(), "write "+accessACL) {
+		t.Fatalf("unshiftLayer over an immutable root: %v, want the ACL write refused", err)
 	}
 	immutable(t, upper, false)
 	if shift, err := b.layerShift(); err != nil || shift.Size == 0 {
