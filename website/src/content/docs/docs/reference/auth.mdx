@@ -150,7 +150,7 @@ shard tokens revoke --name ci
 
 - **Created on first use:** the first `shard serve` or `shard tokens mint` that finds no key at the default path creates one: 32 random bytes, written as 64 hex characters. `tokens list` and `tokens revoke` never create a key.
 - **Never rotated:** nothing rotates or replaces the key after that.
-- **Refused keys:** shard refuses a key file that is empty, that holds fewer than 32 bytes, or that everyone on the host can read, write or execute. The error names the path.
+- **Refused keys:** shard refuses a key file that is empty, that holds fewer than 32 bytes, that everyone on the host can read, write or execute, that its group can write, or that belongs to a user other than root or the one running the command. The ledger gets the same mode and owner checks. The error names the path.
 - **A key outside the root:** `--signing-key-file` names one. The file must exist, because `serve` and the `tokens` commands never create a named file. `openssl rand -hex 32` prints a key that passes.
 - **The same files everywhere:** give `shard serve` and the `mint`, `list` and `revoke` commands the same `--root` and `--signing-key-file`, so that the tokens you mint land in the ledger that `shard serve` reads.
 - **Replacing the key:** `shard serve` reads the key once, when it starts. When you replace the key, restart `shard serve`, and every token signed with the old key stops working.

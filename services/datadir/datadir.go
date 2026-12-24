@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/presmihaylov/shard/pkg/mountinfo"
@@ -93,6 +95,9 @@ func ensure(ctx context.Context, cfg Config, h host) (err error) {
 	}
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", cfg.Dir, err)
+	}
+	if err := checkImagePlace(ImagePath(cfg.Dir)); err != nil {
+		return err
 	}
 	// The bootstrap runs before daemon.lock, so this lock, a sibling on the parent filesystem, is what keeps two starts from formatting over each other.
 	lock, err := h.lock(ImagePath(cfg.Dir) + ".lock")
@@ -295,6 +300,47 @@ func provision(ctx context.Context, cfg Config, h host, capacity int64) error {
 	logger.Printf("data dir %s is the xfs image at %s, with reflink", cfg.Dir, image)
 
 	return nil
+}
+
+// checkImagePlace refuses an image root would mount that another user could have planted or could swap: in a directory they own or can write without the sticky bit, or one they own or can write.
+func checkImagePlace(image string) error {
+	dir := filepath.Dir(image)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("check %s, which holds the data image: %w", dir, err)
+	}
+	if !ownedHere(info) {
+		return fmt.Errorf("%s, which holds the data image %s, belongs to another user, who could swap the image: move the data dir", dir, image)
+	}
+	if info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSticky == 0 {
+		return fmt.Errorf("%s, which holds the data image %s, is at mode %04o, so other users could swap the image: remove group and other write, or move the data dir", dir, image, info.Mode().Perm())
+	}
+
+	img, err := os.Lstat(image)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check the data image %s: %w", image, err)
+	}
+	if !img.Mode().IsRegular() {
+		return fmt.Errorf("the data image %s is a %s, not a regular file: remove it or move the data dir", image, img.Mode().Type())
+	}
+	if !ownedHere(img) || img.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("the data image %s belongs to another user or others can write it, so it is not one shard made: remove it or move the data dir", image)
+	}
+
+	return nil
+}
+
+// ownedHere says root or the daemon's own user owns the file.
+func ownedHere(info fs.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+
+	return st.Uid == 0 || int(st.Uid) == os.Geteuid()
 }
 
 // ImagePath is the loopback image of a data dir: a sibling, so it sits on the parent filesystem and never inside its own mount.

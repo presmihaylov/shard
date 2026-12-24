@@ -18,7 +18,6 @@ The data directory is where the daemon keeps everything it manages: the sandboxe
 /var/lib/shard/
 ├── shard.sock          the API socket
 ├── daemon.lock         keeps a second daemon off this directory
-├── daemon.pid          the daemon's process ID
 ├── auth/               the signing key and token ledger of shard serve
 ├── .reserve            64 MiB held back, so a full disk can still free space
 ├── sandboxes/<id>/     one per sandbox: its record, logs and runtime files

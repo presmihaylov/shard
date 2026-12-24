@@ -855,7 +855,7 @@ const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<array>
 		<string>/usr/local/bin/shard</string>
 		<string>daemon</string>
-		<!-- launchd opens the log once, so the daemon opens it itself and reopens it on the SIGHUP newsyslog sends. -->
+		<!-- launchd opens the log once, so the daemon opens it itself and reopens it once newsyslog rotates it. -->
 		<string>--log</string>
 		<string>/var/log/shard/daemon.log</string>
 	</array>
@@ -887,7 +887,8 @@ const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
-const newsyslogTemplate = `# logfilename                [owner:group]   mode count size(KB) when flags pid_file                   sig_num
+const newsyslogTemplate = `# logfilename                [owner:group]   mode count size(KB) when flags
 # macOS newsyslog keeps .0 to .count, so a count of 6 keeps seven old files.
-/var/log/shard/daemon.log    __USER__:staff  600  6     10240    *    -     /var/lib/shard/daemon.pid  1
+# N: no signal, since root would send it to the pid in a file the daemon's user can write; the daemon sees the rotation itself.
+/var/log/shard/daemon.log    __USER__:staff  600  6     10240    *    N
 `

@@ -169,6 +169,43 @@ func TestListenLeavesTheRootAloneWithoutTheGroup(t *testing.T) {
 	}
 }
 
+// Nothing answers at the socket's name until its mode is set, whatever the umask (deepsec L9).
+func TestListenNamesTheSocketOnlyOnceItsModeIsSet(t *testing.T) {
+	root := shortRoot(t)
+	path := filepath.Join(root, SocketFile)
+	old := restrictSocket
+	t.Cleanup(func() { restrictSocket = old })
+	restrictSocket = func(staged, root, group string) (fs.FileMode, string, error) {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s exists before its mode is set: %v", path, err)
+		}
+		if info, err := os.Stat(filepath.Dir(staged)); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("the socket is bound in %s at %v, %v; want a directory only its owner enters", filepath.Dir(staged), info.Mode(), err)
+		}
+		return old(staged, root, group)
+	}
+
+	listener, _, _, err := listen(root, "no-such-group-on-any-host")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	if got := socketMode(t, path); got != rootMode {
+		t.Errorf("the socket sits at %04o, want %04o", got, rootMode)
+	}
+	if listener.Addr().String() != path {
+		t.Errorf("the listener reports %s, want %s", listener.Addr(), path)
+	}
+	if _, err := os.Lstat(filepath.Join(root, bindDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the bind directory is left behind: %v", err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the socket outlives Close: %v", err)
+	}
+}
+
 func TestListenRemovesAStaleSocket(t *testing.T) {
 	root := shortRoot(t)
 	path := filepath.Join(root, SocketFile)

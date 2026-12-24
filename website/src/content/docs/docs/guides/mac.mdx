@@ -78,7 +78,7 @@ Sandboxes also keep running while the Mac sleeps. To leave nothing running on th
 
 ### The log
 
-At 10 MiB, newsyslog moves `daemon.log` aside, keeps seven old files, and signals the daemon to open a new one. newsyslog runs once an hour, so the daemon also caps the log itself. Past 64 MiB, it moves the log to `daemon.log.overflow`, which replaces the previous one, and opens a new `daemon.log`.
+At 10 MiB, newsyslog moves `daemon.log` aside and keeps seven old files. Within a second the daemon sees the new `daemon.log` and writes to it. newsyslog runs once an hour, so the daemon also caps the log itself. Past 64 MiB, it moves the log to `daemon.log.overflow`, which replaces the previous one, and opens a new `daemon.log`.
 
 ## Run the daemon in a terminal
 

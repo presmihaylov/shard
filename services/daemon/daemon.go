@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,8 +24,8 @@ const LockFile = "daemon.lock"
 // HostLock is the flock over the host's sandbox bridge and its nft table, which every root shares (SHARD-777).
 const HostLock = "/var/run/shard/host.lock"
 
-// PIDFile names the daemon's pid for newsyslog to signal; the lock, not this file, says whether a daemon is up.
-const PIDFile = "daemon.pid"
+// legacyPIDFile is the pid an older daemon wrote for root's newsyslog to signal; its owner could point that signal at any process, so a daemon removes one it finds.
+const legacyPIDFile = "daemon.pid"
 
 const (
 	defaultMinBackoff = time.Second
@@ -86,12 +86,9 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		defer func() { err = errors.Join(err, host.Release()) }()
 	}
 
-	pid := filepath.Join(d.root, PIDFile)
-	if err := store.WriteFile(pid, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write the pid file: %w", err)
+	if err := removeLegacyPID(filepath.Join(d.root, legacyPIDFile)); err != nil {
+		return err
 	}
-	// Removed before the lock is released, so a clean exit leaves no pid for newsyslog to signal.
-	defer func() { err = errors.Join(err, removePID(pid)) }()
 	// Deferred last so it runs first: a rollback still frees veths and rules on the host this daemon holds.
 	if d.drain != nil {
 		defer d.drain()
@@ -152,9 +149,9 @@ func hostHeld(path string) error {
 	return fmt.Errorf("another shard daemon, over the root %s, already serves this host's sandbox bridge and nft table: a host runs one daemon, so stop that one or use its root", strings.TrimSpace(string(holder)))
 }
 
-func removePID(path string) error {
-	if err := os.Remove(path); err != nil {
-		return fmt.Errorf("remove the pid file: %w", err)
+func removeLegacyPID(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the old pid file: %w", err)
 	}
 
 	return nil

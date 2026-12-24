@@ -249,7 +249,17 @@ func installPaths(_ context.Context, h Host, _ Local) *finding {
 	if !info.IsDir() {
 		return failed(DataDir+" exists and is not a directory.", "Move it aside and run shard setup again.")
 	}
+	// Setup adopts a root that is there, so it must belong to the daemon's user and no one else may write it.
+	if info.Mode().Perm()&0o022 != 0 {
+		return failed(
+			DataDir+" can be changed by its group or by every user, and the daemon keeps its sandboxes and keys there.",
+			"Remove group and other write access, then run shard setup again.",
+		)
+	}
 	if h.OS != "darwin" {
+		if owner(info) != rootUID {
+			return failed(DataDir+" belongs to a user other than root, and the root daemon keeps its sandboxes and keys there.", "Make root its owner, then run shard setup again.")
+		}
 		return nil
 	}
 	// On a Mac the daemon runs as the person, and an existing root they do not own refuses its writes.

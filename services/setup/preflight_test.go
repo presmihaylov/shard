@@ -278,6 +278,33 @@ func TestPreflightInstallPaths(t *testing.T) {
 
 		wantFinding(t, f, "Installation paths and permissions", false, "/var/lib/shard exists and is not a directory.", "Move it aside and run shard setup again.")
 	})
+	t.Run("a data dir its group can write", func(t *testing.T) {
+		l := newLocalHost(t)
+		l.mkdir(DataDir)
+		if err := os.Chmod(filepath.Join(l.root, DataDir), 0o770); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		f, _ := preflightOn(t, l.host(), Local{Provider: GVisor})
+
+		wantFinding(t, f, "Installation paths and permissions", false,
+			"/var/lib/shard can be changed by its group or by every user, and the daemon keeps its sandboxes and keys there.",
+			"Remove group and other write access, then run shard setup again.")
+	})
+	t.Run("a Linux data dir a user other than root owns", func(t *testing.T) {
+		l := newLocalHost(t)
+		l.mkdir(DataDir)
+		swap(t, &rootUID, os.Getuid()+1)
+		// The bin dir would fail first under the same uid, and a missing one passes.
+		if err := os.RemoveAll(filepath.Join(l.root, binDir)); err != nil {
+			t.Fatalf("remove the bin dir: %v", err)
+		}
+
+		f := installPaths(t.Context(), l.host(), Local{Provider: GVisor})
+
+		wantFinding(t, f, "", false,
+			"/var/lib/shard belongs to a user other than root, and the root daemon keeps its sandboxes and keys there.", "Make root its owner, then run shard setup again.")
+	})
 	t.Run("a Mac data dir another user owns", func(t *testing.T) {
 		l := newLocalHost(t)
 		h := l.mac()
