@@ -177,6 +177,8 @@ type Host struct {
 	process int
 	logs    int
 	follows map[string]*follower
+	// skipped is every name the table holds whose log found no room, warned of once until it gets one.
+	skipped map[string]bool
 }
 
 // follower is the one goroutine that lands a process's output.
@@ -195,7 +197,7 @@ type follower struct {
 func NewHost(cfg HostConfig) *Host {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	return &Host{cfg: cfg, ctx: ctx, cancel: cancel, follows: map[string]*follower{}}
+	return &Host{cfg: cfg, ctx: ctx, cancel: cancel, follows: map[string]*follower{}, skipped: map[string]bool{}}
 }
 
 // Outdated refuses a process verb on a guest whose shard-init predates named processes, which would take a run for an entrypoint.
@@ -388,6 +390,22 @@ func (h *Host) letGo(held []models.ProcessReport) {
 		f.stopped, f.again = true, false
 		f.quit()
 	}
+	for name := range h.skipped {
+		if !slices.ContainsFunc(held, named(name)) {
+			delete(h.skipped, name)
+		}
+	}
+}
+
+// skip warns that name has no log, once until it gets one.
+func (h *Host) skip(name string, err error) {
+	h.mu.Lock()
+	warned := h.skipped[name]
+	h.skipped[name] = true
+	h.mu.Unlock()
+	if !warned {
+		h.cfg.Warn(err)
+	}
 }
 
 // Kick ends every logs connection in use, which a host that only reads would wait on for good once a reset killed it.
@@ -414,16 +432,24 @@ func (h *Host) follow(name string, f *follower) {
 	defer h.leave(name, f)
 	out, err := h.openLog(name)
 	if err != nil {
-		// A follower the table let go of while it waited for room loses nothing.
 		h.mu.Lock()
 		gone := h.gone(name, f)
 		h.mu.Unlock()
-		if !gone {
+		switch {
+		// A follower the table let go of while it waited for room loses nothing.
+		case gone:
+		// A full bound costs this process its log, never the sandbox: the next report of the name tries again.
+		case errors.Is(err, errNoRoom):
+			h.skip(name, err)
+		default:
 			h.cfg.Lost(err)
 		}
 
 		return
 	}
+	h.mu.Lock()
+	delete(h.skipped, name)
+	h.mu.Unlock()
 	defer out.Close()
 
 	for {
@@ -516,8 +542,12 @@ func (h *Host) leave(name string, f *follower) {
 // slotTries is how many paces a new log waits for a follower the table let go of to leave, so its name's log can make room.
 const slotTries = 50
 
+// errNoRoom is a log the bound has no room for: every other name is still held, or making room failed.
+// It costs that process its log until its next report, and the sandbox nothing else.
+var errNoRoom = errors.New("no room under the process log bound")
+
 // openLog opens the log of name, and first makes room for it under MaxProcessLogs when it is new.
-// A log that finds no room, because every other name is still held or a delete fails, is refused, which loses the sandbox.
+// A log that finds no room is refused with errNoRoom and never opened, so the bound holds.
 func (h *Host) openLog(name string) (*FileLog, error) {
 	h.logsMu.Lock()
 	defer h.logsMu.Unlock()
@@ -528,13 +558,13 @@ func (h *Host) openLog(name string) (*FileLog, error) {
 	for try := 0; ; try++ {
 		room, err := h.prune(name)
 		if err != nil {
-			return nil, fmt.Errorf("make room for the log of process %s: %w", name, err)
+			return nil, fmt.Errorf("skip the log of process %s until its next report: %w: %w", name, errNoRoom, err)
 		}
 		if room {
 			break
 		}
 		if try == slotTries || h.ctx.Err() != nil {
-			return nil, fmt.Errorf("make room for the log of process %s: the sandbox holds %d process logs, the most it keeps", name, MaxProcessLogs)
+			return nil, fmt.Errorf("skip the log of process %s until its next report: %w: the sandbox holds %d other process logs", name, errNoRoom, MaxProcessLogs)
 		}
 		select {
 		case <-h.ctx.Done():

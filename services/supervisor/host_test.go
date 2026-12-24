@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ type logsGuest struct {
 	opens map[string]int
 	// live counts the logs connections the guest holds now.
 	live int
+	// hangs is every name whose connection the guest ends once its output is sent, as a guest that power-cycles does.
+	hangs map[string]bool
 }
 
 func (g *logsGuest) holding() int {
@@ -89,6 +92,12 @@ func (g *logsGuest) serve(conn net.Conn) {
 	if _, err := conn.Write([]byte(output[at:])); err != nil {
 		return
 	}
+	g.mu.Lock()
+	hang := g.hangs[open.Name]
+	g.mu.Unlock()
+	if hang {
+		return
+	}
 	// The guest holds the connection until the host lets go of it, as a live process's sink does.
 	for {
 		if err := binary.Read(conn, binary.BigEndian, &at); err != nil {
@@ -100,28 +109,49 @@ func (g *logsGuest) serve(conn net.Conn) {
 // newHost answers the host and what it lost so far, read under the lock its Lost writes under.
 func newHost(t *testing.T, dir string, dial supervisor.Dialer) (*supervisor.Host, func() []error) {
 	t.Helper()
+	h, lost, _ := newHostWith(t, dir, dial, func(ctx context.Context) bool { return ctx.Err() == nil })
+
+	return h, lost
+}
+
+// newHostWith is newHost over its own Again, and also answers what the host warned of so far.
+func newHostWith(t *testing.T, dir string, dial supervisor.Dialer, again func(context.Context) bool) (*supervisor.Host, func() []error, func() []error) {
+	t.Helper()
 	var mu sync.Mutex
-	var lost []error
+	var lost, warned []error
 	h := supervisor.NewHost(supervisor.HostConfig{
 		Dir:   dir,
 		Dial:  dial,
-		Again: func(ctx context.Context) bool { return ctx.Err() == nil },
+		Again: again,
 		Lost: func(err error) {
 			mu.Lock()
 			defer mu.Unlock()
 			lost = append(lost, err)
 		},
-		Warn: func(err error) { t.Log(err) },
+		Warn: func(err error) {
+			t.Log(err)
+			mu.Lock()
+			defer mu.Unlock()
+			warned = append(warned, err)
+		},
 		Pace: 10 * time.Millisecond,
 	})
 	t.Cleanup(h.Close)
+	read := func(errs *[]error) func() []error {
+		return func() []error {
+			mu.Lock()
+			defer mu.Unlock()
 
-	return h, func() []error {
-		mu.Lock()
-		defer mu.Unlock()
-
-		return slices.Clone(lost)
+			return slices.Clone(*errs)
+		}
 	}
+
+	return h, read(&lost), read(&warned)
+}
+
+// about is the errors in errs that name the process.
+func about(errs []error, name string) []error {
+	return slices.DeleteFunc(errs, func(err error) bool { return !strings.Contains(err.Error(), "process "+name+" ") })
 }
 
 // awaitLost waits for the host's first loss.
@@ -660,40 +690,81 @@ func TestAReportAndAReplayTogetherLeaveTheReplayedNameFollowed(t *testing.T) {
 	}
 }
 
-// A new log waits for a follower the table let go of to leave, and is refused once every other name stays held, which loses the sandbox; no log goes past the bound.
-func TestANewLogNeedsRoomUnderTheBound(t *testing.T) {
+// With every slot held, a new name skips only its own log: one warning, no file, nothing lost, and the host goes on taking reports.
+// Once a slot frees up, the name's next report gets it its log.
+func TestAFullBoundSkipsOnlyTheNewLog(t *testing.T) {
 	dir := t.TempDir()
-	guest := &logsGuest{output: map[string]string{}, opens: map[string]int{}}
-	h, lost := newHost(t, dir, guest.dial)
+	guest := &logsGuest{output: map[string]string{}, opens: map[string]int{}, hangs: map[string]bool{}}
+	release := make(chan struct{})
+	var waiting atomic.Int32
+	// Each follower waits here after its guest hangs up, still holding its name, even once the table lets go of it.
+	again := func(ctx context.Context) bool {
+		waiting.Add(1)
+		<-release
+
+		return ctx.Err() == nil
+	}
+	h, lost, warned := newHostWith(t, dir, guest.dial, again)
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
 	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
 		t.Fatal(err)
 	}
-	// Runs the table has yet to hear of: their followers hold every name, and no report lets one go.
 	for i := range supervisor.MaxProcessLogs {
 		name := fmt.Sprintf("p%d", i)
 		guest.hold(name, name+" says hi\n")
-		h.Follow(name)
+		guest.mu.Lock()
+		guest.hangs[name] = true
+		guest.mu.Unlock()
+		if err := h.Report(report(name, uint64(i+1), models.ProcessRunning)); err != nil {
+			t.Fatal(err)
+		}
+		await(t, name+"'s follower to wait", func() bool { return waiting.Load() == int32(i+1) }) //nolint:gosec // a small count
 	}
-	await(t, "every log to open", func() bool { return guest.holding() == supervisor.MaxProcessLogs })
 
 	guest.hold("late", "late says hi\n")
-	h.Follow("late")
-	err := awaitLost(t, lost)
-	if !strings.Contains(err.Error(), "make room for the log of process late") {
-		t.Fatalf("lost %v, want no room for late", err)
+	for seq := range 2 {
+		if err := h.Report(report("late", uint64(100+seq), models.ProcessRunning)); err != nil {
+			t.Fatalf("a report with the bound full = %v", err)
+		}
 	}
-	if logs := processLogs(t, dir); len(logs) != supervisor.MaxProcessLogs || slices.Contains(logs, supervisor.ProcessLogPath(dir, "late")) {
-		t.Fatalf("logs = %d, late among them: %v", len(logs), slices.Contains(logs, supervisor.ProcessLogPath(dir, "late")))
+	await(t, "late's log to be skipped", func() bool { return len(about(warned(), "late")) > 0 })
+	time.Sleep(time.Second)
+	if got := about(warned(), "late"); len(got) != 1 {
+		t.Fatalf("late warned %d times, want once: %v", len(got), got)
 	}
-
-	// A report lets go of every run the table does not hold, so their logs make room for the next new name.
-	guest.hold("later", "later says hi\n")
-	if err := h.Report(report("later", 1, models.ProcessRunning)); err != nil {
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v, want the sandbox kept", got)
+	}
+	if _, err := os.Stat(supervisor.ProcessLogPath(dir, "late")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("late opened a log past the bound: %v", err)
+	}
+	if logs := processLogs(t, dir); len(logs) != supervisor.MaxProcessLogs {
+		t.Fatalf("the host keeps %d logs, want %d", len(logs), supervisor.MaxProcessLogs)
+	}
+	// Every verb the host serves still works: the table takes reports, and the guest is not too old.
+	if err := h.Report(report("p31", 200, models.ProcessExited)); err != nil {
 		t.Fatal(err)
 	}
-	awaitLog(t, supervisor.ProcessLogPath(dir, "later"), "later says hi\n")
+	if got := states(t, dir); !strings.Contains(got, "late:101:running") || !strings.Contains(got, "p31:200:exited") {
+		t.Fatalf("table = %q", got)
+	}
+	if err := h.Outdated("sb"); err != nil {
+		t.Fatalf("Outdated = %v", err)
+	}
+
+	// The followers the table let go of leave, their logs make room, and late's next report gets its log.
+	free()
+	if err := h.Report(report("late", 300, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	awaitLog(t, supervisor.ProcessLogPath(dir, "late"), "late says hi\n")
 	if logs := processLogs(t, dir); len(logs) > supervisor.MaxProcessLogs {
 		t.Fatalf("the host keeps %d logs, past %d", len(logs), supervisor.MaxProcessLogs)
+	}
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v", got)
 	}
 }
 
@@ -740,8 +811,9 @@ func TestARotatedLogCountsTowardTheBound(t *testing.T) {
 	}
 }
 
-// A delete that fails while making room is refused at once, which loses the sandbox, and the name keeps its log, so no cursor outlives it.
-func TestAFailedDeleteRefusesTheNewLog(t *testing.T) {
+// A delete that fails while making room skips only the new log: one warning, nothing lost, and the name that failed keeps its log, so no cursor outlives it.
+// Once the delete can go through, the name's next report gets its log.
+func TestAFailedDeleteSkipsOnlyTheNewLog(t *testing.T) {
 	dir := t.TempDir()
 	logs := filepath.Join(dir, supervisor.ProcessLogs)
 	if err := os.MkdirAll(logs, 0o700); err != nil {
@@ -759,25 +831,44 @@ func TestAFailedDeleteRefusesTheNewLog(t *testing.T) {
 		}
 	}
 	// A cursor no delete removes: a directory with a file in it.
-	if err := os.MkdirAll(filepath.Join(logs, "old0.cursor", "x"), 0o700); err != nil {
+	cursor := filepath.Join(logs, "old0.cursor")
+	if err := os.MkdirAll(filepath.Join(cursor, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
 	guest := &logsGuest{output: map[string]string{"web": "web says hi\n"}, opens: map[string]int{}}
-	h, lost := newHost(t, dir, guest.dial)
+	h, lost, warned := newHostWith(t, dir, guest.dial, func(ctx context.Context) bool { return ctx.Err() == nil })
 	if err := h.Replay(supervisor.Message{Kind: supervisor.KindState, Version: supervisor.ProcessVersion, Logs: supervisor.LogsVersion}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Report(report("web", 1, models.ProcessRunning)); err != nil {
 		t.Fatal(err)
 	}
-	if err := awaitLost(t, lost); !strings.Contains(err.Error(), "delete the log of process old0") {
-		t.Fatalf("lost %v, want the failed delete of old0", err)
+	await(t, "web's log to be skipped", func() bool { return len(about(warned(), "web")) > 0 })
+	if got := about(warned(), "web"); len(got) != 1 || !strings.Contains(got[0].Error(), "delete the log of process old0") {
+		t.Fatalf("warned %v, want the failed delete of old0 once", got)
+	}
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v, want the sandbox kept", got)
 	}
 	if _, err := os.Stat(supervisor.ProcessLogPath(dir, "old0")); err != nil {
 		t.Fatalf("old0 lost its log while its cursor stayed: %v", err)
 	}
 	if _, err := os.Stat(supervisor.ProcessLogPath(dir, "web")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("web opened a log past the bound: %v", err)
+	}
+	if err := h.Report(report("cron", 2, models.ProcessExited)); err != nil {
+		t.Fatalf("a report after the skip = %v", err)
+	}
+
+	if err := os.RemoveAll(cursor); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Report(report("web", 3, models.ProcessRunning)); err != nil {
+		t.Fatal(err)
+	}
+	awaitLog(t, supervisor.ProcessLogPath(dir, "web"), "web says hi\n")
+	if got := lost(); len(got) != 0 {
+		t.Fatalf("lost = %v", got)
 	}
 }
