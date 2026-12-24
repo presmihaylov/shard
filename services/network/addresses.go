@@ -131,6 +131,7 @@ func (a *Addresses) apply(ctx context.Context) error {
 	a.judge.Apply(chains)
 	a.names.Retain(chains)
 	// Only a guest whose chain changed is ruled on again, as the Linux host cuts only those; another guest's flow on a name whose answer expired stays up.
+	// A changed guest's flow on such a name is ruled on by its address alone, as a new flow would be.
 	guests := changed(a.applied, chains)
 	a.applied = chains
 	if a.recheck != nil && len(guests) != 0 {

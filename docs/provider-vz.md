@@ -230,7 +230,10 @@ the guest. It carries a TCP half-close across and ages out a UDP flow after thir
 refused flow gets no answer, as a netfilter drop gives none. Every apply of the chains (a policy
 attached, edited or detached, or a sandbox started) has the stack rule again on each flow of a guest
 whose chain changed, as it would rule on a new one, and close the ones now refused with a drop
-record. A guest whose chain stayed the same keeps its flows. This is the
+record. A guest whose chain stayed the same keeps its flows. A flow that a name rule on a raw port
+allowed through the guest's own lookup is ruled on with the names the guest holds now: once that
+answer has expired, the flow is ruled on by its address alone and cut unless an address rule allows
+it, as a new flow would be, and as the next packet after the Linux cut is. This is the
 conntrack cut of the Linux host. A flow still opening when the chains change is ruled on again as
 it is tracked.
 
