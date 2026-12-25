@@ -5,7 +5,7 @@
 | Where | What | Why there |
 |---|---|---|
 | GitHub Linux runner (`ci.yml`) | `go build`, `go vet`, `go test`, the linux cross-compile, `golangci-lint`, `govulncheck` | Every PR. The Linux build has no cgo, so it runs anywhere. |
-| GitHub macOS runner (`ci.yml`, `darwin` job) | `make build-darwin` for arm64 and amd64, `go vet` and `go test` with cgo | Every PR. The Virtualization.framework binding is cgo over an ObjC framework, so the darwin binaries only build on a Mac (`docs/provider-vz.md`). |
+| GitHub macOS runner (`ci.yml`, `darwin` job) | `make build-darwin` for arm64 and amd64, `go vet` and `go test` with cgo | Every push to `main`, and every PR that changes Mac code. The Virtualization.framework binding is cgo over an ObjC framework, so the darwin binaries only build on a Mac (`docs/provider-vz.md`). |
 | A Mac with bare metal, by hand | The VZ boot tests and the vz conformance suite | The runner is itself a VM with no nested virtualization, so every test that boots a VM skips there. |
 | The devbox, by hand | `make itest`, `make devbox-e2e` | gVisor, Sysbox and runc need a Linux box with root. |
 | devbox-shard2, by hand | The HTTPS endpoint the SDKs test against (`docs/https-devbox.md`) | A real certificate needs a public name on a public box. |
@@ -14,6 +14,8 @@ CI calls those steps directly. `make check` is the local gate before a commit, a
 checks plus the self-test of the e2e script, `scripts/e2e_test.sh`. The macOS job does for darwin
 what the Linux job does for Linux. A change to `pkg/vz`, `pkg/vzshim`, `cmd/shard-vz-shim` or
 `services/provider/vzvm` fails the PR when it no longer compiles or no longer passes its unit tests.
+A PR that changes no Mac code skips the macOS job (`mac-changes` in `ci.yml` decides), so a break
+there shows on `main`. To check such a branch first, run `gh workflow run ci.yml --ref <branch>`.
 
 ## The VM proof before a tag
 

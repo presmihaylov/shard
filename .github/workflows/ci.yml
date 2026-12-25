@@ -58,11 +58,46 @@ jobs:
       - name: cross-compile linux/amd64
         run: GOOS=linux GOARCH=amd64 go build ./...
 
+  # Says whether the darwin job runs: always, except on a PR that changes no Mac code.
+  mac-changes:
+    name: mac changes
+    runs-on: ubuntu-latest
+    outputs:
+      mac: ${{ steps.diff.outputs.mac }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # A PR's HEAD is its merge into the base, so HEAD^1 is the base. Both sides are searched, and
+      # renames are off, so a deleted or renamed Mac file counts too.
+      - name: look for Mac code in the diff
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          mac=true
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/files"
+            mapfile -t files <"$RUNNER_TEMP/files"
+            if ! grep -v '\.md$' "$RUNNER_TEMP/files" | grep -E 'darwin|vz|^go\.(mod|sum)$|^Makefile$|^\.github/workflows/ci\.yml$'; then
+              # 1 is no match; anything above is an error, which fails this job instead of skipping the Mac.
+              found=0
+              git --literal-pathspecs grep -lE '^//go:build.*darwin' HEAD^1 HEAD -- "${files[@]}" || found=$?
+              [ "$found" -le 1 ] || exit "$found"
+              [ "$found" -eq 0 ] || mac=false
+            fi
+          fi
+          echo "mac=$mac" | tee -a "$GITHUB_OUTPUT"
+
   # The Mac build: cgo over Virtualization.framework never cross-compiles from Linux, so the darwin
   # binaries build and unit-test here. The runner is a VM with no nested virtualization, so every
   # test that boots a VM skips; those run by hand before a release (docs/release.md).
+  # GitHub often has no free Mac for 15 minutes, so a PR with no Mac code skips this and main runs it.
   darwin:
     name: darwin build / vet / test
+    needs: mac-changes
+    if: needs.mac-changes.outputs.mac == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
