@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -119,13 +120,13 @@ func guestTarget(ctx context.Context, c *client.Client, dst cpTarget, name strin
 	}
 
 	stat, err := c.StatFile(ctx, dst.ref, dst.path)
-	// A refused stat has no body to say why, so the put goes ahead and fails, if it does, in the daemon's own words.
+	// Only a 404 says dst is missing; any other refusal could hide a directory the file must go into.
 	var refused *client.APIError
-	if errors.As(err, &refused) {
+	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
 		return dst.path, nil
 	}
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("cannot tell whether %s:%s is a directory, so nothing was copied: %w", dst.ref, dst.path, err)
 	}
 	if stat.Type == models.FileDir {
 		return path.Join(dst.path, name), nil
@@ -187,13 +188,13 @@ func dirTarget(ctx context.Context, c *client.Client, dst cpTarget, name string)
 	}
 
 	stat, err := c.StatFile(ctx, dst.ref, dst.path)
-	// A refused stat has no body to say why, so the unpack goes ahead and fails, if it does, in the daemon's own words.
+	// Only a 404 says dst is missing; any other refusal, such as a 429, could hide a directory the copy must go into.
 	var refused *client.APIError
-	if errors.As(err, &refused) {
+	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
 		return path.Dir(dst.path), path.Base(dst.path), nil
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("cannot tell whether %s:%s is a directory, so nothing was copied: %w", dst.ref, dst.path, err)
 	}
 	if stat.Type == models.FileDir {
 		return dst.path, name, nil
@@ -230,7 +231,8 @@ func (a App) cpOut(ctx context.Context, c *client.Client, opts cpOptions) (err e
 		target = filepath.Join(target, path.Base(opts.src.path))
 	}
 
-	if err := writeAtomic(target, body, os.FileMode(stat.Mode).Perm(), owner); err != nil {
+	// The sandbox sends the bytes, and a sparse guest file can claim far more than its disk, so the copy stops at the archive cap.
+	if err := writeAtomic(target, capped(body, client.MaxArchiveBytes), os.FileMode(stat.Mode).Perm(), owner); err != nil {
 		return fmt.Errorf("copy %s:%s to %s: %w", opts.src.ref, opts.src.path, target, err)
 	}
 
@@ -312,4 +314,25 @@ func writeAtomic(target string, src io.Reader, mode os.FileMode, owner *client.O
 	}
 
 	return nil
+}
+
+// capped reads r up to limit bytes and refuses a stream that goes past it, so the temp file is removed rather than kept cut short.
+func capped(r io.Reader, limit int64) io.Reader {
+	return &capReader{r: io.LimitReader(r, limit+1), limit: limit}
+}
+
+type capReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read += int64(n)
+	if c.read > c.limit {
+		return n, fmt.Errorf("the guest file is over %d GiB, more than shard copies out of a sandbox", c.limit>>30)
+	}
+
+	return n, err
 }

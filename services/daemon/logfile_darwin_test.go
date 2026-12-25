@@ -68,6 +68,55 @@ func TestALogRenamedAsideIsReopenedOnSIGHUP(t *testing.T) {
 	}
 }
 
+// newsyslog moves the log aside and makes a new one without a signal: the daemon notices and the next line lands in the new file.
+func TestALogNewsyslogRotatesIsReopenedWithoutASignal(t *testing.T) {
+	if path := os.Getenv(logChildEnv); path != "" {
+		logChild(path)
+	}
+
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	child := exec.Command(os.Args[0], "-test.run=^TestALogNewsyslogRotatesIsReopenedWithoutASignal$")
+	child.Env = append(os.Environ(), logChildEnv+"="+path)
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatalf("open the child's stdin: %v", err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatalf("start the child: %v", err)
+	}
+
+	awaitLine(t, path, "one")
+	if err := os.Rename(path, path+".0"); err != nil {
+		t.Fatalf("rename the log aside: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("make the new log: %v", err)
+	}
+	awaitLine(t, path, "daemon reopened "+path+" after a rotation")
+
+	if err := stdin.Close(); err != nil {
+		t.Fatalf("close the child's stdin: %v", err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatalf("the child did not outlive the rotation: %v", err)
+	}
+
+	rotated, err := os.ReadFile(path + ".0")
+	if err != nil {
+		t.Fatalf("read the rotated log: %v", err)
+	}
+	if string(rotated) != "one\n" {
+		t.Errorf("the rotated log holds %q, want only the line before the rotation", rotated)
+	}
+	fresh, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the fresh log: %v", err)
+	}
+	if !strings.HasSuffix(string(fresh), "two\n") {
+		t.Errorf("the fresh log holds %q, want the line after the rotation", fresh)
+	}
+}
+
 // logChild is the daemon's half: it opens the log, reopens it on SIGHUP, and writes once more when stdin closes.
 func logChild(path string) {
 	hangups := make(chan os.Signal, 1)
@@ -79,7 +128,7 @@ func logChild(path string) {
 	fmt.Println("one")
 
 	go func() {
-		if err := (logReopen{path: path, limit: logCap, interval: logCapInterval, hangups: hangups, out: os.Stdout, reopen: openLog}).Run(context.Background()); err != nil {
+		if err := (logReopen{path: path, limit: logCap, interval: logCapInterval, hangups: hangups, out: os.Stdout, reopen: openLog, writing: os.Stdout.Stat}).Run(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

@@ -554,6 +554,12 @@ func (p *Provider) kill(ctx context.Context, id string) error {
 
 // Remove ends the sandbox and forgets runsc's own state. The record and the state directory belong to the repository.
 func (p *Provider) Remove(ctx context.Context, id string) error {
+	return p.ReleaseHost(ctx, id)
+}
+
+// ReleaseHost tears the sandbox down to its files: runsc's state, its processes, its cgroup and its mounts go, the upper
+// layer stays in the image for the next start.
+func (p *Provider) ReleaseHost(ctx context.Context, id string) error {
 	// First, so a restore cannot bring the sandbox up again after the teardown below.
 	if err := p.killRestores(ctx, id); err != nil {
 		return err

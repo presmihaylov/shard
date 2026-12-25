@@ -121,7 +121,7 @@ func PublicSandbox(sb models.Sandbox) Sandbox {
 // publicStoppedReason permits only fixed diagnoses, so an old or new raw cause never reaches the wire.
 func publicStoppedReason(reason string) string {
 	switch reason {
-	case "", sandbox.OOMKilledReason, sandbox.DiedReason, sandbox.LostReason:
+	case "", sandbox.OOMKilledReason, sandbox.DiedReason, sandbox.LostReason, sandbox.HostShutdownReason:
 		return reason
 	}
 	if strings.HasPrefix(reason, sandbox.SupervisorFailedReason+":") && strings.Contains(reason, models.ErrLostState.Error()) {

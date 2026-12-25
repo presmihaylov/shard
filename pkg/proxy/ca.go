@@ -46,7 +46,21 @@ type CA struct {
 	mu     sync.Mutex
 	leaves map[string]*list.Element
 	order  *list.List
+	// minting holds each host whose leaf is being signed, so concurrent misses for one host sign once.
+	minting map[string]*pendingLeaf
+	// signers bounds the leaves signed at once, outside mu, so a guest naming many hosts never stalls a cache hit.
+	signers chan struct{}
 }
+
+// pendingLeaf is one signing every miss for its host waits on.
+type pendingLeaf struct {
+	done chan struct{}
+	cert *tls.Certificate
+	err  error
+}
+
+// maxSigners is how many leaves the proxy signs at once.
+const maxSigners = 4
 
 type leaf struct {
 	host string
@@ -164,7 +178,7 @@ func mintCA(dir string) (*CA, error) {
 }
 
 func newCA(cert *x509.Certificate, key *ecdsa.PrivateKey, certPEM []byte) *CA {
-	return &CA{cert: cert, key: key, pem: certPEM, leaves: map[string]*list.Element{}, order: list.New()}
+	return &CA{cert: cert, key: key, pem: certPEM, leaves: map[string]*list.Element{}, order: list.New(), minting: map[string]*pendingLeaf{}, signers: make(chan struct{}, maxSigners)}
 }
 
 // CertPEM is the certificate a guest must trust, and never the key.
@@ -173,32 +187,50 @@ func (ca *CA) CertPEM() []byte { return append([]byte(nil), ca.pem...) }
 // Leaf answers the certificate for host, minted on the first ask and kept in a bounded cache.
 func (ca *CA) Leaf(host string) (*tls.Certificate, error) {
 	ca.mu.Lock()
-	defer ca.mu.Unlock()
-
 	if el, ok := ca.leaves[host]; ok {
 		cached := leafOf(el)
 		if time.Now().Before(cached.cert.Leaf.NotAfter.Add(-time.Hour)) {
 			ca.order.MoveToFront(el)
+			ca.mu.Unlock()
 
 			return cached.cert, nil
 		}
 		ca.order.Remove(el)
 		delete(ca.leaves, host)
 	}
+	if p, ok := ca.minting[host]; ok {
+		ca.mu.Unlock()
+		<-p.done
 
-	cert, err := ca.mint(host)
-	if err != nil {
-		return nil, err
+		return p.cert, p.err
 	}
+	p := &pendingLeaf{done: make(chan struct{})}
+	ca.minting[host] = p
+	ca.mu.Unlock()
 
+	ca.signers <- struct{}{}
+	p.cert, p.err = ca.mint(host)
+	<-ca.signers
+
+	ca.mu.Lock()
+	delete(ca.minting, host)
+	if p.err == nil {
+		ca.keep(host, p.cert)
+	}
+	ca.mu.Unlock()
+	close(p.done)
+
+	return p.cert, p.err
+}
+
+// keep caches a fresh leaf and evicts the least recently used past the cap. The caller holds mu.
+func (ca *CA) keep(host string, cert *tls.Certificate) {
 	ca.leaves[host] = ca.order.PushFront(&leaf{host: host, cert: cert})
 	for ca.order.Len() > leafCap {
 		oldest := ca.order.Back()
 		delete(ca.leaves, leafOf(oldest).host)
 		ca.order.Remove(oldest)
 	}
-
-	return cert, nil
 }
 
 func (ca *CA) mint(host string) (*tls.Certificate, error) {

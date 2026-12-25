@@ -107,7 +107,7 @@ jobs:
 
       # The units and the plist ship beside the binaries, so an install takes all of them from one tag.
       - name: add the service files
-        run: cp packaging/systemd/shard.service packaging/systemd/shard-serve.service packaging/launchd/shard.daemon.plist packaging/launchd/shard.newsyslog.conf dist/
+        run: cp packaging/systemd/shard.service packaging/systemd/shard-shutdown.service packaging/systemd/shard-serve.service packaging/launchd/shard.daemon.plist packaging/launchd/shard.newsyslog.conf dist/
 
       # A draft: the VM proof runs by hand (docs/release.md), and its record is what publishes the release.
       - name: publish a draft

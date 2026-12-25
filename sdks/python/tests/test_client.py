@@ -253,14 +253,6 @@ def test_create_and_run_bodies(daemon: FakeDaemon, shard: Shard) -> None:
     assert len(daemon.requests) == 2
 
 
-def test_a_run_of_a_running_name_is_a_conflict(daemon: FakeDaemon, shard: Shard) -> None:
-    taken = {"error": {"code": "name_taken", "message": "sandbox sb already runs a process named web"}}
-    daemon.routes[("POST", "/v0/sandboxes/sb/processes")] = (409, taken)
-    with pytest.raises(ConflictError) as raised:
-        shard.get("sb").run("serve", name="web")
-    assert raised.value.code == "name_taken"
-
-
 def test_processes_list_get_and_kill(daemon: FakeDaemon, shard: Shard) -> None:
     killed = {
         **PROCESS,

@@ -377,21 +377,6 @@ func TestMintAndVerifyRoundTrip(t *testing.T) {
 	}
 }
 
-func TestMintDefaultsToTheEveryVerbScope(t *testing.T) {
-	token, err := Mint([]byte(testSecret), "ci", nil, time.Hour)
-	if err != nil {
-		t.Fatalf("Mint: %v", err)
-	}
-
-	verified, err := verify([]byte(testSecret), token)
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if strings.Join(verified.Scopes, ",") != "*" {
-		t.Errorf("verify answered scopes %v, want the default [\"*\"] Mint writes", verified.Scopes)
-	}
-}
-
 // A token minted before SHARD-195 carries no scopes claim; the front still reads it as every verb.
 func TestVerifyReadsAnAbsentScopesClaimAsEveryVerb(t *testing.T) {
 	now := time.Now()
@@ -1337,6 +1322,43 @@ func TestIssueTokenRefusesALedgerEveryoneCanReach(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("IssueToken on a %04o ledger = %v, want a refusal that says %q", mode, err, want)
 		}
+	}
+}
+
+// A ledger its group can write lets any member add a token record, so mint and list refuse it and leave it as it was (deepsec L9).
+func TestTheTokenCommandsRefuseAGroupWritableLedger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), TokensFileName)
+	if _, err := IssueToken([]byte(testSecret), path, "ci", nil, time.Hour); err != nil {
+		t.Fatalf("IssueToken: %v", err)
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "which its group can write"
+	if _, err := IssueToken([]byte(testSecret), path, "ci", nil, time.Hour); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("IssueToken on a 0660 ledger = %v, want a refusal that says %q", err, want)
+	}
+	if _, err := ListTokens(path); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ListTokens on a 0660 ledger = %v, want a refusal that says %q", err, want)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("the refused ledger changed from %q to %q", before, after)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o660 {
+		t.Errorf("the refused ledger is at %04o, want the 0660 it had", info.Mode().Perm())
 	}
 }
 

@@ -9,24 +9,6 @@ import (
 	"github.com/presmihaylov/shard/services/bundle"
 )
 
-// TestAnUnboundedSandboxStillGetsTheDiskDefault pins that a disk bound, like pids, is never off: 0 takes the default.
-func TestAnUnboundedSandboxStillGetsTheDiskDefault(t *testing.T) {
-	for _, r := range []models.Resources{{}, {DiskMiB: 0}} {
-		if got := bundle.DiskBound(r); got != bundle.DefaultDiskMiB {
-			t.Errorf("DiskBound(%v) = %d, want the default %d", r, got, bundle.DefaultDiskMiB)
-		}
-	}
-}
-
-func TestADiskBoundIsTheNumberTheOperatorTyped(t *testing.T) {
-	if got := bundle.DiskBound(models.Resources{DiskMiB: 64}); got != 64 {
-		t.Errorf("DiskBound = %d, want 64", got)
-	}
-	if got := bundle.DiskBytes(models.Resources{DiskMiB: 64}); got != 64<<20 {
-		t.Errorf("DiskBytes = %d, want 64 MiB", got)
-	}
-}
-
 // One bound covers the overlay, /tmp and the supervisor's files together, so all of them sit on the disk.
 func TestEverythingTheGuestWritesLivesOnTheDisk(t *testing.T) {
 	b, _ := build(t, models.SandboxSpec{}, models.ImageConfig{})

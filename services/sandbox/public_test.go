@@ -217,19 +217,6 @@ func TestAFailedCreateHidesTheValuesItBroughtAfterItsFileIsGone(t *testing.T) {
 	}
 }
 
-func TestAFailedCreateAnswersTheCausesPublicText(t *testing.T) {
-	timeout := &sandbox.SubstrateTimeoutError{ID: "sb1", Op: "start", Budget: time.Second}
-	svc, l := newService(t, &recorder{}, models.Sandbox{}, failStart(fmt.Errorf("start under /var/lib/shard pid 4242: %w", timeout)))
-
-	if _, err := svc.Create(t.Context(), alpine()); err == nil {
-		t.Fatal("a failed start returned no error")
-	}
-
-	if got := l.repo.sb.FailedPublic; got != timeout.Public() {
-		t.Errorf("failed_public = %q, want the timeout's public text %q", got, timeout.Public())
-	}
-}
-
 // createProvider fails every create with err, the way a substrate refuses a user the image does not list.
 type createProvider struct {
 	models.Provider

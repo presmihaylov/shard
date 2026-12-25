@@ -101,6 +101,12 @@ func outside(t *testing.T, m *netns.Manager) {
 	if err := m.AddVeth(ctx, outsideLink, "eth0", outsideNamespace); err != nil {
 		t.Fatalf("add the outside veth: %v", err)
 	}
+	// Only a veth this test made is deleted, and before its namespace, which is torn down after its delete returns and would leave the pair to the next test.
+	t.Cleanup(func() {
+		if err := m.DeleteLink(context.Background(), outsideLink); err != nil {
+			t.Logf("remove the outside veth: %v", err)
+		}
+	})
 	run(t, "ip", "addr", "add", outsideGateway.String(), "dev", outsideLink)
 	if err := m.SetUp(ctx, outsideLink); err != nil {
 		t.Fatalf("bring up %s: %v", outsideLink, err)

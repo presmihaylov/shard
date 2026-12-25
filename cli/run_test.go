@@ -288,7 +288,6 @@ func TestParseRunRejections(t *testing.T) {
 		"a sub-second backoff":      {"--restart", "always", "--restart-backoff", "500ms", "web", "true"},
 		"an env with no value":      {"-e", "DEBUG", "web", "true"},
 		"a create flag":             {"--memory", "512MiB", "web", "true"},
-		"the old detach":            {"-d", "web", "true"},
 	}
 
 	for name, args := range cases {

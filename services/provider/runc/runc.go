@@ -422,6 +422,11 @@ func (p *Provider) kill(ctx context.Context, id string) error {
 
 // Remove deletes runc's own state. The record and the state directory belong to the repository.
 func (p *Provider) Remove(ctx context.Context, id string) error {
+	return p.ReleaseHost(ctx, id)
+}
+
+// ReleaseHost deletes the container and drops its cgroup and mounts; the upper layer stays in the image for the next start.
+func (p *Provider) ReleaseHost(ctx context.Context, id string) error {
 	// --force, because a running sandbox holds the rootfs.
 	if err := p.runner.Delete(ctx, id, true); err != nil {
 		return err

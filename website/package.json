@@ -14,7 +14,7 @@
     "test": "node --test scripts/install.test.mjs"
   },
   "dependencies": {
-    "@astrojs/react": "7.1.0",
+    "@astrojs/react": "7.1.11",
     "@astrojs/sitemap": "3.7.8",
     "@astrojs/starlight": "0.42.11",
     "@astrojs/starlight-tailwind": "5.0.0",
@@ -35,6 +35,7 @@
     "typescript": "6.0.3"
   },
   "overrides": {
-    "css-what": "8.1.0"
+    "css-what": "8.1.0",
+    "css-select": "7.0.0"
   }
 }

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,87 @@ func TestEnsureBuildsTheBridgeTheForwardingAndTheTable(t *testing.T) {
 	if !table {
 		t.Error("Ensure did not apply the inet shard table")
 	}
+}
+
+// A reload of the host's nftables takes shard's tables; the upkeep loads them again, and while a load fails
+// the bridge carries nothing, so no sandbox packet crosses it unjudged.
+func TestKeepTablesLoadsTheTablesAReloadTookAndHoldsTheBridgeWhileItCannot(t *testing.T) {
+	requireNetworkTools(t)
+	dir := t.TempDir()
+	refuse := dir + "/refuse"
+	nft := dir + "/nft"
+	script := "#!/bin/sh\nif [ -e " + refuse + " ] && [ \"$1\" = -f ]; then echo 'Error: Operation not permitted' >&2; exit 1; fi\nexec nft \"$@\"\n"
+	if err := os.WriteFile(nft, []byte(script), 0o755); err != nil {
+		t.Fatalf("write the nft wrapper: %v", err)
+	}
+	m, err := netns.New(netns.WithNFT(nft))
+	if err != nil {
+		t.Fatalf("open the netns manager: %v", err)
+	}
+	s := newServiceOver(t, network.Config{}, m)
+
+	if err := s.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if !adminUp(t, testBridge) {
+		t.Fatal("Ensure left the bridge down")
+	}
+
+	for _, family := range []string{"inet", "bridge"} {
+		run(t, "nft", "delete", "table", family, "shard")
+	}
+	lost, err := s.KeepTables(t.Context())
+	if err != nil {
+		t.Fatalf("KeepTables: %v", err)
+	}
+	if want := []string{"the nft table inet shard was gone", "the nft table bridge shard was gone"}; !slices.Equal(lost, want) {
+		t.Errorf("lost %q, want %q", lost, want)
+	}
+	requireTables(t, m)
+
+	run(t, "nft", "delete", "table", "inet", "shard")
+	if err := os.WriteFile(refuse, nil, 0o644); err != nil {
+		t.Fatalf("refuse loads: %v", err)
+	}
+	if _, err := s.KeepTables(t.Context()); err == nil {
+		t.Fatal("KeepTables hid a load that failed")
+	}
+	if adminUp(t, testBridge) {
+		t.Fatal("the bridge is up without its inet table")
+	}
+
+	if err := os.Remove(refuse); err != nil {
+		t.Fatalf("allow loads: %v", err)
+	}
+	if _, err := s.KeepTables(t.Context()); err != nil {
+		t.Fatalf("KeepTables once loads work: %v", err)
+	}
+	requireTables(t, m)
+	if !adminUp(t, testBridge) {
+		t.Error("the bridge stayed down after its tables loaded")
+	}
+}
+
+func requireTables(t *testing.T, m *netns.Manager) {
+	t.Helper()
+
+	for _, family := range []string{"inet", "bridge"} {
+		if _, found, err := m.ListTable(t.Context(), family, "shard"); err != nil || !found {
+			t.Errorf("the %s shard table: found %v, %v", family, found, err)
+		}
+	}
+}
+
+// adminUp is whether the link is set up, which a bridge with no port is even while it has no carrier.
+func adminUp(t *testing.T, link string) bool {
+	t.Helper()
+
+	flags, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimSpace(readFile(t, "/sys/class/net/"+link+"/flags")), "0x"), 16, 32)
+	if err != nil {
+		t.Fatalf("read the flags of %s: %v", link, err)
+	}
+
+	return flags&1 == 1
 }
 
 // Every Allocate calls Ensure, so a second one must not fail on what the first built.
@@ -592,6 +674,13 @@ func newServiceWith(t *testing.T, cfg network.Config) (*network.Service, *netns.
 		t.Fatalf("open the netns manager: %v", err)
 	}
 
+	return newServiceOver(t, cfg, m), m
+}
+
+// newServiceOver is newServiceWith over a manager the test built.
+func newServiceOver(t *testing.T, cfg network.Config, m *netns.Manager) *network.Service {
+	t.Helper()
+
 	cfg.Root = t.TempDir()
 	cfg.Bridge = testBridge
 	cfg.Subnet = netip.MustParsePrefix(testSubnet)
@@ -613,7 +702,7 @@ func newServiceWith(t *testing.T, cfg network.Config) (*network.Service, *netns.
 		}
 	})
 
-	return s, m
+	return s
 }
 
 func allocate(t *testing.T, s *network.Service, id string) models.NetworkSpec {

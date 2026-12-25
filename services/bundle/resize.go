@@ -88,6 +88,38 @@ func (b Bundle) Resize(res models.Resources) error {
 	return b.writeSpec(spec)
 }
 
+// DiskBound is the larger of the bound in config.json and the disk image's own size, since a grow resizes the image
+// before it writes config.json and a failed write leaves config.json short.
+func (b Bundle) DiskBound() (int64, error) {
+	spec, err := b.readSpec()
+	if err != nil {
+		return 0, err
+	}
+	disk, err := diskOf(spec.Annotations)
+	if err != nil {
+		return 0, fmt.Errorf("read the disk bound back from %s: %w", b.configPath(), err)
+	}
+	image, err := ImageMiB(b.Image)
+	if err != nil {
+		return 0, err
+	}
+
+	return max(DiskBound(models.Resources{DiskMiB: disk}), image), nil
+}
+
+// ImageMiB is the logical size of a disk image in MiB, rounded up, or 0 when there is no image yet.
+func ImageMiB(path string) (int64, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read the size of the disk image %s: %w", path, err)
+	}
+
+	return (info.Size() + bytesPerMiB - 1) / bytesPerMiB, nil
+}
+
 // resizeTmpfs rewrites the size option of a tmpfs mount in place.
 func resizeTmpfs(options []string, size int64) {
 	for i, opt := range options {

@@ -1,12 +1,14 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/size"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandboxstate"
@@ -17,6 +19,9 @@ type SnapshotRequest struct {
 	Sandbox string `json:"sandbox" minLength:"1"`
 	Name    string `json:"name,omitempty"`
 }
+
+// DefaultSnapshotBudget is the host bytes all snapshots may take together when the daemon names no budget.
+const DefaultSnapshotBudget = 100 << 30
 
 // snapshotLock keys a snapshot in the sandbox lock table; an id never holds a slash, so it never meets a sandbox id.
 func snapshotLock(id string) string { return "snapshot/" + id }
@@ -67,6 +72,16 @@ func (s *Service) CreateSnapshot(ctx context.Context, req SnapshotRequest) (mode
 		return models.Snapshot{}, &RequestError{Err: fmt.Errorf("sandbox %s was created from %s at %s, and this host now holds that tag at %s, so a snapshot of it could never start; snapshot a sandbox created from the current %s instead", nameOf(id, sb), sb.Image, sb.Digest, img.Digest, sb.Image)}
 	}
 
+	disk, err := s.diskBound(id, sb)
+	if err != nil {
+		return models.Snapshot{}, err
+	}
+	hold, err := s.reserveSnapshot(nameOf(id, sb), disk*size.MiB)
+	if err != nil {
+		return models.Snapshot{}, err
+	}
+	defer s.releaseSnapshot(hold)
+
 	return s.cfg.Snapshots.Create(models.Snapshot{
 		Name:       req.Name,
 		Source:     id,
@@ -74,10 +89,14 @@ func (s *Service) CreateSnapshot(ctx context.Context, req SnapshotRequest) (mode
 		Image:      sb.Image,
 		Digest:     sb.Digest,
 		Provider:   s.cfg.Provider.Name(),
-		DiskMiB:    sb.Resources.DiskMiB,
+		DiskMiB:    disk,
 		MemoryMiB:  sb.Resources.MemoryMiB,
 		CreatedAt:  time.Now().UTC(),
-	}, func(files string) error { return s.cfg.Provider.Snapshot(ctx, id, files) })
+	}, func(snapID, files string) error {
+		s.bindSnapshot(hold, snapID)
+
+		return s.cfg.Provider.Snapshot(ctx, id, files)
+	})
 }
 
 // ListSnapshots answers every snapshot, ordered by id.
@@ -192,4 +211,73 @@ func (s *Service) readSeed(id string, req CreateRequest) (seeded, error) {
 	req.Image = snap.Image
 
 	return seeded{req: req, id: id, img: img, files: files}, nil
+}
+
+// diskBound is the larger of the disk the substrate holds and the one the record names, since a resize grows the
+// substrate first and a record update it could not finish leaves the record short.
+func (s *Service) diskBound(id string, sb models.Sandbox) (int64, error) {
+	env, err := s.environment(id)
+	if err != nil {
+		return 0, err
+	}
+	held, err := env.DiskBound()
+	if err != nil {
+		return 0, fmt.Errorf("read the disk bound of sandbox %s: %w", nameOf(id, sb), err)
+	}
+
+	return max(held, bundle.DiskBound(sb.Resources)), nil
+}
+
+// snapshotHold is one running copy's claim on the budget; id is its snapshot once Create names one.
+type snapshotHold struct {
+	bytes int64
+	id    string
+}
+
+// reserveSnapshot holds bytes, the most a copy of source can write, against the budget until releaseSnapshot. A copy
+// that could pass the budget is refused before it starts, and no snapshot is ever removed to make room.
+func (s *Service) reserveSnapshot(source string, bytes int64) (*snapshotHold, error) {
+	budget := cmp.Or(s.cfg.SnapshotBudget, DefaultSnapshotBudget)
+
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+
+	snaps, err := s.cfg.Snapshots.List()
+	if err != nil {
+		return nil, err
+	}
+	var used int64
+	held := map[string]bool{}
+	for hold := range s.snapHolds {
+		used += hold.bytes
+		if hold.id != "" {
+			held[hold.id] = true
+		}
+	}
+	// A record its copy still holds counts once, at the hold, until the copy's create returns.
+	for _, snap := range snaps {
+		if !held[snap.ID] {
+			used += snap.Size
+		}
+	}
+	if used+bytes > budget {
+		return nil, &RequestError{Err: fmt.Errorf("a snapshot of %s can take up to %s, its disk bound, and snapshots already take %s of the %s budget: remove one with shard snapshot remove, or raise the daemon's --snapshot-max-total-size", source, size.Show(bytes/size.MiB), size.Show(used/size.MiB), size.Show(budget/size.MiB))}
+	}
+	hold := &snapshotHold{bytes: bytes}
+	s.snapHolds[hold] = struct{}{}
+
+	return hold, nil
+}
+
+// bindSnapshot ties a hold to the snapshot its copy fills, so that snapshot's record is not counted beside it.
+func (s *Service) bindSnapshot(hold *snapshotHold, id string) {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	hold.id = id
+}
+
+func (s *Service) releaseSnapshot(hold *snapshotHold) {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	delete(s.snapHolds, hold)
 }

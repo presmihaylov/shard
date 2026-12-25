@@ -18,6 +18,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -132,10 +133,22 @@ type Handler struct {
 	log       *log.Logger
 	// redact puts a secret's name in place of its value in a line the log keeps; nil keeps the line, which only a test does.
 	redact func(string) string
+	// followers counts the log follows that hold a stream open, per sandbox and in all.
+	followers *followers
+}
+
+// Option tunes a handler past what NewHandler requires.
+type Option func(*Handler)
+
+// WithFollowLimits caps the log follows one sandbox, and the whole daemon, hold open at once; a zero cap is the default.
+func WithFollowLimits(perSandbox, all int) Option {
+	return func(h *Handler) {
+		h.followers = newFollowers(perSandbox, all)
+	}
 }
 
 // NewHandler builds the mux; out takes what a handler cannot return: a write the client hung up on, and the cause behind a public text.
-func NewHandler(version string, process Process, repo sandbox.Reader, enforcer sandbox.Enforcer, lifecycle Lifecycle, stores Stores, egressLog EgressLog, redact func(string) string, out io.Writer) http.Handler {
+func NewHandler(version string, process Process, repo sandbox.Reader, enforcer sandbox.Enforcer, lifecycle Lifecycle, stores Stores, egressLog EgressLog, redact func(string) string, out io.Writer, opts ...Option) http.Handler {
 	h := &Handler{
 		version:   version,
 		process:   process,
@@ -146,6 +159,10 @@ func NewHandler(version string, process Process, repo sandbox.Reader, enforcer s
 		egressLog: egressLog,
 		log:       log.New(out, "", log.LstdFlags),
 		redact:    redact,
+		followers: newFollowers(0, 0),
+	}
+	for _, opt := range opts {
+		opt(h)
 	}
 
 	mux := http.NewServeMux()
@@ -223,6 +240,7 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/capabilities", AnyToken, operation("meta", "get-capabilities", "List the lifecycle verbs and whether this server supports each", 0), typed(h.getCapabilities)),
 		public("GET", "/v0/scopes", AnyToken, operation("meta", "list-scopes", "List the scopes a token can carry", 0), typed(h.getScopes)),
 		local("GET", "/v0/daemon", h.getDaemon),
+		local("POST", "/v0/daemon/park", h.park),
 		public("GET", "/v0/sandboxes", SandboxRead, operation("sandboxes", "list-sandboxes", "List active sandboxes", 0), typed(h.listSandboxes)),
 		public("GET", "/v0/sandboxes/{id}", SandboxRead, operation("sandboxes", "get-sandbox", "Read a sandbox and the egress rules the host enforces for it", 0), typed(h.getSandbox)),
 		public("POST", "/v0/sandboxes", SandboxWrite, operation("sandboxes", "create-sandbox", "Create a sandbox", http.StatusCreated), documented(describeCreate, typed(h.createSandbox))),
@@ -341,7 +359,7 @@ type sandboxesResponse struct {
 
 // ErrorObject is a code for a program, a line for a human, the holders an in_use names, and the shell code a command_not_started carries.
 type ErrorObject struct {
-	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know."`
+	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know."`
 	Message  string      `json:"message" doc:"A line for a human; match on code, never on this text."`
 	Holders  []string    `json:"holders,omitempty" doc:"The sandboxes or snapshots that hold the resource, with in_use."`
 	ExitCode int         `json:"exit_code,omitempty" doc:"The exit code of the command that never started, with command_not_started."`
@@ -379,6 +397,32 @@ func (h *Handler) getDaemon(w http.ResponseWriter, r *http.Request) {
 	d.Version = h.version
 
 	h.writeJSON(w, http.StatusOK, d)
+}
+
+// Parker is a lifecycle that can park every sandbox for a host shutdown.
+type Parker interface {
+	Park(ctx context.Context, report func(string)) (sandbox.ParkResult, error)
+}
+
+// park stops every running sandbox for a host shutdown; only the shutdown unit on this host calls it, over the socket.
+func (h *Handler) park(w http.ResponseWriter, r *http.Request) {
+	parker, ok := h.lifecycle.(Parker)
+	if !ok {
+		h.writeError(w, r, models.ErrUnsupported)
+
+		return
+	}
+
+	result, err := parker.Park(r.Context(), func(line string) { h.log.Print(line) })
+	// A sandbox that would not park is counted and logged already; an error is a list that failed, so the sweep is
+	// incomplete whatever it parked before, and the unit must fail. The counts are in the log either way.
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	h.writeJSON(w, http.StatusOK, result)
 }
 
 type listSandboxesInput struct {
@@ -586,8 +630,17 @@ func (h *Handler) createSandbox(ctx context.Context, in *createInput) (*rawReply
 
 	return &rawReply{Body: func(hctx huma.Context) {
 		r, w := humago.Unwrap(hctx)
-		h.create(w, r, in.Wait, req)
+		h.create(w, guardRemote(r), in.Wait, req)
 	}}, nil
+}
+
+// guardRemote marks a create the front forwarded, so its pull keeps to the daemon's registries and never reaches a private address.
+func guardRemote(r *http.Request) *http.Request {
+	if _, stamped := r.Context().Value(scopesKey{}).([]string); !stamped {
+		return r
+	}
+
+	return r.WithContext(registry.WithGuard(r.Context()))
 }
 
 // create answers the new record at once, or with wait once it leaves pending, streaming the pull when asked.
@@ -774,9 +827,11 @@ func classify(err error) (int, models.Code) {
 	var execExited *sandbox.ExecExitedError
 	var execRunning *sandbox.ExecRunningError
 	var execLimit *sandbox.ExecLimitError
+	var followLimit *FollowLimitError
 	var substrateTimeout *sandbox.SubstrateTimeoutError
 	var tooLarge *http.MaxBytesError
 	var scope *scopeError
+	var registryRefused *image.RegistryNotAllowedError
 	var fileNotFound *sandbox.FileNotFoundError
 	var notStarted *models.CommandNotStartedError
 	var fileInvalid *sandbox.FileInvalidError
@@ -787,12 +842,13 @@ func classify(err error) (int, models.Code) {
 	var incompatible *models.CheckpointIncompatibleError
 	var lockedSession *models.CheckpointLockedSessionError
 	var cleanup *sandbox.CleanupError
+	var parked *sandbox.ParkedError
 
 	switch {
 	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
 	case errors.As(err, &cleanup):
 		return http.StatusInternalServerError, models.CodeInternal
-	case errors.As(err, &scope):
+	case errors.As(err, &scope), errors.As(err, &registryRefused):
 		return http.StatusForbidden, models.CodeForbidden
 	case errors.As(err, &tooLarge):
 		return http.StatusRequestEntityTooLarge, models.CodeBodyTooLarge
@@ -820,7 +876,10 @@ func classify(err error) (int, models.Code) {
 		return http.StatusConflict, models.CodeExecRunning
 	case errors.As(err, &execLimit):
 		return http.StatusTooManyRequests, models.CodeExecLimit
-	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse):
+	case errors.As(err, &followLimit):
+		return http.StatusTooManyRequests, models.CodeConnectionLimit
+	// A parked daemon holds the host for its shutdown, which no client can wait out on this daemon.
+	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse), errors.As(err, &parked):
 		return http.StatusConflict, models.CodeInUse
 	case errors.Is(err, models.ErrUnsupported):
 		return http.StatusConflict, models.CodeUnsupported

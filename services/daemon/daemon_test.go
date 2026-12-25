@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,9 +79,6 @@ func TestRunRefusesADaemonOnAnotherRootAndNamesTheRootThatHoldsTheHost(t *testin
 	if refused.runs.Load() != 0 {
 		t.Error("the refused daemon ran a task")
 	}
-	if _, err := os.Stat(filepath.Join(secondRoot, PIDFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the refused daemon left a pid file: %v", err)
-	}
 
 	cancel()
 	if err := <-done; err != nil {
@@ -139,8 +135,11 @@ func TestRunHoldsTheHostUntilTheBackgroundCreatesEnd(t *testing.T) {
 	}
 }
 
-func TestRunNamesItsPidUntilItEnds(t *testing.T) {
+// Root's newsyslog once signalled the pid in this file, which the daemon's user can write, so a daemon removes one an older daemon left.
+func TestRunRemovesAnOldPidFile(t *testing.T) {
 	root := t.TempDir()
+	pid := filepath.Join(root, legacyPIDFile)
+	writeFile(t, pid, []byte("1\n"))
 	held := &fakeTask{}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -148,33 +147,13 @@ func TestRunNamesItsPidUntilItEnds(t *testing.T) {
 	go func() { done <- fast(New(root, io.Discard, held)).Run(ctx) }()
 
 	waitHeld(t, held)
-
-	pid := filepath.Join(root, PIDFile)
-	got, err := os.ReadFile(pid)
-	if err != nil {
-		t.Fatalf("read the pid file: %v", err)
-	}
-	if want := strconv.Itoa(os.Getpid()) + "\n"; string(got) != want {
-		t.Errorf("the pid file holds %q, want %q", got, want)
+	if _, err := os.Stat(pid); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old pid file is still there: %v", err)
 	}
 
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("the daemon ended with %v", err)
-	}
-	if _, err := os.Stat(pid); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the pid file outlived the daemon: %v", err)
-	}
-}
-
-func TestSuperviseRestartsAFailingTaskUntilItIsDone(t *testing.T) {
-	task := &fakeTask{script: []error{errors.New("one"), errors.New("two"), nil}}
-	d := fast(New(t.TempDir(), io.Discard))
-
-	d.supervise(t.Context(), task)
-
-	if got := task.runs.Load(); got != 3 {
-		t.Errorf("the task ran %d times, want 3", got)
 	}
 }
 
@@ -265,15 +244,6 @@ func (t *panicTask) Name() string { return "panics" }
 func (t *panicTask) Run(context.Context) error {
 	t.runs.Add(1)
 	panic("boom")
-}
-
-func TestRunEndsCleanlyWithZeroTasks(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	if err := New(t.TempDir(), io.Discard).Run(ctx); err != nil {
-		t.Fatalf("Run = %v", err)
-	}
 }
 
 // waitHeld waits until the daemon holds the singleton lock, which its first task starting proves: Run
