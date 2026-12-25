@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -455,4 +456,78 @@ func TestDefaultAndMaxMiBRoundDownToWholeGiB(t *testing.T) {
 			t.Errorf("MaxMiB(%d) = %d, want %d", c.room, got, c.most)
 		}
 	}
+}
+
+// Root mounts the image beside the root, so one another user could have planted or could swap is refused before any lock or mount (deepsec L9).
+func TestEnsureRefusesAnImageAnotherUserCouldSwap(t *testing.T) {
+	cases := map[string]struct {
+		setup func(t *testing.T, parent, image string)
+		want  string
+	}{
+		"a parent its group can write": {
+			setup: func(t *testing.T, parent, _ string) { chmod(t, parent, 0o770) },
+			want:  "is at mode 0770, so other users could swap the image",
+		},
+		"a parent everyone can write without the sticky bit": {
+			setup: func(t *testing.T, parent, _ string) { chmod(t, parent, 0o777) },
+			want:  "is at mode 0777, so other users could swap the image",
+		},
+		"an image that is a symlink": {
+			setup: func(t *testing.T, parent, image string) {
+				target := filepath.Join(parent, "elsewhere")
+				if err := os.WriteFile(target, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, image); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "not a regular file",
+		},
+		"an image its group can write": {
+			setup: func(t *testing.T, _, image string) {
+				if err := os.WriteFile(image, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				chmod(t, image, 0o620)
+			},
+			want: "keep it, since it may hold the sandboxes",
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "shard")
+			c.setup(t, parent, ImagePath(dir))
+			f := &fakeHost{probes: []reflink.Filesystem{ext4, xfsR}}
+			h := f.host()
+			h.lock = func(string) (*store.Lock, error) {
+				t.Fatal("took the lock beside an image it should refuse")
+				return nil, nil
+			}
+
+			err := ensure(t.Context(), Config{Dir: dir, Provider: Firecracker}, h)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("ensure = %v, want an error with %q", err, c.want)
+			}
+		})
+	}
+}
+
+// A sticky shared directory such as /tmp keeps other users off a file root made, so a root there still works.
+func TestEnsureAcceptsAStickySharedParent(t *testing.T) {
+	parent := t.TempDir()
+	chmod(t, parent, 0o777|fs.ModeSticky)
+
+	if err := checkImagePlace(ImagePath(filepath.Join(parent, "shard"))); err != nil {
+		t.Fatalf("checkImagePlace under a sticky 1777 parent = %v, want nil", err)
+	}
+}
+
+func chmod(t *testing.T, path string, mode fs.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
 }

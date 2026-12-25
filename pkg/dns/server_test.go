@@ -919,3 +919,54 @@ func TestAnAnswersAddressesKeepTheShortestTTLOnTheirPath(t *testing.T) {
 		t.Errorf("addresses = %v, want %v", got, want)
 	}
 }
+
+// Sources past the per-source bound still share one descriptor budget: past maxTCPConns idle connections, the next is closed at accept until one ends.
+func TestTCPConnectionsAreBoundedOverEverySource(t *testing.T) {
+	upstream := newUpstream(t)
+	ln := newPipeListener()
+	serveOn(t, &fakeDirector{allowed: []string{"api.example.com"}}, ln, upstream.addr)
+
+	var held []net.Conn
+	for source := range maxTCPConns / maxPerSource {
+		for range maxPerSource {
+			conn := ln.dial(t, netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 88, byte(source >> 8), byte(source)}), 4000).String())
+			defer conn.Close()
+			held = append(held, conn)
+		}
+	}
+
+	over := ln.dial(t, "10.89.0.2:4000")
+	defer over.Close()
+	if _, err := over.Write(framed(question(t, 500, "api.example.com."))); err == nil {
+		t.Fatalf("a connection past %d over every source was read, want it closed at accept", maxTCPConns)
+	}
+
+	if err := held[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		late := ln.dial(t, "10.89.0.3:4000")
+		answer, err := askErr(late, question(t, 501, "api.example.com."))
+		closeErr := late.Close()
+		if err == nil && closeErr == nil && parse(t, answer).header.RCode == dnsmessage.RCodeSuccess {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no connection was admitted after one of %d closed: %v", maxTCPConns, errors.Join(err, closeErr))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// askErr asks one framed question and answers what came back, or why nothing did.
+func askErr(conn net.Conn, q []byte) ([]byte, error) {
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(framed(q)); err != nil {
+		return nil, err
+	}
+
+	return readFramed(conn)
+}

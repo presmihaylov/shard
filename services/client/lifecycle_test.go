@@ -296,3 +296,13 @@ func TestAConflictCarriesTheDaemonsMessage(t *testing.T) {
 		t.Errorf("RemoveSandbox = %v, want the daemon's message as it came", err)
 	}
 }
+
+// A server's message reaches a terminal, so its escapes arrive disarmed and only its tabs and newlines stay as they came.
+func TestARefusalEscapesTheControlCharactersOfItsMessage(t *testing.T) {
+	c := serve(t, shortRoot(t), answer(http.StatusConflict, `{"error":{"code":"sandbox_not_stopped","message":"one\tline\nand \u001b]52;c;cHduZWQ=\u0007\u001b[2J\r\u009b"}}`))
+
+	err := c.RemoveSandbox(t.Context(), "sandbox1", false)
+	if want := "one\tline\nand \\x1b]52;c;cHduZWQ=\\a\\x1b[2J\\r\\u009b"; err == nil || err.Error() != want {
+		t.Errorf("RemoveSandbox = %q, want %q", err, want)
+	}
+}

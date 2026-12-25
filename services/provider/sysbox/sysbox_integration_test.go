@@ -78,6 +78,7 @@ func TestPorts(t *testing.T) {
 
 type harness struct {
 	provider *sysbox.Provider
+	runner   *runc.Runner
 	image    image.Image
 
 	open func() (*sysbox.Provider, error)
@@ -120,6 +121,8 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatalf("open the sysbox-runc runner: %v", err)
 	}
+
+	h.runner = runner
 
 	bundles, err := bundle.New(hostInitPath, bundle.WithSeccomp(bundle.KeyringProfile))
 	if err != nil {

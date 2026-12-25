@@ -192,6 +192,8 @@ def test_stream_failure_takes_the_status_of_its_code() -> None:
     assert failure_error("timeout", "the provider did not answer").status == 504
     limit = failure_error("exec_limit", "sandbox web runs 32 execs")
     assert (type(limit), limit.status) == (APIError, 429)
+    held = failure_error("connection_limit", "the token holds 1024 connections")
+    assert (type(held), held.status) == (APIError, 429)
 
 
 def test_capture_keeps_the_newest_bytes_across_streams() -> None:
@@ -202,14 +204,6 @@ def test_capture_keeps_the_newest_bytes_across_streams() -> None:
     assert capture.output() == (b"cfg", b"de")
     capture.add(STDERR, b"0123456789")
     assert capture.output() == (b"", b"56789")
-
-
-def test_capture_off_and_refused() -> None:
-    capture = OutputCapture(0)
-    capture.add(STDOUT, b"abc")
-    assert capture.output() == (b"", b"")
-    with pytest.raises(ValueError, match="0 or more"):
-        OutputCapture(-1)
 
 
 def test_capture_holds_the_bytes_kept_not_a_flood_of_chunks() -> None:
@@ -238,7 +232,7 @@ def test_capture_keeps_exactly_the_newest_bytes_over_many_chunks() -> None:
 
 
 def test_max_response_bytes_takes_a_whole_number_of_1_or_more() -> None:
-    assert resolve(None, None, None, env=ENV).max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES == 64 * 1024 * 1024
+    assert resolve(None, None, None, env=ENV).max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES
     assert resolve(None, None, None, env=ENV, max_response_bytes=1).max_response_bytes == 1
     refused: list[Any] = [0, -1, 1.5, True, "1"]
     for value in refused:

@@ -21,6 +21,7 @@ const (
 	CodeExecExited              Code = "exec_exited"
 	CodeExecRunning             Code = "exec_running"
 	CodeExecLimit               Code = "exec_limit"
+	CodeConnectionLimit         Code = "connection_limit"
 	CodeNoProcess               Code = "no_process"
 	CodeProcessLimit            Code = "process_limit"
 	CodeUnauthorized            Code = "unauthorized"

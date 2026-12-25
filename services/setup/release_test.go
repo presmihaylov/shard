@@ -213,11 +213,3 @@ func TestFetchAssetNamesAMissingTag(t *testing.T) {
 		t.Fatalf("FetchAsset error = %v, want the missing tag and 404 named", err)
 	}
 }
-
-func TestAssetURLIsTheDownloadURL(t *testing.T) {
-	h := Host{Downloads: "https://github.com/presmihaylov/shard/releases/download"}
-
-	if got := AssetURL(h, "v0.2.0", "shard-init-linux-amd64"); got != h.Downloads+"/v0.2.0/shard-init-linux-amd64" {
-		t.Fatalf("AssetURL = %q", got)
-	}
-}

@@ -147,6 +147,49 @@ func TestACancelTheGuestNeverReadsIsReported(t *testing.T) {
 	}
 }
 
+// lateClose is a host end whose close waits, so the guest's exit always lands before the cancel hangs up.
+type lateClose struct {
+	net.Conn
+	after <-chan struct{}
+}
+
+func (c lateClose) Close() error {
+	<-c.after
+
+	return c.Conn.Close()
+}
+
+func TestACancelThatTheExitOvertakesIsStillACancel(t *testing.T) {
+	exited := make(chan struct{})
+	guest := guestDialer(t, func(guest net.Conn) error {
+		defer close(exited)
+		if err := supervisor.WriteFrame(guest, supervisor.StreamStarted, []byte(`{"pid":7}`)); err != nil {
+			return err
+		}
+		for {
+			stream, _, err := supervisor.ReadFrame(guest)
+			if err != nil {
+				return err
+			}
+			if stream == supervisor.StreamCancel {
+				return supervisor.WriteFrame(guest, supervisor.StreamExit, []byte(`{"code":137}`))
+			}
+		}
+	})
+	dial := func(ctx context.Context, port uint32) (net.Conn, error) {
+		conn, err := guest(ctx, port)
+
+		return lateClose{Conn: conn, after: exited}, err
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err := supervisor.Exec(ctx, dial, "sb", supervisor.ExecHeader{Argv: []string{"sleep"}}, models.ExecSpec{Report: func(int) { cancel() }})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("exec gave %v, want context.Canceled", err)
+	}
+}
+
 // A command whose input the host could not read may still exit 0, so the exec answers with the read that cut it short.
 func TestAStdinTheHostCannotReadFailsTheExec(t *testing.T) {
 	stdin, err := os.Open(t.TempDir())

@@ -19,7 +19,7 @@ func TestLogReopenReopensOnEachHangup(t *testing.T) {
 	task := logReopen{path: "/var/log/shard/daemon.log", limit: logCap, interval: time.Hour, hangups: make(chan os.Signal, 1), out: io.Discard, reopen: func(path string) error {
 		reopened <- path
 		return nil
-	}}
+	}, writing: statOf(t, "/var/log/shard/daemon.log")}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -46,7 +46,7 @@ func TestLogReopenReopensOnEachHangup(t *testing.T) {
 // A failed reopen leaves the daemon writing into the rotated file, so the restart must try again without a second rotation.
 func TestLogReopenKeepsTheHangupItCouldNotServe(t *testing.T) {
 	refused := errors.New("permission denied")
-	task := logReopen{path: "/var/log/shard/daemon.log", limit: logCap, interval: time.Hour, hangups: make(chan os.Signal, 1), out: io.Discard, reopen: func(string) error { return refused }}
+	task := logReopen{path: "/var/log/shard/daemon.log", limit: logCap, interval: time.Hour, hangups: make(chan os.Signal, 1), out: io.Discard, reopen: func(string) error { return refused }, writing: statOf(t, "/var/log/shard/daemon.log")}
 	task.hangups <- syscall.SIGHUP
 
 	if err := task.Run(t.Context()); !errors.Is(err, refused) {
@@ -71,7 +71,7 @@ func TestLogCapMovesALogPastItsCapAside(t *testing.T) {
 	task := logReopen{path: path, limit: 16, interval: 10 * time.Millisecond, hangups: make(chan os.Signal, 1), out: &out, reopen: func(path string) error {
 		reopened <- path
 		return os.WriteFile(path, nil, 0o600)
-	}}
+	}, writing: statOf(t, path)}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -111,7 +111,7 @@ func TestLogCapLeavesALogItNeedNotMove(t *testing.T) {
 			task := logReopen{path: path, limit: 16, hangups: make(chan os.Signal, 1), out: io.Discard, reopen: func(string) error {
 				t.Error("reopened a log it need not move")
 				return nil
-			}}
+			}, writing: statOf(t, path)}
 
 			if err := task.capLog(); err != nil {
 				t.Fatalf("capLog: %v", err)
@@ -128,7 +128,7 @@ func TestLogCapKeepsAHangupWhenTheReopenFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.log")
 	writeFile(t, path, bytes.Repeat([]byte("x"), 32))
 	refused := errors.New("permission denied")
-	task := logReopen{path: path, limit: 16, hangups: make(chan os.Signal, 1), out: io.Discard, reopen: func(string) error { return refused }}
+	task := logReopen{path: path, limit: 16, hangups: make(chan os.Signal, 1), out: io.Discard, reopen: func(string) error { return refused }, writing: statOf(t, path)}
 
 	if err := task.capLog(); !errors.Is(err, refused) {
 		t.Fatalf("capLog = %v, want %v", err, refused)
@@ -155,4 +155,51 @@ func readFile(t *testing.T, path string) []byte {
 	}
 
 	return data
+}
+
+// statOf is the file the daemon writes into, as a test names it: path as it is when asked, else a file of its own.
+func statOf(t *testing.T, path string) func() (fs.FileInfo, error) {
+	t.Helper()
+
+	return func() (fs.FileInfo, error) {
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return os.Stat(t.TempDir())
+		}
+		return info, err
+	}
+}
+
+// newsyslog moves the log aside, makes a new one and sends no signal; the daemon still writes into the moved file and must reopen the path.
+func TestLogCapReopensALogNewsyslogRotated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	writeFile(t, path, []byte("one\n"))
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".0"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, nil)
+
+	var reopened []string
+	var out bytes.Buffer
+	task := logReopen{path: path, limit: 16, hangups: make(chan os.Signal, 1), out: &out, reopen: func(path string) error {
+		reopened = append(reopened, path)
+		return nil
+	}, writing: func() (fs.FileInfo, error) { return before, nil }}
+
+	if err := task.capLog(); err != nil {
+		t.Fatalf("capLog: %v", err)
+	}
+	if len(reopened) != 1 || reopened[0] != path {
+		t.Fatalf("reopened %q, want %s once", reopened, path)
+	}
+	if !strings.Contains(out.String(), "daemon reopened "+path+" after a rotation") {
+		t.Errorf("logged %q, want the reopen named", out.String())
+	}
+	if _, err := os.Stat(path + LogOverflow); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a rotation moved the fresh log to the overflow: %v", err)
+	}
 }

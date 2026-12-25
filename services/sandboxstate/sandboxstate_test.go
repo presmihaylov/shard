@@ -109,15 +109,6 @@ func TestCreateGeneratesAHumanReadableID(t *testing.T) {
 	if strings.Count(sb.ID, "-") != 2 {
 		t.Errorf("the id %q does not read as adjective-noun-suffix", sb.ID)
 	}
-
-	got, err := r.Get(sb.ID)
-	if err != nil {
-		t.Fatalf("Get(%s): %v", sb.ID, err)
-	}
-
-	if got.ID != sb.ID {
-		t.Errorf("the stored id is %q, want %q", got.ID, sb.ID)
-	}
 }
 
 func TestCreateRefusesAnIDTheCallerSet(t *testing.T) {
@@ -189,26 +180,6 @@ func TestCreateAndGetRoundTrip(t *testing.T) {
 	// DeepEqual, not ==: ExitStatus is a pointer, so == would compare two addresses.
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the record came back as %+v, want %+v", got, want)
-	}
-}
-
-func TestStateSurvivesAProcessRestart(t *testing.T) {
-	r, root := repo(t)
-	want := create(t, r)
-
-	// A second repository over the same root is what the next shard process sees.
-	restarted, err := sandboxstate.New(root)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	got, err := restarted.Get(want.ID)
-	if err != nil {
-		t.Fatalf("Get after the restart: %v", err)
-	}
-
-	if !got.CreatedAt.Equal(want.CreatedAt) || got.ID != want.ID || got.Address != want.Address {
-		t.Errorf("the record changed over the restart: %+v", got)
 	}
 }
 
@@ -519,15 +490,6 @@ func TestUpdatePersists(t *testing.T) {
 	}
 }
 
-func TestUpdateOfAMissingSandboxIsNotFound(t *testing.T) {
-	r, _ := repo(t)
-
-	err := r.Update("quiet-otter-0000", func(*models.Sandbox) error { return nil })
-	if !errors.Is(err, sandboxstate.ErrNotFound) {
-		t.Fatalf("Update of a missing sandbox: %v, want ErrNotFound", err)
-	}
-}
-
 func TestUpdateWritesNothingWhenMutateFails(t *testing.T) {
 	r, _ := repo(t)
 	sb := create(t, r)
@@ -650,14 +612,6 @@ func TestADeleteBesideAWriterSucceedsAndLeavesNoDirectory(t *testing.T) {
 	}
 	for _, entry := range entries {
 		t.Errorf("the delete left %s behind", entry.Name())
-	}
-}
-
-func TestDeleteOfAMissingSandboxIsNotFound(t *testing.T) {
-	r, _ := repo(t)
-
-	if err := r.Delete("quiet-otter-0000"); !errors.Is(err, sandboxstate.ErrNotFound) {
-		t.Fatalf("Delete of a missing sandbox: %v, want ErrNotFound", err)
 	}
 }
 

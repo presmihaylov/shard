@@ -81,6 +81,16 @@ func TestAnErrorLineIsTheDaemonsRefusal(t *testing.T) {
 	}
 }
 
+func TestAnErrorLineEscapesTheControlCharactersOfItsMessage(t *testing.T) {
+	var accepted string
+	c := serve(t, shortRoot(t), stream(&accepted, `{"error":{"code":"internal","message":"pull \u001b[2Jfailed"}}`))
+
+	_, err := c.PullImage(t.Context(), "alpine:3.20", func(client.PullEvent) {})
+	if want := `pull \x1b[2Jfailed`; err == nil || err.Error() != want {
+		t.Errorf("PullImage = %q, want %q", err, want)
+	}
+}
+
 func TestAStreamThatEndsBeforeTheResultIsAnError(t *testing.T) {
 	var accepted string
 	c := serve(t, shortRoot(t), stream(&accepted, `{"event":{"status":"pulling"}}`))

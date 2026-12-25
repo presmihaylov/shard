@@ -63,6 +63,8 @@ type StoresConfig struct {
 	Snapshots SnapshotLister
 	// Network is built on the first policy change a sandbox holds, so a daemon without one needs no root.
 	Network func() (Reapplier, error)
+	// Recheck judges again what the proxy forwards, for a stored policy no reapply follows; nil runs none.
+	Recheck func(ctx context.Context)
 	// PullTimeout bounds one pull; zero is no bound.
 	PullTimeout time.Duration
 }
@@ -147,6 +149,11 @@ func (s *Stores) SetPolicy(ctx context.Context, name string, req PolicyRequest) 
 
 	users, err := PolicyHolders(s.cfg.Repo, name)
 	if err != nil {
+		// The proxy judges new requests by the stored rules already, so the ones it forwards are judged by them too.
+		if s.cfg.Recheck != nil {
+			s.cfg.Recheck(ctx)
+		}
+
 		return PolicyView{}, &CauseError{Text: fmt.Sprintf("policy %s is stored, but the host still enforces the rules it had", name), Err: err}
 	}
 	if len(users) == 0 {

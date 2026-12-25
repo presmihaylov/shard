@@ -68,6 +68,8 @@ type deps struct {
 	runnerSvc *runsc.Runner
 	// forwardSvc holds the host port listeners, one set for the daemon's life.
 	forwardSvc *portforward.Forwarder
+	// proxyRecheck judges again what the running proxy forwards, after every reapply; nil while no proxy serves.
+	proxyRecheck func(context.Context)
 
 	unreadableLogSvc *sandboxstate.UnreadableLog
 	// states is the supervisor's live task registry, set once before the tasks run, so GET /v0/daemon reports it.
@@ -76,6 +78,9 @@ type deps struct {
 	// floor and nameservers are the operator's egress settings, parsed once at start; zero is the default of each.
 	floor       network.Floor
 	nameservers []netip.Addr
+
+	// ports are the gateway ports held since before the reconcile.
+	ports heldPorts
 }
 
 // parseEgress checks the operator's egress settings and says in the log what they open.
@@ -210,7 +215,11 @@ func (d *deps) imagesLocked() (*image.Service, error) {
 		return d.imageSvc, nil
 	}
 
-	opts := []image.Option{image.WithRegistry(registry.WithInsecureRegistries(d.cfg.Insecure...)), image.WithLimits(d.cfg.ImageLimits)}
+	opts := []image.Option{
+		image.WithRegistry(registry.WithInsecureRegistries(d.cfg.Insecure...), registry.WithPrivateRegistries(d.cfg.PrivateRegistries...)),
+		image.WithAllowedRegistries(d.cfg.AllowedRegistries...),
+		image.WithLimits(d.cfg.ImageLimits),
+	}
 	// A VM boots from a disk, so the vz daemon builds one per image at the pull, and the firecracker daemon an EROFS file.
 	switch d.providerName() {
 	case vzvm.Name:
@@ -377,6 +386,7 @@ func (d *deps) stackLocked() (*netstack.Stack, error) {
 	if err != nil {
 		return nil, err
 	}
+	addresses.Watch(stack.Recheck)
 	d.stackSvc = stack
 
 	return d.stackSvc, nil
@@ -416,19 +426,28 @@ func (d *deps) frontLocked() (front, error) {
 		return nil, err
 	}
 
-	return gatewayFront{address: hostNet.Gateway()}, nil
+	return gatewayFront{address: hostNet.Gateway(), held: &d.ports}, nil
 }
 
 // gatewayFront listens on the bridge gateway, which the bridge must carry first.
 type gatewayFront struct {
 	address netip.Addr
+	held    *heldPorts
 }
 
 func (f gatewayFront) ListenTCP(port uint16) (net.Listener, error) {
+	if ln, ok := f.held.takeTCP(port); ok {
+		return ln, nil
+	}
+
 	return net.Listen("tcp", netip.AddrPortFrom(f.address, port).String())
 }
 
 func (f gatewayFront) ListenPacket(port uint16) (net.PacketConn, error) {
+	if conn, ok := f.held.takeUDP(port); ok {
+		return conn, nil
+	}
+
 	return net.ListenPacket("udp", netip.AddrPortFrom(f.address, port).String())
 }
 
@@ -857,27 +876,33 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 
 	logger := d.logger()
 	if d.forwardSvc == nil {
-		d.forwardSvc = portforward.New(provider.DialPort, func(line string) { logger.Print(line) }, network.DefaultBridge)
+		d.forwardSvc = portforward.New(provider.DialPort, func(line string) { logger.Print(line) }, network.DefaultBridge, d.cfg.ForwardLimits)
 	}
 
 	return sandbox.New(sandbox.Config{
-		Repo:          repo,
-		Images:        images,
-		Snapshots:     snaps,
-		Network:       net,
-		Provider:      provider,
-		Secrets:       secrets,
-		Owned:         owned,
-		Policies:      policies,
-		Substrate:     sub,
-		Environments:  envs,
-		ProxyCA:       d.proxyCA,
-		PullTimeout:   d.cfg.PullTimeout,
-		HostMemoryMiB: hostMemory >> 20,
-		HostCPUs:      runtime.NumCPU(),
-		Report:        func(line string) { logger.Print(line) },
-		Redact:        redactor(secrets, owned, logger),
-		Ports:         d.forwardSvc,
+		Repo:           repo,
+		Images:         images,
+		Snapshots:      snaps,
+		Network:        rechecked{Network: net, deps: d},
+		Provider:       provider,
+		Secrets:        secrets,
+		Owned:          owned,
+		Policies:       policies,
+		Substrate:      sub,
+		Environments:   envs,
+		ProxyCA:        d.proxyCA,
+		PullTimeout:    d.cfg.PullTimeout,
+		SnapshotBudget: d.cfg.SnapshotBudget,
+		HostMemoryMiB:  hostMemory >> 20,
+		HostCPUs:       runtime.NumCPU(),
+		Report:         func(line string) { logger.Print(line) },
+		Redact:         redactor(secrets, owned, logger),
+		Ports:          d.forwardSvc,
+
+		MaxExecs:           int(d.cfg.ExecLimits.Execs),
+		MaxExecsPerSandbox: int(d.cfg.ExecLimits.ExecsPerSandbox),
+		ExecOutputBudget:   d.cfg.ExecLimits.ExecOutput,
+		AutostartWorkers:   int(d.cfg.AutostartWorkers),
 	}), nil
 }
 
@@ -917,13 +942,21 @@ func (d *deps) stores() (*sandbox.Stores, error) {
 	}
 
 	return sandbox.NewStores(sandbox.StoresConfig{
-		Repo:        repo,
-		Policies:    policies,
-		Compiler:    compiler,
-		Secrets:     secrets,
-		Images:      images,
-		Snapshots:   snaps,
-		Network:     func() (sandbox.Reapplier, error) { return d.net() },
+		Repo:      repo,
+		Policies:  policies,
+		Compiler:  compiler,
+		Secrets:   secrets,
+		Images:    images,
+		Snapshots: snaps,
+		Network: func() (sandbox.Reapplier, error) {
+			net, err := d.net()
+			if err != nil {
+				return nil, err
+			}
+
+			return rechecked{Network: net, deps: d}, nil
+		},
+		Recheck:     d.recheckProxy,
 		PullTimeout: d.cfg.PullTimeout,
 	}), nil
 }

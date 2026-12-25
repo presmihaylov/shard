@@ -469,6 +469,14 @@ func (h *Handler) followLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	release, err := h.followers.take(id, cmp.Or(sb.Name, id))
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+	defer release()
+
 	if !isHandshake(r) {
 		h.followLogsPlain(w, r, id)
 
@@ -530,6 +538,14 @@ func logsLabel(id string, r *http.Request) string {
 
 // followEgressLog streams decisions until the sandbox stops, fails or is removed.
 func (h *Handler) followEgressLog(w http.ResponseWriter, r *http.Request, sb models.Sandbox) {
+	release, err := h.followers.take(sb.ID, cmp.Or(sb.Name, sb.ID))
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+	defer release()
+
 	if !isHandshake(r) {
 		h.followEgressLogPlain(w, r, sb)
 

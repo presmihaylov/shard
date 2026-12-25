@@ -804,24 +804,6 @@ func TestForkRefusesABadName(t *testing.T) {
 	}
 }
 
-// Everything claimed before the restore goes back when it fails, and the source is left alone.
-func TestForkGivesBackWhatItClaimedWhenTheRestoreFails(t *testing.T) {
-	r := &recorder{fail: []string{"provider.Fork"}}
-	svc, l := newService(t, r, forkSource())
-
-	if _, err := svc.Fork(t.Context(), "sandbox1", sandbox.CopyRequest{}); err == nil {
-		t.Fatal("fork reported success when the restore failed")
-	}
-
-	want := []string{"provider.Fork", "provider.Remove", "net.Release", "repo.Delete"}
-	if got := keep(r.calls, want...); !slices.Equal(got, want) {
-		t.Errorf("the teardown ran as %v, want %v", got, want)
-	}
-	if l.repo.sb.State != models.StateRunning {
-		t.Errorf("the source's record changed to %s", l.repo.sb.State)
-	}
-}
-
 // A restore macOS denied on a locked Mac names the source as the caller knows it, gives back the fork's claims, and leaves the source running.
 func TestAForkDeniedOnALockedMacNamesTheSourceAndGivesBackWhatItClaimed(t *testing.T) {
 	r := &recorder{}

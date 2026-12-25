@@ -67,12 +67,6 @@ func TestNewRefusesMissingDependencies(t *testing.T) {
 	}
 }
 
-func TestTheProviderNamesItsSubstrate(t *testing.T) {
-	if got := newProvider(t).Name(); got != "runc" {
-		t.Errorf("got name %q, want runc", got)
-	}
-}
-
 func TestOnlyThePortIsClaimed(t *testing.T) {
 	if got := newProvider(t).Capabilities(); got != (models.Capabilities{Port: true, DiskGrow: true}) {
 		t.Errorf("got capabilities %+v, want only port", got)

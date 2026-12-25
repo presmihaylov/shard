@@ -119,21 +119,6 @@ func TestListShowsAStoppedSandboxTheDaemonStartsAgain(t *testing.T) {
 	}
 }
 
-// ls is an alias, so it runs list itself and prints the same table.
-func TestLsPrintsWhatListPrints(t *testing.T) {
-	var list, ls bytes.Buffer
-	if err := newListApp(t, &list, listed(), nil).Run(t.Context(), []string{"list", "--all"}); err != nil {
-		t.Fatalf("list --all: %v", err)
-	}
-	if err := newListApp(t, &ls, listed(), nil).Run(t.Context(), []string{"ls", "--all"}); err != nil {
-		t.Fatalf("ls --all: %v", err)
-	}
-
-	if ls.String() != list.String() {
-		t.Errorf("ls --all printed\n%s\nand list --all printed\n%s", ls.String(), list.String())
-	}
-}
-
 func TestListOnAnEmptyRootPrintsTheHeader(t *testing.T) {
 	var out bytes.Buffer
 

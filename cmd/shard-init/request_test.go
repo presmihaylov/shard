@@ -76,19 +76,101 @@ func TestTheProcessSocketRefusesWhatItDoesNotTake(t *testing.T) {
 	}
 }
 
-// A caller admit refuses reads why, and nothing runs.
-func TestTheProcessSocketAnswersACallerItRefuses(t *testing.T) {
+func refuseAll(net.Conn) error { return errors.New("only root sends process requests") }
+
+// A refused caller reads why before it sends anything, and PID 1 closes it rather than wait out the request grace.
+func TestTheProcessSocketAnswersACallerItRefusesAtOnce(t *testing.T) {
 	g, _ := startGuest(t)
 
+	caller, pid1 := net.Pipe()
+	closeLater(t, caller)
+	served := make(chan struct{})
+	go func() {
+		g.serveRequest(pid1, refuseAll)
+		close(served)
+	}()
+	if err := caller.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var reply supervisor.Message
+	if err := supervisor.ReadHeader(caller, &reply); err != nil || reply.Kind != supervisor.KindFailure || reply.Error != "only root sends process requests" {
+		t.Fatalf("a refused caller read %+v, %v; want the refusal", reply, err)
+	}
+	select {
+	case <-served:
+	case <-time.After(requestGrace / 2):
+		t.Fatal("PID 1 still holds a refused caller")
+	}
+}
+
+// The helper still reads the refusal of a PID 1 that closed before it took the request, and nothing runs.
+func TestRunRequestReadsARefusal(t *testing.T) {
+	g, _ := startGuest(t)
+	addr := filepath.Join(shortDir(t), "process.sock")
+	setRequestAddr(t, addr)
+	l, err := net.Listen("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLater(t, l)
+	go g.acceptRequests(l, refuseAll)
+
 	run := named("web", "say:hi")
-	refuse := func(net.Conn) error { return errors.New("only root sends process requests") }
-	reply, err := ask(g, refuse, supervisor.Message{Kind: supervisor.KindRun, ID: 1, Run: &run})
-	if err != nil || reply.Kind != supervisor.KindFailure || reply.ID != 1 || reply.Error != "only root sends process requests" {
-		t.Fatalf("a refused caller got %+v, %v; want the refusal", reply, err)
+	reply, err := forward(supervisor.Message{Kind: supervisor.KindRun, ID: 1, Run: &run})
+	if err != nil || reply.Kind != supervisor.KindFailure || reply.Error != "only root sends process requests" {
+		t.Fatalf("the helper read %+v, %v; want the refusal", reply, err)
 	}
 	if names := g.procsNamed(); len(names) != 0 {
 		t.Fatalf("a refused caller ran %q", names)
 	}
+}
+
+// PID 1 serves at most maxRequests callers at once and takes the next once one leaves.
+func TestTheProcessSocketServesABoundedNumberOfCallers(t *testing.T) {
+	g, _ := startGuest(t)
+	addr := filepath.Join(shortDir(t), "process.sock")
+	l, err := net.Listen("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLater(t, l)
+	admitted := make(chan struct{})
+	release := make(chan struct{})
+	hold := func(net.Conn) error {
+		admitted <- struct{}{}
+		<-release
+
+		return errors.New("held")
+	}
+	go g.acceptRequests(l, hold)
+
+	for range maxRequests + 1 {
+		conn, err := net.Dial("unix", addr)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		closeLater(t, conn)
+	}
+	for i := range maxRequests {
+		select {
+		case <-admitted:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("PID 1 served %d callers, want %d", i, maxRequests)
+		}
+	}
+	select {
+	case <-admitted:
+		t.Fatalf("PID 1 served more than %d callers at once", maxRequests)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	release <- struct{}{}
+	select {
+	case <-admitted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PID 1 never served the caller past the bound once one left")
+	}
+	close(release)
 }
 
 // A stop waits out its grace on its own goroutine, so a run on another connection answers meanwhile.
