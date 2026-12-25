@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"syscall"
 
 	"github.com/presmihaylov/shard/pkg/store"
 )
@@ -32,6 +33,14 @@ func Truncate(path string, max int64) (err error) {
 	if info.Size() <= max {
 		return nil
 	}
+	// A log written by appends has every byte on disk; one with fewer allocated than its tail is mostly holes a guest punched, and is dropped rather than copied.
+	if sparse(info, max) {
+		if err := f.Truncate(0); err != nil {
+			return fmt.Errorf("truncate %s: %w", path, err)
+		}
+
+		return nil
+	}
 
 	tail := make([]byte, max)
 	n, err := f.ReadAt(tail, info.Size()-max)
@@ -50,4 +59,14 @@ func Truncate(path string, max int64) (err error) {
 	}
 
 	return nil
+}
+
+// sparse reports whether the file holds fewer bytes on disk than the tail it would copy.
+func sparse(info fs.FileInfo, tail int64) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+
+	return st.Blocks*512 < tail
 }

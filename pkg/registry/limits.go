@@ -104,13 +104,22 @@ type manifestCap struct {
 
 func (t manifestCap) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
-	if err != nil || !isManifest(req.URL.Path) {
+	if err != nil || !isManifest(firstRequest(req).URL.Path) {
 		return resp, err //nolint:wrapcheck // a RoundTripper returns the transport's error as it is
 	}
 
 	resp.Body = &cappedBody{ReadCloser: resp.Body, left: t.limit, limit: t.limit}
 
 	return resp, nil
+}
+
+// firstRequest is the request a redirect chain started from, so a manifest sent on to a CDN URL stays capped.
+func firstRequest(req *http.Request) *http.Request {
+	for req.Response != nil && req.Response.Request != nil {
+		req = req.Response.Request
+	}
+
+	return req
 }
 
 // isManifest matches /v2/<name>/manifests/<reference>, and never a blob of a repository with manifests in its name.

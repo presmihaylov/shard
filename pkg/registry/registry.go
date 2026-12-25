@@ -48,8 +48,12 @@ type Store struct {
 	platform  v1.Platform
 	keychain  authn.Keychain
 	transport http.RoundTripper
-	insecure  map[string]bool
-	limits    Limits
+	// guarded is the transport of a pull WithGuard marked: the same one, with a dialer that refuses a private address.
+	guarded  http.RoundTripper
+	insecure map[string]bool
+	// private is the hosts a guarded pull may still reach on a private address.
+	private map[string]bool
+	limits  Limits
 }
 
 type Option func(*Store)
@@ -93,15 +97,23 @@ func Open(dir string, opts ...Option) (*Store, error) {
 		keychain:  authn.DefaultKeychain,
 		transport: defaultTransport(),
 		insecure:  map[string]bool{},
+		private:   map[string]bool{},
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
 
-	// Last, so it wraps whatever transport the options settled on and no caller can opt out of it.
+	// An insecure registry is a local one the operator already opened, so a guarded pull may reach it too.
+	for host := range s.insecure {
+		s.private[hostKey(host)] = true
+	}
+
+	// Last, so they wrap whatever transport the options settled on and no caller can opt out of either.
+	s.guarded = httpsOnly{next: guard(s.transport, s.private), allowed: s.insecure}
 	s.transport = httpsOnly{next: s.transport, allowed: s.insecure}
 	if s.limits.Manifest > 0 {
 		s.transport = manifestCap{next: s.transport, limit: s.limits.Manifest}
+		s.guarded = manifestCap{next: s.guarded, limit: s.limits.Manifest}
 	}
 
 	return s, nil
@@ -217,10 +229,15 @@ func (s *Store) Pull(ctx context.Context, ref string, progress Progress) (Image,
 		return Image{}, err
 	}
 
+	rt := s.transport
+	if Guarded(ctx) {
+		rt = s.guarded
+	}
+
 	img, err := remote.Image(parsed,
 		remote.WithContext(ctx),
 		remote.WithAuthFromKeychain(s.keychain),
-		remote.WithTransport(s.transport),
+		remote.WithTransport(rt),
 		remote.WithPlatform(s.platform),
 	)
 	if err != nil {
@@ -228,7 +245,7 @@ func (s *Store) Pull(ctx context.Context, ref string, progress Progress) (Image,
 	}
 
 	if err := sha256Named(parsed.Name(), img); err != nil {
-		return Image{}, err
+		return Image{}, privateFetch(parsed.Name(), err)
 	}
 
 	if err := s.limits.checkDeclared(parsed.Name(), img); err != nil {
@@ -240,11 +257,20 @@ func (s *Store) Pull(ctx context.Context, ref string, progress Progress) (Image,
 	}
 
 	if err := s.write(parsed.Name(), img, progress); err != nil {
-		return Image{}, err
+		return Image{}, privateFetch(parsed.Name(), err)
 	}
 
 	// Read back off the layout rather than off the wire, so a pull that reports success is a pull you can use.
 	return s.Get(parsed.Name())
+}
+
+// privateFetch names a private address met past the manifest, on a redirect or a blob host, as a refused registry is named.
+func privateFetch(ref string, err error) error {
+	if _, ok := errors.AsType[*PrivateAddressError](err); ok {
+		return &FetchError{Ref: ref, Err: err}
+	}
+
+	return err
 }
 
 // FetchError is a manifest the registry did not hand over; its public text keeps only the registry's answer, since a credential helper's failure can name a host path.
@@ -258,6 +284,10 @@ func (e *FetchError) Error() string { return fmt.Sprintf("fetch %s: %v", e.Ref, 
 func (e *FetchError) Unwrap() error { return e.Err }
 
 func (e *FetchError) Public() string {
+	// Ahead of the plaintext refusal, as ggcr tries http beside https on a private host and reports both.
+	if private, ok := errors.AsType[*PrivateAddressError](e.Err); ok {
+		return fmt.Sprintf("fetch %s: %s", e.Ref, private.Public())
+	}
 	if plaintext, ok := errors.AsType[*PlaintextError](e.Err); ok {
 		return fmt.Sprintf("fetch %s: %v", e.Ref, plaintext)
 	}

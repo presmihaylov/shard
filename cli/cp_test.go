@@ -6,15 +6,20 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/tarball"
+	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/supervisor"
 )
 
@@ -478,5 +483,69 @@ func TestCpTargetOfReadsTheSandboxSide(t *testing.T) {
 		if got := cpTargetOf(arg); got != want {
 			t.Errorf("cpTargetOf(%q) = %+v, want %+v", arg, got, want)
 		}
+	}
+}
+
+// A guest file past the cap is refused and its temp file removed, never kept cut short at the cap.
+func TestCopyOutRefusesAFileOverTheCap(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "big")
+
+	err := writeAtomic(target, capped(strings.NewReader(strings.Repeat("x", 11)), 10), 0o600, nil)
+	if err == nil {
+		t.Fatal("a stream over the cap was copied")
+	}
+	entries, readErr := os.ReadDir(dir)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a refused copy left %d files behind", len(entries))
+	}
+
+	if err := writeAtomic(target, capped(strings.NewReader(strings.Repeat("x", 10)), 10), 0o600, nil); err != nil {
+		t.Fatalf("a stream at the cap was refused: %v", err)
+	}
+}
+
+// A stat refused with anything but 404 stops the copy before any write, so a source never lands as dst itself when dst may be a directory.
+func TestCpStopsWhenTheDestinationStatIsRefused(t *testing.T) {
+	for _, src := range []string{"file", "dir"} {
+		t.Run(src, func(t *testing.T) {
+			root, err := os.MkdirTemp("/tmp", "shardcp") //nolint:usetesting // t.TempDir is too long for a socket path
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(root) })
+			l, err := net.Listen("unix", filepath.Join(root, api.SocketFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var asked []string
+			srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				asked = append(asked, r.Method)
+				mu.Unlock()
+				w.WriteHeader(http.StatusTooManyRequests)
+			})}
+			go srv.Serve(l)
+			t.Cleanup(func() { srv.Close() })
+
+			from := writeHostFile(t, "f", "data", 0o644)
+			if src == "dir" {
+				from = tree(t, t.TempDir(), "app")
+			}
+			app := App{Root: root, Out: io.Discard, Err: io.Discard}
+			if err := app.Run(t.Context(), []string{"cp", from, "sandbox1:/dst"}); err == nil {
+				t.Fatal("cp went on past a refused stat")
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if slices.ContainsFunc(asked, func(m string) bool { return m != http.MethodHead }) {
+				t.Fatalf("cp sent %v after a refused stat, want only the HEAD", asked)
+			}
+		})
 	}
 }

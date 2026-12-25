@@ -25,6 +25,9 @@ func (b Bundle) Mount(lower string) error {
 	if mounted {
 		return nil
 	}
+	if err := b.unshiftLayer(); err != nil {
+		return err
+	}
 
 	options := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", lower, b.Upper, b.Work)
 	if err := syscall.Mount("overlay", b.RootFS, "overlay", 0, options); err != nil {

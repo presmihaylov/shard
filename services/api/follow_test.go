@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/sandbox"
 )
@@ -221,5 +223,50 @@ func stop(t *testing.T, s seeded) {
 	})
 	if err != nil {
 		t.Fatalf("Update: %v", err)
+	}
+}
+
+// Past the cap on one sandbox's follows the next is refused with 429 naming the flag, and a follow that ends frees its slot.
+func TestALogFollowPastTheSandboxCapIs429(t *testing.T) {
+	s := seed(t)
+	s.verbs.lines = []string{"first\n"}
+	s.verbs.stops = make(chan struct{})
+	s.verbs.reason = sandbox.LogsStopped
+	server := httptest.NewServer(api.NewHandler("v-test", fakeProcess{}, s.repo, nil, s.verbs, s.stores, s.egress, nil, s.log, api.WithFollowLimits(1, 10)))
+	t.Cleanup(server.Close)
+	s.server = server
+	path := "/v0/sandboxes/" + s.running.ID + "/processes/web/logs?follow=true"
+
+	held := follow(t, s, path)
+	// The first line proves the follow holds its slot before the next asks.
+	if line, err := held.body.ReadString('\n'); held.status != http.StatusOK || err != nil || line != "first\n" {
+		t.Fatalf("a follow under the cap answered %d %q %v", held.status, line, err)
+	}
+
+	over := follow(t, s, path)
+	var body map[string]any
+	if err := json.NewDecoder(over.body).Decode(&body); err != nil {
+		t.Fatalf("decode the refusal: %v", err)
+	}
+	if got := errorOf(t, body); over.status != http.StatusTooManyRequests || got.code != string(models.CodeConnectionLimit) || !strings.Contains(got.message, "--max-log-followers-per-sandbox") {
+		t.Fatalf("the follow past the cap answered %d %+v, want 429 connection_limit naming the flag", over.status, got)
+	}
+
+	close(s.verbs.stops)
+	if _, err := io.ReadAll(held.body); err != nil {
+		t.Fatal(err)
+	}
+	<-s.verbs.ended
+	s.verbs.stops = nil
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		again := follow(t, s, path)
+		if again.status == http.StatusOK {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a follow after the first ended answered %d, want its slot back", again.status)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

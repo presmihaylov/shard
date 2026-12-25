@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/presmihaylov/shard/models"
@@ -76,11 +77,20 @@ type Config struct {
 	Firewall HostFirewall
 }
 
+// rulesHost is where the ruleset is loaded and read back, and the bridge it judges: the netns manager, or a test's fake.
+type rulesHost interface {
+	ApplyRuleset(ctx context.Context, ruleset string) error
+	ListTable(ctx context.Context, family, table string) (string, bool, error)
+	SetUp(ctx context.Context, link string) error
+	SetDown(ctx context.Context, link string) error
+}
+
 // Service allocates and releases a sandbox's network. It holds nothing in memory between calls, so
 // a later shard process can release what this one allocated.
 type Service struct {
 	cfg     Config
 	manager *netns.Manager
+	rules   rulesHost
 	pool    *pool
 	gateway netip.Addr
 
@@ -94,6 +104,9 @@ type Service struct {
 	uncut []netip.Addr
 	// forget deletes what the kernel tracks from the addresses; a test swaps it.
 	forget func(ctx context.Context, sources []netip.Addr) error
+	// listed is each table as nft printed it after the last load, by family, and held is a bridge KeepTables took down; both under ensure.
+	listed map[string]string
+	held   bool
 
 	firewall sync.Mutex
 	// zoned is the firewalld zone made by this process, which a reload keeps.
@@ -116,7 +129,7 @@ func New(cfg Config, manager *netns.Manager) (*Service, error) {
 		return nil, err
 	}
 
-	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway, names: &Names{}, forget: conntrack.DeleteFrom}, nil
+	return &Service{cfg: cfg, manager: manager, rules: manager, pool: p, gateway: gateway, names: &Names{}, forget: conntrack.DeleteFrom}, nil
 }
 
 // normalise applies the defaults and refuses a subnet no sandbox could be addressed from.
@@ -204,6 +217,29 @@ func (s *Service) ensureCutting(ctx context.Context, fresh ...netip.Addr) error 
 		return err
 	}
 
+	return s.loadOrHold(ctx, fresh)
+}
+
+// loadOrHold is load, and holds the bridge down when the load fails with shard's tables gone. A failed
+// load leaves the tables nft held before it, which still judge the bridge; with those gone too, a bridge
+// an earlier daemon brought up would carry traffic no table judges.
+func (s *Service) loadOrHold(ctx context.Context, fresh []netip.Addr) error {
+	err := s.load(ctx, fresh)
+	if _, held := errors.AsType[*HeldChains](err); err == nil || held {
+		return err
+	}
+
+	live, listErr := s.listTables(ctx)
+	if listErr != nil || len(missing(live)) == 0 {
+		return err
+	}
+
+	return s.hold(ctx, err)
+}
+
+// load renders the whole ruleset from the records, loads it, reads it back, and only then lets the
+// bridge carry traffic, so no packet crosses the bridge before the tables that judge it are in.
+func (s *Service) load(ctx context.Context, fresh []netip.Addr) error {
 	chains, held, err := s.chains(ctx)
 	if err != nil {
 		return err
@@ -217,13 +253,30 @@ func (s *Service) ensureCutting(ctx context.Context, fresh ...netip.Addr) error 
 	now := s.names.clock()
 	sets := s.namedSets(chains, s.names.snapshot(), now)
 	ruleset := s.ruleset(chains, leases, sets, now)
-	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
+	if err := s.rules.ApplyRuleset(ctx, ruleset); err != nil {
 		return refused(err, ruleset)
 	}
 	s.sets = sets.loaded(now)
 	s.names.Retain(chains)
-	if err := s.settle(ctx, chains, fresh); err != nil {
+	// A cut that fails keeps its addresses for the next load to cut, and is reported only once the tables
+	// read back and the bridge is up: an UncutError always means the tables judge the bridge.
+	cut := s.settle(ctx, chains, fresh)
+
+	listed, err := s.listTables(ctx)
+	if err != nil {
 		return err
+	}
+	if gone := missing(listed); len(gone) != 0 {
+		return fmt.Errorf("nft took the ruleset but lists no %s", strings.Join(gone, " and no "))
+	}
+	s.listed = listed
+
+	if err := s.rules.SetUp(ctx, s.cfg.Bridge); err != nil {
+		return err
+	}
+	s.held = false
+	if cut != nil {
+		return cut
 	}
 	if held != nil {
 		return held

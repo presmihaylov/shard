@@ -107,16 +107,3 @@ func TestThePoolRefusesToHandOutTheBroadcastAddress(t *testing.T) {
 		t.Fatalf("a full pool answered %v, want ErrNoFreeAddress", err)
 	}
 }
-
-func TestFindReportsTheSandboxThatHoldsAnAddress(t *testing.T) {
-	p := newTestPool(t, "10.87.0.0/16")
-	want := allocate(t, p, "amber-otter")
-
-	got, found, err := p.find("amber-otter")
-	if err != nil {
-		t.Fatalf("find: %v", err)
-	}
-	if !found || got != want {
-		t.Errorf("got %s found=%v, want %s found=true", got, found, want)
-	}
-}

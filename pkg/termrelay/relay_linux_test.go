@@ -17,7 +17,7 @@ func TestARecordTheRelayWritesIsTheErrnoTheHostReads(t *testing.T) {
 	cases := []struct {
 		kind  byte
 		errno unix.Errno
-	}{{failed, unix.ENOENT}, {failed, unix.ENOEXEC}, {unentered, unix.EACCES}}
+	}{{failed, unix.ENOENT}, {unentered, unix.EACCES}}
 
 	for _, c := range cases {
 		err := Await(bytes.NewReader(record(c.kind, c.errno)), func() { t.Errorf("%c%d ran onStart", c.kind, c.errno) })

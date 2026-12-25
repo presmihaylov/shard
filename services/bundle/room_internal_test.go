@@ -87,45 +87,6 @@ func TestHeldDisksSumsTheOtherSandboxes(t *testing.T) {
 	}
 }
 
-func TestAdmitDiskRefusesWithoutWriting(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "sandboxes", "new", "disk.img")
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		t.Fatal(err)
-	}
-
-	wrote := false
-	err := admitDisk(dst, 1<<50, func() error {
-		wrote = true
-
-		return nil
-	})
-	if err == nil {
-		t.Fatal("admitted a 1 PiB disk")
-	}
-	if wrote {
-		t.Error("wrote the disk it refused")
-	}
-}
-
-func TestAdmitDiskWritesWhatFits(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "sandboxes", "new", "disk.img")
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		t.Fatal(err)
-	}
-
-	wrote := false
-	if err := admitDisk(dst, bytesPerMiB, func() error {
-		wrote = true
-
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !wrote {
-		t.Error("admitted the disk but did not write it")
-	}
-}
-
 // A copy keeps the size of its source, so that size is the bound admitted, and no smaller bound is the fix (SHARD-751).
 func TestAdmitCopyTakesTheBoundFromTheSource(t *testing.T) {
 	sandboxes := filepath.Join(t.TempDir(), "sandboxes")

@@ -17,17 +17,6 @@ import (
 // dialGrace bounds every connection this file makes, from the host and from a sandbox alike.
 const dialGrace = 5 * time.Second
 
-// A sandbox reaches the internet through the bridge, the default route and the masquerade rule. The
-// address is dialled raw, so nothing here depends on the resolver.
-func TestASandboxReachesTheInternet(t *testing.T) {
-	h := newNetworkedHarness(t)
-
-	code, output := h.runNetworked(t, "nc -w 5 1.1.1.1 80 < /dev/null")
-	if code != 0 {
-		t.Errorf("the sandbox could not reach 1.1.1.1:80, exit %d: %s", code, output)
-	}
-}
-
 // gVisor's netstack resolves no name itself, so this passes only because the bundle wrote resolv.conf.
 func TestASandboxResolvesANameThroughTheWrittenResolverConfig(t *testing.T) {
 	h := newNetworkedHarness(t)

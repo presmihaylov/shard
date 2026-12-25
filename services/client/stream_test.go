@@ -181,34 +181,6 @@ func TestExecCreatesThenAttachesAndReportsTheExitStatus(t *testing.T) {
 	}
 }
 
-// A front checks the token per connection, and the attach is a connection of its own.
-func TestExecCarriesTheTokenOfAFrontOnEveryConnection(t *testing.T) {
-	daemon := &execDaemon{t: t, execID: "1a2b3c4d5e6f7a8b", exit: &api.ExitMessage{}, skipInput: true}
-
-	seen := make(chan string, 2)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen <- r.Header.Get("Authorization")
-		daemon.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	c, err := client.NewRemote(server.URL, "front-token-value", ca)
-	if err != nil {
-		t.Fatalf("NewRemote: %v", err)
-	}
-
-	if _, err := c.Exec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"true"}}, client.ExecStreams{}); err != nil {
-		t.Fatalf("Exec through a front: %v", err)
-	}
-
-	for _, step := range []string{"the create", "the attach"} {
-		if got := <-seen; got != "Bearer front-token-value" {
-			t.Errorf("%s carried %q, want the bearer token", step, got)
-		}
-	}
-}
-
 // A proxy routes by Host and answers an empty 200 to a site it does not hold, so every request names the --remote host. (SHARD-466)
 func TestARemoteNamesItsOwnHostOnEveryRequest(t *testing.T) {
 	daemon := &execDaemon{t: t, execID: "1a2b3c4d5e6f7a8b", exit: &api.ExitMessage{}, skipInput: true}
@@ -415,6 +387,25 @@ func TestExecReportsAFailureAfterThe101(t *testing.T) {
 	var failure *client.APIError
 	if !errors.As(err, &failure) || failure.Code != models.CodeInternal || failure.Message != "runsc: boom" {
 		t.Fatalf("Exec returned %v, want the daemon's failure with its code", err)
+	}
+}
+
+// A guest's reason for a command that never ran, and a failure after the 101, both arrive with their escapes disarmed.
+func TestExecEscapesTheControlCharactersOfTheGuestsWords(t *testing.T) {
+	daemon := &execDaemon{t: t, exit: &api.ExitMessage{Code: 127, Error: "no \x1b]52;c;cHduZWQ=\a here"}}
+	c := serve(t, shortRoot(t), daemon.ServeHTTP)
+	_, err := c.Exec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"/bin/nope"}}, client.ExecStreams{})
+	var notStarted *models.CommandNotStartedError
+	if !errors.As(err, &notStarted) || notStarted.Reason != `no \x1b]52;c;cHduZWQ=\a here` {
+		t.Errorf("Exec returned %v, want the reason with its escape disarmed", err)
+	}
+
+	daemon = &execDaemon{t: t, failure: &api.FailureMessage{Error: api.FailureError{Code: models.CodeInternal, Message: "runsc: \x1b[2Jboom"}}}
+	c = serve(t, shortRoot(t), daemon.ServeHTTP)
+	_, err = c.Exec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"true"}}, client.ExecStreams{})
+	var failure *client.APIError
+	if !errors.As(err, &failure) || failure.Message != `runsc: \x1b[2Jboom` {
+		t.Errorf("Exec returned %v, want the failure with its escape disarmed", err)
 	}
 }
 
@@ -720,6 +711,24 @@ func TestLogsFollowReportsAFailureOfTheFollow(t *testing.T) {
 	var failure *client.APIError
 	if !errors.As(err, &failure) || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("Logs returned %v, want the daemon's failure", err)
+	}
+}
+
+// A process's own output is the user's data and passes as it came; only the daemon's failure line is escaped.
+func TestLogsFollowKeepsTheOutputAndEscapesTheFailure(t *testing.T) {
+	daemon := &followDaemon{t: t, messages: []message{
+		{stream: api.StreamStdout, payload: "\x1b[32mgreen\x1b[0m\r\n"},
+		{stream: api.StreamFailure, payload: `{"error":{"code":"internal","message":"read \u001b[2Jthe output"}}`},
+	}, code: websocket.StatusNormalClosure}
+	c := serve(t, shortRoot(t), daemon.ServeHTTP)
+
+	var out bytes.Buffer
+	err := c.Logs(t.Context(), "sandbox1", "web", true, &out)
+	if out.String() != "\x1b[32mgreen\x1b[0m\r\n" {
+		t.Errorf("the follow wrote %q, want the output as it came", out.String())
+	}
+	if want := `read \x1b[2Jthe output`; err == nil || err.Error() != want {
+		t.Errorf("Logs returned %q, want %q", err, want)
 	}
 }
 

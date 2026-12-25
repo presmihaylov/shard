@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/pty"
@@ -37,7 +38,67 @@ type session struct {
 	// stdinOnce lets the frame reader and the release both close stdin, and only the first one logs a failure.
 	stdinOnce sync.Once
 	term      *pty.Pty
+	// idle holds the drain's view of the output, so the quiet check and the cut see every pump update or none.
+	idle idleState
 }
+
+// idleState is what awaitOutput decides on, all under mu.
+type idleState struct {
+	mu sync.Mutex
+	// lastRead is when a pump last read output or finished sending it; cut drops what a pump reads once the drain gave up.
+	lastRead time.Time
+	cut      bool
+	// sending counts the frames a pump is writing to the host now, since one waiting on a slow host is not silence.
+	sending int
+}
+
+// read marks output just read, and says whether to send it: not once the drain has cut.
+func (i *idleState) read() bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.lastRead = time.Now()
+	if i.cut {
+		return false
+	}
+	i.sending++
+
+	return true
+}
+
+// sent ends a send read started, which starts a fresh quiet period.
+func (i *idleState) sent() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.lastRead = time.Now()
+	i.sending--
+}
+
+// cutIfQuiet cuts once the output has been quiet for outputIdle with no frame in flight, and otherwise says how long to wait.
+func (i *idleState) cutIfQuiet() (time.Duration, bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	left := outputIdle - time.Since(i.lastRead)
+	if left > 0 {
+		return left, false
+	}
+	if i.sending > 0 {
+		// The send's end starts a fresh quiet period, so look again soon.
+		return outputIdle / 4, false
+	}
+	i.cut = true
+
+	return 0, true
+}
+
+func (i *idleState) wasCut() bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	return i.cut
+}
+
+// outputIdle is how long the output may go quiet after the command exits before the exit is sent anyway.
+var outputIdle = 2 * time.Second
 
 func (t *transport) serveExec(conn net.Conn) {
 	defer conn.Close()
@@ -109,11 +170,49 @@ func (s *session) run(g *guest, header supervisor.ExecHeader) (models.ExitStatus
 	go s.readFrames(g, pid)
 
 	exit := <-exited
-	// A pty's output ends with EIO once the last holder closes, a pipe with EOF; both end the pump.
-	pumps.Wait()
+	// A pty's output ends with EIO once the last holder closes, a pipe with EOF; both end the pump, unless a process the command left keeps a write end.
+	pumped := make(chan struct{})
+	go func() {
+		pumps.Wait()
+		close(pumped)
+	}()
+	s.awaitOutput(pumped)
+	if s.idle.wasCut() {
+		s.noteCut(header.TTY)
+	}
 	s.release(outputs)
 
 	return exit, nil
+}
+
+// noteCut tells the host the output may be short, on stderr, or the one stream of a pty.
+func (s *session) noteCut(tty bool) {
+	stream := supervisor.StreamStderr
+	if tty {
+		stream = supervisor.StreamStdout
+	}
+	note := fmt.Sprintf("shard: output cut %s after the command exited: a process it left behind still holds the output open\n", outputIdle)
+	if err := s.write(stream, []byte(note)); err != nil {
+		fmt.Fprintln(os.Stderr, "shard-init: report a cut output:", err)
+	}
+}
+
+// awaitOutput waits for the pumps while output still arrives or a frame waits on the host, and stops once it has been quiet for outputIdle.
+func (s *session) awaitOutput(pumped <-chan struct{}) {
+	s.idle.mu.Lock()
+	s.idle.lastRead = time.Now()
+	s.idle.mu.Unlock()
+	for {
+		left, cut := s.idle.cutIfQuiet()
+		if cut {
+			return
+		}
+		select {
+		case <-pumped:
+			return
+		case <-time.After(left):
+		}
+	}
 }
 
 func closeAll(files []*os.File) {
@@ -202,8 +301,11 @@ func (s *session) pump(stream byte, r io.Reader) {
 	hungUp := false
 	for {
 		n, err := r.Read(buf)
-		if n > 0 && !hungUp {
-			hungUp = s.write(stream, buf[:n]) != nil
+		if n > 0 && s.idle.read() {
+			if !hungUp {
+				hungUp = s.write(stream, buf[:n]) != nil
+			}
+			s.idle.sent()
 		}
 		if err != nil {
 			return

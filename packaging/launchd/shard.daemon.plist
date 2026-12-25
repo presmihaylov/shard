@@ -9,7 +9,7 @@
 	<array>
 		<string>/usr/local/bin/shard</string>
 		<string>daemon</string>
-		<!-- launchd opens the log once, so the daemon opens it itself and reopens it on the SIGHUP newsyslog sends. -->
+		<!-- launchd opens the log once, so the daemon opens it itself and reopens it once newsyslog rotates it. -->
 		<string>--log</string>
 		<string>/var/log/shard/daemon.log</string>
 	</array>

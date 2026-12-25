@@ -446,3 +446,46 @@ func statOf(t *testing.T, path string) fs.FileInfo {
 
 	return info
 }
+
+// A key its group can write would let any member forge tokens, so it is refused like one everyone can read (deepsec L9).
+func TestSigningKeyRefusesAGroupWritableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(path, []byte(strings.Repeat("a", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o620); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := SigningKey(t.TempDir(), path)
+	if err == nil || !strings.Contains(err.Error(), "which its group can write") {
+		t.Fatalf("SigningKey on a 0620 file = %v, want a refusal naming the group write", err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SigningKey(t.TempDir(), path); err != nil {
+		t.Fatalf("SigningKey on a 0640 file = %v, want the key", err)
+	}
+}
+
+// ownedBy is a file at 0600 whose owner is uid, which no test can chown a real file to.
+type ownedBy struct {
+	fs.FileInfo
+	uid uint32
+}
+
+func (o ownedBy) Mode() fs.FileMode { return 0o600 }
+func (o ownedBy) Sys() any          { return &syscall.Stat_t{Uid: o.uid} }
+
+func TestTrustedRefusesAFileAStrangerOwns(t *testing.T) {
+	stranger := uint32(os.Geteuid() + 4242)
+	if err := trusted("the key", ownedBy{uid: stranger}); err == nil || !strings.Contains(err.Error(), "neither root nor this process") {
+		t.Fatalf("trusted on a stranger's file = %v, want a refusal", err)
+	}
+	for _, uid := range []uint32{0, uint32(os.Geteuid())} {
+		if err := trusted("the key", ownedBy{uid: uid}); err != nil {
+			t.Errorf("trusted on a file uid %d owns = %v, want nil", uid, err)
+		}
+	}
+}

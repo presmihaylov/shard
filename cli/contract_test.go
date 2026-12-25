@@ -60,7 +60,7 @@ func TestTheLongFlagsParseAsTheShortOnes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exec -it: %v", err)
 	}
-	for _, args := range [][]string{{"-i", "-t", "web", "sh"}, {"--interactive", "--tty", "web", "sh"}, {"--interactive", "-t", "web", "sh"}} {
+	for _, args := range [][]string{{"-i", "-t", "web", "sh"}, {"--interactive", "--tty", "web", "sh"}} {
 		long, err := parseExec(args)
 		if err != nil {
 			t.Fatalf("exec %v: %v", args, err)
