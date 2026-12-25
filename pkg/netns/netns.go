@@ -6,10 +6,12 @@ package netns
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -35,6 +37,15 @@ var ErrNotLinux = errors.New("the host network needs Linux")
 // forwardingPath is the switch that lets the host route a sandbox's packets out of the box.
 const forwardingPath = "/proc/sys/net/ipv4/ip_forward"
 
+// classNetPath is where the kernel shows each host interface.
+const classNetPath = "/sys/class/net"
+
+// macSetByUser is NET_ADDR_SET in linux/netdevice.h: a bridge with it no longer takes its MAC from its ports.
+const macSetByUser = "3"
+
+// noMAC is what a bridge that follows its ports has once the last one left; one pinned to it carries nothing.
+const noMAC = "00:00:00:00:00:00"
+
 // waitDelay bounds how long a cancelled call waits for the output pipes after the kill signal.
 const waitDelay = 2 * time.Second
 
@@ -56,8 +67,9 @@ var (
 // Manager runs one host's network commands. It holds no state between calls, so any shard process
 // can tear down what another one built.
 type Manager struct {
-	ipPath  string
-	nftPath string
+	ipPath   string
+	nftPath  string
+	classNet string
 }
 
 // Option configures a Manager.
@@ -79,7 +91,7 @@ func New(opts ...Option) (*Manager, error) {
 		return nil, ErrNotLinux
 	}
 
-	m := &Manager{ipPath: "ip", nftPath: "nft"}
+	m := &Manager{ipPath: "ip", nftPath: "nft", classNet: classNetPath}
 	for _, opt := range opts {
 		opt(m)
 	}
@@ -170,11 +182,58 @@ func (m *Manager) EnsureBridge(ctx context.Context, name string, gateway netip.P
 		return err
 	}
 
+	if err := m.pinMAC(ctx, name); err != nil {
+		return err
+	}
+
 	if err := m.run(ctx, "addr", "add", gateway.String(), "dev", name); err != nil && !errors.Is(err, ErrExists) {
 		return err
 	}
 
 	return nil
+}
+
+// pinMAC sets the MAC the bridge already has, or the kernel moves it whenever the port with the lowest one
+// goes, and every sandbox loses its gateway until its neighbour entry expires.
+func (m *Manager) pinMAC(ctx context.Context, bridge string) error {
+	assigned, err := m.linkAttribute(bridge, "addr_assign_type")
+	if err != nil {
+		return err
+	}
+	if assigned == macSetByUser {
+		return nil
+	}
+
+	mac, err := m.linkAttribute(bridge, "address")
+	if err != nil {
+		return err
+	}
+	if mac == noMAC {
+		mac = randomMAC()
+	}
+
+	return m.run(ctx, "link", "set", bridge, "address", mac)
+}
+
+func (m *Manager) linkAttribute(link, attribute string) (string, error) {
+	path := filepath.Join(m.classNet, link, attribute)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+
+	return strings.TrimSpace(string(data)), nil
+}
+
+// randomMAC is a locally administered unicast address, which is what the kernel gives a new bridge.
+func randomMAC() string {
+	mac := make(net.HardwareAddr, 6)
+	// crypto/rand never returns an error: it ends the process instead.
+	_, _ = rand.Read(mac)
+	mac[0] = mac[0]&^1 | 2
+
+	return mac.String()
 }
 
 // AttachBridge makes the interface a port of the bridge.
