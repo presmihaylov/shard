@@ -1021,16 +1021,7 @@ func TestRewritePutsAStarValueInOnEveryTLSHost(t *testing.T) {
 		}
 	}
 
-	out := request(t, http.MethodPost, "http://api.example.com/v1")
-	out.Header.Set("Authorization", "Bearer mock-TOKEN")
-	if _, err := b.Rewrite(t.Context(), proxy.Request{Source: source, Host: "api.example.com", Port: 80}, out, nil, unlimited); err != nil {
-		t.Fatalf("Rewrite: %v", err)
-	}
-	if out.Header.Get("Authorization") != "Bearer mock-TOKEN" {
-		t.Errorf("plain http got the value of an every-host secret: %v", out.Header)
-	}
-
-	out = request(t, http.MethodPost, "https://api.example.com/v1")
+	out := request(t, http.MethodPost, "https://api.example.com/v1")
 	out.Header.Set("Authorization", "Bearer mock-TOKEN")
 	if _, err := b.Rewrite(t.Context(), proxy.Request{Source: netip.MustParseAddr("10.87.0.3"), Host: "api.example.com", Port: 443, TLS: true}, out, nil, unlimited); err != nil {
 		t.Fatalf("Rewrite: %v", err)

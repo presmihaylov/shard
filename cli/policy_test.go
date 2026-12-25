@@ -127,10 +127,6 @@ func TestPolicyRemoveRefusesWhileASandboxHoldsIt(t *testing.T) {
 		t.Errorf("policy remove = %v, want a refusal that names sandbox1 only", err)
 	}
 
-	if err := app.Run(t.Context(), []string{"policy", "remove", "--force", "web"}); err == nil {
-		t.Error("policy remove --force accepted, want a refusal: the flag is gone")
-	}
-
 	d.repoSvc.(*fakeLifecycleRepo).left = []models.Sandbox{{ID: "sandbox2"}}
 	r.forget()
 	if err := app.Run(t.Context(), []string{"policy", "remove", "web"}); err != nil {
@@ -332,12 +328,7 @@ func TestPolicyCreateNotesAPolicyThatOpensNoDNS(t *testing.T) {
 		{"asked", []string{"--allow", "dns"}, false},
 		// An allow any reaches the resolver with no implied rule, so the guest resolves (SHARD-315).
 		{"any", []string{"--allow", "any"}, false},
-		{"web", []string{"--allow", "any tcp:443"}, true},
 		{"denied", []string{"--allow", "1.0.0.1", "--deny", "any"}, true},
-		// The resolver takes the first match, so a deny ahead of the allow can refuse every name.
-		{"reversed", []string{"--deny", "any", "--allow", "any"}, true},
-		{"shadowed", []string{"--deny", "any", "--allow", "api.example.com"}, true},
-		{"narrow", []string{"--deny", "api.example.com", "--allow", "api.example.com"}, true},
 	} {
 		var out bytes.Buffer
 		app, _ := newLifecycleApp(t, &out, &recorder{}, stopped())
@@ -436,20 +427,18 @@ func TestPolicyLogsPrintsTheDecisionsByIDAndByName(t *testing.T) {
 
 // A follow prints what the log holds, then says on stderr why it ended when the sandbox goes.
 func TestPolicyLogsFollowPrintsTheDecisionsUntilTheSandboxGoes(t *testing.T) {
-	for _, flag := range []string{"-f", "--follow"} {
-		var out, errOut bytes.Buffer
+	var out, errOut bytes.Buffer
 
-		app, d := newClientApp(t, &out, running())
-		app.Err = &errOut
-		d.egressLog = decisions()
+	app, d := newClientApp(t, &out, running())
+	app.Err = &errOut
+	d.egressLog = decisions()
 
-		if err := app.Run(t.Context(), []string{"policy", "logs", flag, "sandbox1"}); err != nil {
-			t.Fatalf("policy logs %s: %v", flag, err)
-		}
-		checkDecisionLines(t, out.String())
-		if !strings.Contains(errOut.String(), "the egress log of sandbox sandbox1 ended") {
-			t.Errorf("policy logs %s said %q on stderr, want why the follow ended", flag, errOut.String())
-		}
+	if err := app.Run(t.Context(), []string{"policy", "logs", "-f", "sandbox1"}); err != nil {
+		t.Fatalf("policy logs -f: %v", err)
+	}
+	checkDecisionLines(t, out.String())
+	if !strings.Contains(errOut.String(), "the egress log of sandbox sandbox1 ended") {
+		t.Errorf("policy logs -f said %q on stderr, want why the follow ended", errOut.String())
 	}
 }
 

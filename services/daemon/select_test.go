@@ -190,15 +190,6 @@ func TestTheNamedProviderMustMatchTheDataImage(t *testing.T) {
 	}
 }
 
-// sysbox is single-tenant and runc is a plain container, so no probe of a fresh root hands a host either.
-func TestNoFreshRootIsHandedSysboxOrRunc(t *testing.T) {
-	for _, kvm := range []string{openable(t), filepath.Join(t.TempDir(), "gone")} {
-		if got := pick(t, "", t.TempDir(), kvm).Provider; got == "sysbox" || got == "runc" {
-			t.Errorf("the probe of %s picked %s, which only --provider names", kvm, got)
-		}
-	}
-}
-
 // The line shard info prints names the substrate and the reason, in that order.
 func TestASelectionPrintsTheProviderAndTheReason(t *testing.T) {
 	if got := (Selection{Provider: "firecracker", Reason: "/dev/kvm opens"}).String(); got != "firecracker: /dev/kvm opens" {

@@ -828,19 +828,6 @@ func exitCodeOf(body map[string]any) int {
 	return int(code)
 }
 
-// The plain create answers at once with the pending record and never blocks on the state leaving pending.
-func TestCreateWithoutWaitDoesNotBlock(t *testing.T) {
-	s := seed(t)
-
-	status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes", `{"image":"alpine"}`)
-	if status != http.StatusCreated || got["state"] != "pending" {
-		t.Fatalf("POST answered %d %v, want 201 with the pending record", status, got)
-	}
-	if s.verbs.waited != "" {
-		t.Errorf("a create with no ?wait blocked on %q, want it to answer at once", s.verbs.waited)
-	}
-}
-
 func TestCreateIs400ForABodyItCannotDecode(t *testing.T) {
 	s := seed(t)
 

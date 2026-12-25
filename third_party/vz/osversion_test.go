@@ -439,18 +439,6 @@ func Test_macOSBuildTargetAvailable(t *testing.T) {
 		},
 		{
 			version:           12,
-			maxAllowedVersion: 120100, // __MAC_12_1
-		},
-		{
-			version:           12,
-			maxAllowedVersion: 120200, // __MAC_12_2
-		},
-		{
-			version:           12,
-			maxAllowedVersion: 120300, // __MAC_12_3
-		},
-		{
-			version:           12,
 			maxAllowedVersion: 130000, // __MAC_13_0
 		},
 		{

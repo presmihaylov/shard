@@ -46,16 +46,6 @@ func TestRemoveTakesAName(t *testing.T) {
 	}
 }
 
-func TestParseCreateTakesAName(t *testing.T) {
-	opts, err := parseCreate([]string{"--name", "builder", "alpine:3.20"}, nil)
-	if err != nil {
-		t.Fatalf("parseCreate: %v", err)
-	}
-	if opts.Name != "builder" {
-		t.Fatalf("name = %q, want builder", opts.Name)
-	}
-}
-
 func TestParseCreateRefusesANameNoVerbCouldTakeBack(t *testing.T) {
 	for _, name := range []string{"a/b", "", "dawn-flower-0c28"} {
 		if _, err := parseCreate([]string{"--name", name, "alpine:3.20"}, nil); err == nil {

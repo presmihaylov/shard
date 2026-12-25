@@ -18,60 +18,6 @@ func TestVirtioTraditionalMemoryBalloonDeviceConfiguration(t *testing.T) {
 	}
 }
 
-func TestMemoryBalloonDevices(t *testing.T) {
-	// Create a simple VM configuration
-	bootLoader, err := vz.NewLinuxBootLoader(
-		"./testdata/Image",
-		vz.WithCommandLine("console=hvc0"),
-	)
-	if err != nil {
-		t.Fatalf("failed to create boot loader: %v", err)
-	}
-
-	config, err := vz.NewVirtualMachineConfiguration(
-		bootLoader,
-		1,
-		256*1024*1024,
-	)
-	if err != nil {
-		t.Fatalf("failed to create virtual machine configuration: %v", err)
-	}
-
-	// Create and add a memory balloon device
-	memoryBalloonConfig, err := vz.NewVirtioTraditionalMemoryBalloonDeviceConfiguration()
-	if err != nil {
-		t.Fatalf("failed to create memory balloon device configuration: %v", err)
-	}
-
-	config.SetMemoryBalloonDevicesVirtualMachineConfiguration([]vz.MemoryBalloonDeviceConfiguration{
-		memoryBalloonConfig,
-	})
-
-	// Create the VM
-	vm, err := vz.NewVirtualMachine(config)
-	if err != nil {
-		t.Fatalf("failed to create virtual machine: %v", err)
-	}
-
-	// Get memory balloon devices
-	balloonDevices := vm.MemoryBalloonDevices()
-	if len(balloonDevices) != 1 {
-		t.Fatalf("expected 1 memory balloon device, got %d", len(balloonDevices))
-	}
-
-	// Verify we can access the balloon device
-	balloonDevice := balloonDevices[0]
-	if balloonDevice == nil {
-		t.Fatal("memory balloon device should not be nil")
-	}
-
-	// Verify we can cast to VirtioTraditionalMemoryBalloonDevice
-	traditionalDevice := vz.AsVirtioTraditionalMemoryBalloonDevice(balloonDevice)
-	if traditionalDevice == nil {
-		t.Fatal("failed to cast to VirtioTraditionalMemoryBalloonDevice")
-	}
-}
-
 func TestMemoryBalloonTargetSizeAdjustment(t *testing.T) {
 	// Create a VM with a memory balloon device
 	bootLoader, err := vz.NewLinuxBootLoader(

@@ -43,7 +43,7 @@ func echoOnce(t *testing.T) uint16 {
 	return uint16(l.Addr().(*net.TCPAddr).Port) //nolint:gosec // a port fits
 }
 
-// forwardConn opens a forward port connection once the control port answers, which says every port listens.
+// forwardConn opens a forward port connection to a supervisor a host already holds.
 func forwardConn(t *testing.T) net.Conn {
 	t.Helper()
 	_, dial := startTransport(t)

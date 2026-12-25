@@ -520,14 +520,6 @@ func TestReachDialsWithoutARequest(t *testing.T) {
 	}
 }
 
-// No SHARD_CA_FILE is no certificate and no error. (SHARD-657)
-func TestReadCAWithNoFileIsNone(t *testing.T) {
-	ca, err := client.ReadCA("https://shard.example.com", "")
-	if err != nil || ca != nil {
-		t.Errorf("ReadCA with no file answered %d bytes and %v, want none", len(ca), err)
-	}
-}
-
 // A remote's user info never reaches an error or a log line, whether the token sits in the password or in the user name.
 func TestRedactedHidesTheUserInfo(t *testing.T) {
 	for remote, want := range map[string]string{

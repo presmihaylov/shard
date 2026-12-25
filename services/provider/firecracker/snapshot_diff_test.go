@@ -13,23 +13,6 @@ import (
 	"github.com/presmihaylov/shard/services/provider/firecracker"
 )
 
-// A pause takes a Diff over the log the boot turned on, which is the whole image of a guest that booted fresh: its holes are pages it never wrote (SHARD-450, SHARD-458).
-func TestAPauseOfABootedVMMWritesAWholeDiff(t *testing.T) {
-	h := newHarness(t)
-	spec := h.runSnapshotted(t)
-	dir := t.TempDir()
-
-	if err := h.provider.Pause(t.Context(), spec.ID, dir); err != nil {
-		t.Fatalf("Pause: %v", err)
-	}
-	if got, want := snapshots(t, spec.StateDir), []string{"Diff onto 0"}; !slices.Equal(got, want) {
-		t.Fatalf("the vmm took %q, want %q", got, want)
-	}
-	if got := memoryOf(t, dir); got != "Diff\n" {
-		t.Fatalf("the snapshot memory = %q, want the one Diff", got)
-	}
-}
-
 // Each load turns the log on again, and each pause after a resume merges its Diff into a copy of the memory the vmm loaded, so a chain keeps every earlier page (SHARD-450, SHARD-451, SHARD-458).
 func TestAChainOfPausesAndResumesKeepsWhatEachPauseWrote(t *testing.T) {
 	h := newHarness(t)

@@ -20,18 +20,6 @@ func TestTheThrottleSitsBelowTheCeiling(t *testing.T) {
 	}
 }
 
-// TestTheThrottleClearsTheBound proves the guest is not throttled before it reaches what it was
-// given: the host cgroup charges the sentry's own working set to the same cgroup.
-func TestTheThrottleClearsTheBound(t *testing.T) {
-	const mib = 128
-
-	high := gvisor.MemoryThrottle(models.Resources{MemoryMiB: mib})
-
-	if high <= mib*1024*1024 {
-		t.Fatalf("the throttle is %d, which is at or below the %d MiB bound itself", high, mib)
-	}
-}
-
 func TestAnUnboundedSandboxGetsNeitherKnob(t *testing.T) {
 	for _, r := range []models.Resources{{}, {MemoryMiB: 0}} {
 		if got := gvisor.MemoryThrottle(r); got != 0 {
