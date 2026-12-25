@@ -95,7 +95,7 @@ func (s Subject) listen(t *testing.T, id string) {
 func (s Subject) forwarder(t *testing.T) *portforward.Forwarder {
 	t.Helper()
 
-	ports := portforward.New(s.Provider.DialPort, func(line string) { t.Log(line) }, "")
+	ports := portforward.New(s.Provider.DialPort, func(line string) { t.Log(line) }, "", portforward.Limits{})
 	t.Cleanup(func() {
 		for _, id := range ports.Sandboxes() {
 			if err := ports.CloseSandbox(id); err != nil {

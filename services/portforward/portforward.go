@@ -2,6 +2,7 @@
 package portforward
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -43,15 +45,41 @@ type Status struct {
 	Error string
 }
 
+// The connection caps a forwarder starts with, per host port and across every forward.
+const (
+	DefaultMaxConnsPerPort = 512
+	DefaultMaxConns        = 4096
+)
+
+// Limits bounds what the forwards hold: a zero cap is the default. A zero IdleTimeout closes no idle connection, since a quiet pooled client is healthy.
+type Limits struct {
+	MaxConnsPerPort int
+	MaxConns        int
+	IdleTimeout     time.Duration
+}
+
+func (l Limits) orDefaults() Limits {
+	if l.MaxConnsPerPort == 0 {
+		l.MaxConnsPerPort = DefaultMaxConnsPerPort
+	}
+	if l.MaxConns == 0 {
+		l.MaxConns = DefaultMaxConns
+	}
+	return l
+}
+
 // Forwarder owns every forward listener of the daemon.
 type Forwarder struct {
 	dial   Dial
 	report func(string)
 	// hidden is the interface a public forward never counts as reachable on: the bridge the sandboxes sit behind.
 	hidden string
+	limits Limits
 
 	mu    sync.Mutex
 	ports map[uint16]*forward
+	// clients counts the connections every forward carries or dials for, under mu.
+	clients int
 }
 
 type forward struct {
@@ -60,16 +88,20 @@ type forward struct {
 	listener net.Listener
 	// reason is why listener is nil, or why the last dial failed while it is up; the daemon log has the cause.
 	reason string
+	// refusal is the cap the last connection met, kept apart from reason so a dial that finishes later cannot clear it; the next admission does.
+	refusal string
 	// ctx ends every dial still in flight when the forward goes.
 	ctx    context.Context
 	cancel context.CancelFunc
 	// conns holds both ends of every connection, so a drop frees a guest read that a half close left waiting.
 	conns map[net.Conn]struct{}
+	// clients counts the client connections this forward carries or dials for.
+	clients int
 }
 
 // New answers a forwarder with no listener; report takes what a connection broke mid-stream.
-func New(dial Dial, report func(string), hidden string) *Forwarder {
-	return &Forwarder{dial: dial, report: report, hidden: hidden, ports: map[uint16]*forward{}}
+func New(dial Dial, report func(string), hidden string, limits Limits) *Forwarder {
+	return &Forwarder{dial: dial, report: report, hidden: hidden, limits: limits.orDefaults(), ports: map[uint16]*forward{}}
 }
 
 // Open puts up one forward of a running sandbox: a forward it already has changes in place, and one it lacks binds.
@@ -96,12 +128,13 @@ func (f *Forwarder) open(id string, spec models.PortForward) error {
 
 	// A new guest port takes the next connection; one already carried stays where it went.
 	rebind := fw.listener == nil || fw.spec.Public != spec.Public
+	narrowed := ok && fw.spec.Public && !spec.Public
 	fw.spec = spec
 	if !rebind {
 		return nil
 	}
 
-	// The loopback and the wildcard bind of one port conflict, so the old listener goes first; its connections stay.
+	// The loopback and the wildcard bind of one port conflict, so the old listener goes first.
 	if fw.listener != nil {
 		err := fw.listener.Close()
 		fw.listener = nil
@@ -110,6 +143,10 @@ func (f *Forwarder) open(id string, spec models.PortForward) error {
 
 			return fmt.Errorf("close the listener on host port %d: %w", spec.HostPort, err)
 		}
+	}
+	// A forward made private ends what its public listener let in, loopback clients too, since one listener carried both.
+	if narrowed {
+		f.cut(fw)
 	}
 
 	l, err := net.Listen("tcp4", net.JoinHostPort(Address(spec.Public), strconv.Itoa(int(spec.HostPort))))
@@ -239,7 +276,17 @@ func (f *Forwarder) Status(hostPort uint16) Status {
 		return Status{}
 	}
 
-	return Status{Sandbox: fw.id, Listening: fw.listener != nil, Error: fw.reason}
+	return Status{Sandbox: fw.id, Listening: fw.listener != nil, Error: cmp.Or(fw.refusal, fw.reason)}
+}
+
+// cut closes every connection the forward carries and keeps the forward; a close that fails goes to the report, since the listener change it serves already took.
+func (f *Forwarder) cut(fw *forward) {
+	for conn := range fw.conns {
+		delete(fw.conns, conn)
+		if err := quiet(conn.Close()); err != nil {
+			f.report(fmt.Sprintf("sandbox %s: close a connection host port %d carried while public: %v", fw.id, fw.spec.HostPort, err))
+		}
+	}
 }
 
 // drop takes the forward off the map whatever its close answers, so a retry finds nothing left to close.
@@ -275,11 +322,16 @@ func (f *Forwarder) accept(fw *forward, l net.Listener) {
 			continue
 		}
 
-		guest, ok := f.track(fw, l, conn)
-		if !ok {
+		guest, err := f.track(fw, l, conn)
+		if errors.Is(err, errEnded) {
 			f.reject(fw, conn)
 
 			return
+		}
+		if err != nil {
+			f.refuse(fw, conn, err)
+
+			continue
 		}
 		go f.serve(fw, conn, guest)
 	}
@@ -298,25 +350,73 @@ func (f *Forwarder) reject(fw *forward, conn net.Conn) {
 	}
 }
 
-// track holds conn under its forward and answers the guest port it goes to, unless the listener was closed meanwhile.
-func (f *Forwarder) track(fw *forward, l net.Listener, conn net.Conn) (uint16, bool) {
+// errEnded is a connection that reached a listener closed meanwhile.
+var errEnded = errors.New("the forward ended")
+
+// LimitError is a connection past what one host port, or every forward, carries at once.
+type LimitError struct {
+	Port  uint16
+	Limit int
+	// Daemon is a refusal by the cap across every forward, not by the port's own.
+	Daemon bool
+}
+
+func (e *LimitError) Error() string {
+	if e.Daemon {
+		return fmt.Sprintf("the daemon's forwards carry %d connections, the most they carry at once (shard daemon --max-forward-conns)", e.Limit)
+	}
+
+	return fmt.Sprintf("host port %d carries %d connections, the most one forward carries at once (shard daemon --max-forward-conns-per-port)", e.Port, e.Limit)
+}
+
+// track holds conn under its forward and answers the guest port it goes to, unless the listener was closed meanwhile or a cap is full.
+func (f *Forwarder) track(fw *forward, l net.Listener, conn net.Conn) (uint16, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if fw.listener != l {
-		return 0, false
+		return 0, errEnded
+	}
+	if fw.clients >= f.limits.MaxConnsPerPort {
+		return 0, &LimitError{Port: fw.spec.HostPort, Limit: f.limits.MaxConnsPerPort}
+	}
+	if f.clients >= f.limits.MaxConns {
+		return 0, &LimitError{Port: fw.spec.HostPort, Limit: f.limits.MaxConns, Daemon: true}
 	}
 	fw.conns[conn] = struct{}{}
+	fw.clients++
+	f.clients++
+	fw.refusal = ""
 
-	return fw.spec.GuestPort, true
+	return fw.spec.GuestPort, nil
 }
 
-// hold tracks the guest end of a connection, unless the forward went while its dial was in flight; drop cancels ctx under f.mu.
-func (f *Forwarder) hold(fw *forward, upstream net.Conn) bool {
+// refuse closes a connection past a cap, and reports the cap once per run of refusals.
+func (f *Forwarder) refuse(fw *forward, conn net.Conn, err error) {
+	if f.noteRefusal(fw, err.Error()) {
+		f.report(fmt.Sprintf("sandbox %s: refuse a connection: %v", fw.id, err))
+	}
+	if err := quiet(conn.Close()); err != nil {
+		f.report(fmt.Sprintf("sandbox %s: close a connection past the cap: %v", fw.id, err))
+	}
+}
+
+// release frees the slot track took for a client connection.
+func (f *Forwarder) release(fw *forward, client net.Conn) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if fw.ctx.Err() != nil {
+	delete(fw.conns, client)
+	fw.clients--
+	f.clients--
+}
+
+// hold tracks the guest end of a connection, unless the forward went or cut the client while its dial was in flight; both run under f.mu.
+func (f *Forwarder) hold(fw *forward, client, upstream net.Conn) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if _, held := fw.conns[client]; fw.ctx.Err() != nil || !held {
 		return false
 	}
 	fw.conns[upstream] = struct{}{}
@@ -344,8 +444,21 @@ func (f *Forwarder) note(fw *forward, reason string) bool {
 	return true
 }
 
+// noteRefusal keeps the cap a connection met and says whether it changed, so a client retrying past a cap logs one line.
+func (f *Forwarder) noteRefusal(fw *forward, refusal string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if fw.refusal == refusal {
+		return false
+	}
+	fw.refusal = refusal
+
+	return true
+}
+
 func (f *Forwarder) serve(fw *forward, client net.Conn, guest uint16) {
-	defer f.untrack(fw, client)
+	defer f.release(fw, client)
 
 	ctx, cancel := context.WithTimeout(fw.ctx, dialBudget)
 	upstream, err := f.dial(ctx, fw.id, guest)
@@ -360,8 +473,8 @@ func (f *Forwarder) serve(fw *forward, client net.Conn, guest uint16) {
 
 		return
 	}
-	// The drop that ended the forward closed the client already.
-	if !f.hold(fw, upstream) {
+	// The drop or cut that ended the connection closed the client already.
+	if !f.hold(fw, client, upstream) {
 		f.reject(fw, upstream)
 
 		return
@@ -369,10 +482,82 @@ func (f *Forwarder) serve(fw *forward, client net.Conn, guest uint16) {
 	defer f.untrack(fw, upstream)
 	f.note(fw, "")
 
-	if err := splice.Conns(client, upstream); err != nil {
+	if err := f.carry(client, upstream); err != nil {
 		f.report(fmt.Sprintf("sandbox %s: a connection to port %d broke: %v", fw.id, guest, err))
 	}
 }
+
+// carry splices the two ends, and closes both once neither has carried a byte for the idle timeout.
+func (f *Forwarder) carry(client, upstream net.Conn) error {
+	if f.limits.IdleTimeout <= 0 {
+		return splice.Conns(client, upstream)
+	}
+
+	seen := &activity{}
+	seen.touch()
+	done := make(chan struct{})
+	defer close(done)
+	go seen.watch(f.limits.IdleTimeout, done, func() {
+		// Both close, so each copy ends with an ordinary closed-connection error and splice reports nothing.
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+
+	return splice.Conns(touching(client, seen), touching(upstream, seen))
+}
+
+// activity is when either end of one connection last carried a byte, in unix nanoseconds.
+type activity struct{ last atomic.Int64 }
+
+func (a *activity) touch() { a.last.Store(time.Now().UnixNano()) }
+
+// watch calls idle once nothing touched a for timeout, unless done closes first.
+func (a *activity) watch(timeout time.Duration, done <-chan struct{}, idle func()) {
+	ticker := time.NewTicker(max(timeout/4, time.Second))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+		if time.Since(time.Unix(0, a.last.Load())) >= timeout {
+			idle()
+
+			return
+		}
+	}
+}
+
+// touching marks a on every read of conn, and keeps its half close where conn has one.
+func touching(conn net.Conn, a *activity) net.Conn {
+	if closer, ok := conn.(interface{ CloseWrite() error }); ok {
+		return halfClosing{touched: touched{Conn: conn, seen: a}, closeWrite: closer.CloseWrite}
+	}
+
+	return touched{Conn: conn, seen: a}
+}
+
+type touched struct {
+	net.Conn
+	seen *activity
+}
+
+func (c touched) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.seen.touch()
+	}
+
+	return n, err
+}
+
+type halfClosing struct {
+	touched
+	closeWrite func() error
+}
+
+func (c halfClosing) CloseWrite() error { return c.closeWrite() }
 
 // unreached says why a dial into the sandbox failed without the host paths and the substrate's text behind it.
 func unreached(guest uint16, err error) string {

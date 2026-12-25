@@ -7,7 +7,9 @@ import (
 	"github.com/presmihaylov/shard/pkg/netns"
 )
 
-var sysboxShift = idShift{HostID: 165536, Size: 65536}
+var sysboxNS = netns.IDMapping{HostID: 165536, Size: 65536}
+
+var sysboxShift = idShift(sysboxNS)
 
 func TestHostIDShiftsOnlyAGuestIDTheNamespaceMaps(t *testing.T) {
 	cases := map[string]struct {

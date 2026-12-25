@@ -83,6 +83,21 @@ func (e *environment) Resize(res models.Resources) error {
 	})
 }
 
+// DiskBound is the larger of the record's bound and the disk image's own size, since Resize swaps the grown image in
+// before it rewrites the record, and a failed rewrite leaves the record short.
+func (e *environment) DiskBound() (int64, error) {
+	r, err := e.read()
+	if err != nil {
+		return 0, err
+	}
+	image, err := bundle.ImageMiB(filepath.Join(e.dir, bundle.OverlayDiskFile))
+	if err != nil {
+		return 0, err
+	}
+
+	return max(bundle.DiskBound(r.Resources), image), nil
+}
+
 func (e *environment) read() (record, error) {
 	r, found, err := readRecord(e.dir)
 	if err != nil {

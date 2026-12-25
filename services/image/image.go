@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,8 @@ type Service struct {
 	erofs    bool
 	registry []registry.Option
 	limits   Limits
+	// allowed is the registries a guarded create may name, as registry.NormalRegistry writes them; empty allows every one.
+	allowed []string
 
 	// write serializes the writers of the tree. reclaim sweeps it by reachability, so without it one
 	// pull's rollback deletes the blobs another pull has written but not yet indexed.
@@ -81,6 +84,15 @@ type Option func(*Service)
 // WithRegistry passes options to the registry transport under the store.
 func WithRegistry(opts ...registry.Option) Option {
 	return func(s *Service) { s.registry = append(s.registry, opts...) }
+}
+
+// WithAllowedRegistries limits a guarded create to images on these registries; none leaves every registry open.
+func WithAllowedRegistries(hosts ...string) Option {
+	return func(s *Service) {
+		for _, host := range hosts {
+			s.allowed = append(s.allowed, registry.NormalRegistry(host))
+		}
+	}
 }
 
 // WithDisks makes every pull also build the ext4 image a VM provider boots from.
@@ -307,6 +319,35 @@ func (s *Service) Cached(ref string) (bool, error) {
 
 	return found, err
 }
+
+// Admit refuses a guarded create of an image on a registry the allow list leaves out, cached or not; an unguarded one may name any.
+func (s *Service) Admit(ctx context.Context, ref string) error {
+	if len(s.allowed) == 0 || !registry.Guarded(ctx) {
+		return nil
+	}
+
+	host, err := registry.RegistryHost(ref)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(s.allowed, host) {
+		return nil
+	}
+
+	return &RegistryNotAllowedError{Ref: ref, Registry: host}
+}
+
+// RegistryNotAllowedError is a remote create of an image on a registry the daemon does not allow.
+type RegistryNotAllowedError struct {
+	Ref      string
+	Registry string
+}
+
+func (e *RegistryNotAllowedError) Error() string {
+	return fmt.Sprintf("refusing %s: a remote create may not pull from %s: start shard daemon with --allowed-registry %s to allow it", e.Ref, e.Registry, e.Registry)
+}
+
+func (e *RegistryNotAllowedError) Public() string { return e.Error() }
 
 // reclaim drops the blobs a failed pull left behind, which nothing else reaches once the index misses them.
 func (s *Service) reclaim() error {

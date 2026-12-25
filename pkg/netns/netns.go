@@ -6,10 +6,12 @@ package netns
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -35,6 +37,15 @@ var ErrNotLinux = errors.New("the host network needs Linux")
 // forwardingPath is the switch that lets the host route a sandbox's packets out of the box.
 const forwardingPath = "/proc/sys/net/ipv4/ip_forward"
 
+// classNetPath is where the kernel shows each host interface.
+const classNetPath = "/sys/class/net"
+
+// macSetByUser is NET_ADDR_SET in linux/netdevice.h: a bridge with it no longer takes its MAC from its ports.
+const macSetByUser = "3"
+
+// noMAC is what a bridge that follows its ports has once the last one left; one pinned to it carries nothing.
+const noMAC = "00:00:00:00:00:00"
+
 // waitDelay bounds how long a cancelled call waits for the output pipes after the kill signal.
 const waitDelay = 2 * time.Second
 
@@ -56,8 +67,9 @@ var (
 // Manager runs one host's network commands. It holds no state between calls, so any shard process
 // can tear down what another one built.
 type Manager struct {
-	ipPath  string
-	nftPath string
+	ipPath   string
+	nftPath  string
+	classNet string
 }
 
 // Option configures a Manager.
@@ -79,7 +91,7 @@ func New(opts ...Option) (*Manager, error) {
 		return nil, ErrNotLinux
 	}
 
-	m := &Manager{ipPath: "ip", nftPath: "nft"}
+	m := &Manager{ipPath: "ip", nftPath: "nft", classNet: classNetPath}
 	for _, opt := range opts {
 		opt(m)
 	}
@@ -163,10 +175,14 @@ func (m *Manager) LinkExists(ctx context.Context, name string) (bool, error) {
 	return true, nil
 }
 
-// EnsureBridge creates the bridge, gives it the gateway address and brings it up. It is idempotent,
-// so every sandbox create may call it.
+// EnsureBridge creates the bridge and gives it the gateway address, and leaves bringing it up to the
+// caller, once its rules are in. It is idempotent, so every sandbox create may call it.
 func (m *Manager) EnsureBridge(ctx context.Context, name string, gateway netip.Prefix) error {
 	if err := m.run(ctx, "link", "add", "name", name, "type", "bridge"); err != nil && !errors.Is(err, ErrExists) {
+		return err
+	}
+
+	if err := m.pinMAC(ctx, name); err != nil {
 		return err
 	}
 
@@ -174,7 +190,50 @@ func (m *Manager) EnsureBridge(ctx context.Context, name string, gateway netip.P
 		return err
 	}
 
-	return m.SetUp(ctx, name)
+	return nil
+}
+
+// pinMAC sets the MAC the bridge already has, or the kernel moves it whenever the port with the lowest one
+// goes, and every sandbox loses its gateway until its neighbour entry expires.
+func (m *Manager) pinMAC(ctx context.Context, bridge string) error {
+	assigned, err := m.linkAttribute(bridge, "addr_assign_type")
+	if err != nil {
+		return err
+	}
+	if assigned == macSetByUser {
+		return nil
+	}
+
+	mac, err := m.linkAttribute(bridge, "address")
+	if err != nil {
+		return err
+	}
+	if mac == noMAC {
+		mac = randomMAC()
+	}
+
+	return m.run(ctx, "link", "set", bridge, "address", mac)
+}
+
+func (m *Manager) linkAttribute(link, attribute string) (string, error) {
+	path := filepath.Join(m.classNet, link, attribute)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+
+	return strings.TrimSpace(string(data)), nil
+}
+
+// randomMAC is a locally administered unicast address, which is what the kernel gives a new bridge.
+func randomMAC() string {
+	mac := make(net.HardwareAddr, 6)
+	// crypto/rand never returns an error: it ends the process instead.
+	_, _ = rand.Read(mac)
+	mac[0] = mac[0]&^1 | 2
+
+	return mac.String()
 }
 
 // AttachBridge makes the interface a port of the bridge.
@@ -202,6 +261,11 @@ func (m *Manager) IsolatePort(ctx context.Context, link string) error {
 // SetUp brings a host interface up.
 func (m *Manager) SetUp(ctx context.Context, link string) error {
 	return m.run(ctx, "link", "set", link, "up")
+}
+
+// SetDown takes a host interface down; a bridge that is down switches and routes nothing.
+func (m *Manager) SetDown(ctx context.Context, link string) error {
+	return m.run(ctx, "link", "set", link, "down")
 }
 
 // SetUpIn brings an interface inside a namespace up.
@@ -331,6 +395,22 @@ func (m *Manager) TableExists(ctx context.Context, family, table string) (bool, 
 	}
 
 	return true, nil
+}
+
+// ListTable is the table as nft prints it without the elements of its sets, which change as they time
+// out, and false when the table is gone.
+func (m *Manager) ListTable(ctx context.Context, family, table string) (string, bool, error) {
+	var stdout bytes.Buffer
+
+	err := m.execute(ctx, m.nftPath, nil, &stdout, "--terse", "list", "table", family, table)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+
+	return stdout.String(), true, nil
 }
 
 // DeleteTable drops a whole nft table, which takes every rule in it with it.

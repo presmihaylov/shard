@@ -37,6 +37,7 @@ func TestTheRulesetGivesEveryPolicyItsOwnChain(t *testing.T) {
 	}}, []netip.Addr{netip.MustParseAddr("10.87.0.2"), netip.MustParseAddr("10.87.0.3")}, nil, epoch)
 
 	for _, want := range []string{
+		"chain spoof {\n\t\ttype filter hook prerouting priority raw; policy accept;\n\t\tiifname != \"shard0\" ip saddr 10.87.0.0/16 ip saddr != 10.87.0.1 drop\n\t}",
 		"type filter hook forward priority filter; policy accept;",
 		`iifname "shard0" ct state established,related accept`,
 		`oifname "shard0" ct state new drop`,

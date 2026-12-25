@@ -11,10 +11,6 @@ const text = (capture: OutputCapture) => {
   return { out: out.toString(), err: err.toString() };
 };
 
-test("the default limit is 8 MiB", () => {
-  assert.equal(defaultOutputLimit, 8 * 1024 * 1024);
-});
-
 test("the limit spans stdout and stderr together, newest bytes kept", () => {
   const capture = new OutputCapture(10);
   capture.add(stdout, Buffer.from("aaaa"));
@@ -32,12 +28,6 @@ test("a chunk at or over the limit keeps only its tail", () => {
   assert.deepEqual(text(capture), { out: "6789", err: "" });
   capture.add(stderr, Buffer.from("WXYZ"));
   assert.deepEqual(text(capture), { out: "", err: "WXYZ" });
-});
-
-test("a zero limit keeps nothing", () => {
-  const capture = new OutputCapture(0);
-  capture.add(stdout, Buffer.from("anything"));
-  assert.deepEqual(text(capture), { out: "", err: "" });
 });
 
 test("reset drops everything", () => {

@@ -79,7 +79,7 @@ func (a App) fail(err error) error {
 	if a.Err == nil {
 		return nil
 	}
-	if _, werr := fmt.Fprintln(a.Err, "shard:", a.forUser(a.located(err))); werr != nil {
+	if _, werr := fmt.Fprintln(a.Err, "shard:", escaped(a.forUser(a.located(err)))); werr != nil {
 		return fmt.Errorf("write the output: %w", werr)
 	}
 

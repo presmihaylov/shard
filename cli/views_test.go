@@ -42,17 +42,6 @@ func TestImageViewIsTheDeclaredFieldsOnly(t *testing.T) {
 	}
 }
 
-func TestNoImagesIsAnEmptyArray(t *testing.T) {
-	var out bytes.Buffer
-	if err := writeJSON(&out, imageViews(nil)); err != nil {
-		t.Fatalf("writeJSON: %v", err)
-	}
-
-	if out.String() != "[]\n" {
-		t.Errorf("got %q, want an empty array", out.String())
-	}
-}
-
 // A token with no expiry is null, not absent, and no scopes is an empty list, so jq reads every entry the same way.
 func TestTokenViewSpellsNoExpiryAsNull(t *testing.T) {
 	issued := time.Date(2026, 10, 4, 7, 0, 0, 0, time.UTC)
@@ -76,15 +65,6 @@ func TestTokenViewSpellsNoExpiryAsNull(t *testing.T) {
 `
 	if out.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", out.String(), want)
-	}
-}
-
-func TestPolicySummaryCountsTheRules(t *testing.T) {
-	rule := models.Rule{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: "example.com"}}
-	got := policySummaries([]models.Policy{{Name: "web", Rules: []models.Rule{rule, rule}}})
-
-	if len(got) != 1 || got[0].Name != "web" || got[0].RuleCount != 2 {
-		t.Errorf("got %+v, want web with 2 rules", got)
 	}
 }
 

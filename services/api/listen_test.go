@@ -169,6 +169,104 @@ func TestListenLeavesTheRootAloneWithoutTheGroup(t *testing.T) {
 	}
 }
 
+// Nothing answers at the socket's name until its mode is set, whatever the umask (deepsec L9).
+func TestListenNamesTheSocketOnlyOnceItsModeIsSet(t *testing.T) {
+	root := shortRoot(t)
+	path := filepath.Join(root, SocketFile)
+	old := restrictSocket
+	t.Cleanup(func() { restrictSocket = old })
+	restrictSocket = func(staged, root, group string) (fs.FileMode, string, error) {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s exists before its mode is set: %v", path, err)
+		}
+		if info, err := os.Stat(filepath.Dir(staged)); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("the socket is bound in %s at %v, %v; want a directory only its owner enters", filepath.Dir(staged), info.Mode(), err)
+		}
+		return old(staged, root, group)
+	}
+
+	listener, _, _, err := listen(root, "no-such-group-on-any-host")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	if got := socketMode(t, path); got != rootMode {
+		t.Errorf("the socket sits at %04o, want %04o", got, rootMode)
+	}
+	if listener.Addr().String() != path {
+		t.Errorf("the listener reports %s, want %s", listener.Addr(), path)
+	}
+	if _, err := os.Lstat(filepath.Join(root, bindDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the bind directory is left behind: %v", err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the socket outlives Close: %v", err)
+	}
+}
+
+// A crashed daemon leaves its socket in the bind directory; the next one removes that and nothing it did not make.
+func TestListenClearsOnlyACrashedDaemonsBindDirectory(t *testing.T) {
+	t.Run("a stale socket", func(t *testing.T) {
+		root := shortRoot(t)
+		private := filepath.Join(root, bindDir)
+		if err := os.Mkdir(private, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stale, err := net.Listen("unix", filepath.Join(private, "s"))
+		if err != nil {
+			t.Fatalf("plant the stale socket: %v", err)
+		}
+		stale.(*net.UnixListener).SetUnlinkOnClose(false)
+		if err := stale.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		listener, _, _, err := listen(root, "no-such-group-on-any-host")
+		if err != nil {
+			t.Fatalf("listen over a crashed daemon's bind directory: %v", err)
+		}
+		listener.Close()
+	})
+	t.Run("a file it did not make", func(t *testing.T) {
+		root := shortRoot(t)
+		private := filepath.Join(root, bindDir)
+		if err := os.Mkdir(private, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		kept := filepath.Join(private, "notes")
+		if err := os.WriteFile(kept, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, _, _, err := listen(root, "no-such-group-on-any-host"); err == nil || !strings.Contains(err.Error(), "must be empty") {
+			t.Fatalf("listen = %v, want a refusal naming the bind directory", err)
+		}
+		if got, err := os.ReadFile(kept); err != nil || string(got) != "keep" {
+			t.Errorf("the file in the bind directory is gone or changed: %q, %v", got, err)
+		}
+	})
+}
+
+// A failure before the move closes the socket at its staged name, so neither it nor the bind directory is left behind.
+func TestListenLeavesNothingWhenSettingTheModeFails(t *testing.T) {
+	root := shortRoot(t)
+	refused := errors.New("chown refused")
+	old := restrictSocket
+	t.Cleanup(func() { restrictSocket = old })
+	restrictSocket = func(string, string, string) (fs.FileMode, string, error) { return 0, "", refused }
+
+	if _, _, _, err := listen(root, "no-such-group-on-any-host"); !errors.Is(err, refused) {
+		t.Fatalf("listen = %v, want %v", err, refused)
+	}
+	for _, name := range []string{bindDir, SocketFile} {
+		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is left behind after the failure: %v", name, err)
+		}
+	}
+}
+
 func TestListenRemovesAStaleSocket(t *testing.T) {
 	root := shortRoot(t)
 	path := filepath.Join(root, SocketFile)

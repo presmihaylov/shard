@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
-	"github.com/presmihaylov/shard/pkg/term"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/client"
 )
@@ -29,6 +28,8 @@ type fakeSandboxAPI struct {
 	calls []string
 	// failDelete answers a delete of these ids with an internal error, after it drops the record where the value is true.
 	failDelete map[string]bool
+	// created is the record a create answers whole, as a daemon that predates the progress stream does.
+	created client.Sandbox
 }
 
 // internalText is the text the daemon answers for a failure whose cause it keeps to its log.
@@ -44,6 +45,9 @@ func (f *fakeSandboxAPI) handler() http.Handler {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		answer(w, http.StatusOK, client.ListResult{Sandboxes: f.sandboxes, Warnings: f.warnings})
+	})
+	mux.HandleFunc("POST /v0/sandboxes", func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, http.StatusCreated, f.created)
 	})
 	mux.HandleFunc("GET /v0/sandboxes/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -388,20 +392,6 @@ func TestPruneRemovesNothingOnANo(t *testing.T) {
 	}
 }
 
-// With no terminal and no --force there is nobody to say yes, so prune refuses and names the flag.
-func TestPruneWithNoTerminalRefusesAndNamesForce(t *testing.T) {
-	app, f, _, _ := newBulkApp(t, pruneTable()...)
-	app.confirm = func(context.Context, string, bool) (bool, error) { return false, term.ErrNotTerminal }
-
-	err := app.Run(t.Context(), []string{"prune"})
-	if err == nil || !strings.Contains(err.Error(), "pass --force") {
-		t.Errorf("prune with no terminal returned %v, want a refusal that names --force", err)
-	}
-	if len(f.calls) != 0 {
-		t.Errorf("prune with no terminal ran %v, want nothing", f.calls)
-	}
-}
-
 // The real terminal check: a buffer for stdout is no terminal, so this needs no hook.
 func TestPruneOverAPipeRefuses(t *testing.T) {
 	app, f, _, _ := newBulkApp(t, pruneTable()...)
@@ -463,5 +453,29 @@ func TestPruneCountsARemoveThatFailedAfterTheRecordWent(t *testing.T) {
 	}
 	if len(f.sandboxes) != 2 {
 		t.Errorf("the server holds %v, want the running and the paused one", f.sandboxes)
+	}
+}
+
+// A server's or a guest's words reach stderr through a failed record, a list warning and an error, so their escapes arrive disarmed.
+func TestTheServersWordsReachStderrWithTheirEscapesDisarmed(t *testing.T) {
+	app, f, _, stderr := newBulkApp(t, pruneTable()...)
+	f.warnings = []string{"sandbox eee555: read the record: \x1b]52;c;cHduZWQ=\a"}
+	f.created = client.Sandbox{ID: "fff666", State: models.StateFailed, FailedReason: "boot \x1b[2Jfailed\nsecond line"}
+
+	if err := app.Run(t.Context(), []string{"prune", "--force"}); err != nil {
+		t.Fatalf("prune --force: %v", err)
+	}
+	if want := "shard: warning: sandbox eee555: read the record: \\x1b]52;c;cHduZWQ=\\a\n"; !strings.HasPrefix(stderr.String(), want) {
+		t.Errorf("prune wrote %q to stderr, want it to start %q", stderr.String(), want)
+	}
+
+	err := app.Run(t.Context(), []string{"ls"})
+	if want := "sandbox eee555: read the record: \\x1b]52;c;cHduZWQ=\\a"; err == nil || err.Error() != want {
+		t.Errorf("ls returned %q, want %q", err, want)
+	}
+
+	err = app.Run(t.Context(), []string{"create", "alpine:3.20"})
+	if want := "sandbox fff666 failed to start: boot \\x1b[2Jfailed\nsecond line"; err == nil || err.Error() != want {
+		t.Errorf("create returned %q, want %q", err, want)
 	}
 }

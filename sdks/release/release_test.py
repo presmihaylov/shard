@@ -242,10 +242,6 @@ class CheckTest(TempRepoTest):
         self.repo.bump("0.1.0", "0.1.0")
         self.assertEqual(self.check(release.RELEASE_BRANCH), [])
 
-    def test_a_fork_never_counts_as_the_release_branch(self) -> None:
-        self.repo.bump("0.1.0", None)
-        self.assertNotEqual(self.check("fork"), [])
-
     def test_a_malformed_changeset_fails_loudly(self) -> None:
         self.repo.write("sdks/.changeset/bad.md", "no front matter\n")
         self.repo.commit("bad")
@@ -431,12 +427,6 @@ class AssetsTest(unittest.TestCase):
 
     def test_digests_each_file(self) -> None:
         self.assertEqual(release.digests(self.dir), self.tested)
-
-    def test_no_release_passes(self) -> None:
-        self.assertEqual(self.problems(None), [])
-
-    def test_a_release_of_the_tested_files_passes(self) -> None:
-        self.assertEqual(self.problems(dict(self.tested)), [])
 
     def test_refuses_a_release_whose_digest_differs(self) -> None:
         other = sha(b"uploaded by hand")

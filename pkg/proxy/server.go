@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -67,6 +68,9 @@ var (
 	heldBudget = 32 << 20
 	// responseHeaderTimeout ends an upstream wait that held a goroutine for ever; a model API sends no header until a call that is not streamed ends, and its SDKs wait 10 minutes (SHARD-547).
 	responseHeaderTimeout = 10 * time.Minute
+	// upstreamDialTimeout and upstreamHandshakeTimeout end an upstream that takes the connection and then stalls, apart from how long a stream may run.
+	upstreamDialTimeout      = 30 * time.Second
+	upstreamHandshakeTimeout = 30 * time.Second
 )
 
 var (
@@ -106,7 +110,13 @@ type Director interface {
 	Rewrite(ctx context.Context, req Request, out *http.Request, body []byte, reserve Reserve) ([]byte, error)
 	// Untrusted records an allowed request the proxy never sent, because the upstream failed the certificate check; reason is fixed text, never the error.
 	Untrusted(ctx context.Context, req Request, upstream netip.AddrPort, reason string) error
+	// Recheck judges a request already forwarding again under the rules now, against the upstream it reached, and records a refusal alone.
+	// A refusal it reached but could not record comes back with an error that wraps ErrUnlogged; any other error means no decision.
+	Recheck(ctx context.Context, req Request, upstream netip.AddrPort) (Decision, error)
 }
+
+// ErrUnlogged marks a decision the director reached but could not write to the egress log.
+var ErrUnlogged = errors.New("the decision is not in the egress log")
 
 // Config is what a Server is built from.
 type Config struct {
@@ -123,13 +133,17 @@ type Server struct {
 	// log bounds each source's fault and deny lines; the line of an answered request is written whole (SHARD-347).
 	log       *lograte.Log
 	transport *http.Transport
-	goneGrace time.Duration
-	held      budget
-	idle      time.Duration
-	conns     *conns
-	requests  *conns
-	h2conns   *conns
-	h2streams int
+	// dialUpstream opens the TCP connection under the transport; a test swaps it for one that stalls.
+	dialUpstream func(ctx context.Context, network, addr string) (net.Conn, error)
+	goneGrace    time.Duration
+	held         budget
+	idle         time.Duration
+	conns        *conns
+	requests     *conns
+	h2conns      *conns
+	h2streams    int
+	// open is every request being forwarded, which a Recheck judges again.
+	open *streams
 }
 
 func New(cfg Config) (*Server, error) {
@@ -140,38 +154,45 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("the proxy needs an address to listen on")
 	}
 
-	var dialer net.Dialer
+	s := &Server{
+		cfg:          cfg,
+		log:          lograte.New(cfg.Log, "proxy"),
+		goneGrace:    clientGoneGrace,
+		held:         budget{limit: heldBudget, by: map[netip.Addr]int{}},
+		idle:         idleTimeout,
+		conns:        &conns{limit: MaxSourceConns, open: map[netip.Addr]int{}},
+		requests:     &conns{limit: MaxSourceRequests, open: map[netip.Addr]int{}},
+		h2conns:      &conns{limit: guestH2Conns, open: map[netip.Addr]int{}},
+		h2streams:    guestH2Streams,
+		open:         &streams{open: map[*stream]struct{}{}},
+		dialUpstream: (&net.Dialer{}).DialContext,
+	}
+	s.transport = &http.Transport{
+		DialContext: s.dialPinned,
+		// A pooled connection would outlive the decision that opened it, so every request dials afresh.
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+		// A custom TLS config turns h2 off unless forced; a guest's h2 request goes on as h2 where the origin speaks it (SHARD-797).
+		ForceAttemptHTTP2:      true,
+		HTTP2:                  &http.HTTP2Config{MaxReceiveBufferPerConnection: upstreamH2Window, MaxReceiveBufferPerStream: upstreamH2Window},
+		TLSHandshakeTimeout:    upstreamHandshakeTimeout,
+		ResponseHeaderTimeout:  responseHeaderTimeout,
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+	}
 
-	return &Server{
-		cfg:       cfg,
-		log:       lograte.New(cfg.Log, "proxy"),
-		goneGrace: clientGoneGrace,
-		held:      budget{limit: heldBudget, by: map[netip.Addr]int{}},
-		idle:      idleTimeout,
-		conns:     &conns{limit: MaxSourceConns, open: map[netip.Addr]int{}},
-		requests:  &conns{limit: MaxSourceRequests, open: map[netip.Addr]int{}},
-		h2conns:   &conns{limit: guestH2Conns, open: map[netip.Addr]int{}},
-		h2streams: guestH2Streams,
-		transport: &http.Transport{
-			// The director resolved the name once and judged that address, so that address is what is dialed.
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				upstream, ok := ctx.Value(upstreamKey{}).(netip.AddrPort)
-				if !ok {
-					return nil, errors.New("no upstream was pinned for this request")
-				}
+	return s, nil
+}
 
-				return dialer.DialContext(ctx, "tcp", upstream.String())
-			},
-			// A pooled connection would outlive the decision that opened it, so every request dials afresh.
-			DisableKeepAlives: true,
-			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
-			// A custom TLS config turns h2 off unless forced; a guest's h2 request goes on as h2 where the origin speaks it (SHARD-797).
-			ForceAttemptHTTP2:      true,
-			HTTP2:                  &http.HTTP2Config{MaxReceiveBufferPerConnection: upstreamH2Window, MaxReceiveBufferPerStream: upstreamH2Window},
-			ResponseHeaderTimeout:  responseHeaderTimeout,
-			MaxResponseHeaderBytes: maxResponseHeaderBytes,
-		},
-	}, nil
+// dialPinned dials the address the director resolved once and judged, within upstreamDialTimeout.
+func (s *Server) dialPinned(ctx context.Context, _, _ string) (net.Conn, error) {
+	upstream, ok := ctx.Value(upstreamKey{}).(netip.AddrPort)
+	if !ok {
+		return nil, errors.New("no upstream was pinned for this request")
+	}
+	ctx, cancel := context.WithTimeout(ctx, upstreamDialTimeout)
+	defer cancel()
+
+	return s.dialUpstream(ctx, "tcp", upstream.String())
 }
 
 type upstreamKey struct{}
@@ -294,6 +315,8 @@ func (s *Server) handle(stopped context.Context, w http.ResponseWriter, r *http.
 	afterStop := context.AfterFunc(stopped, cancel)
 	defer afterStop()
 
+	// Read before the decision, so a Recheck that begins after it judges this request again when it is tracked.
+	epoch := s.open.now()
 	decision, err := s.cfg.Director.Decide(ctx, req)
 	if err != nil {
 		s.log.Printf(req.Source, "proxy: %s %s %s:%d: %v", req.Source, clip(r.Method), req.Host, req.Port, err)
@@ -317,11 +340,26 @@ func (s *Server) handle(stopped context.Context, w http.ResponseWriter, r *http.
 	}
 	defer s.held.give(req.Source, charged)
 
+	sw := &statusWriter{ResponseWriter: w}
+	st := &stream{req: req, upstream: decision.Upstream, cancel: cancel, w: w}
+	sw.hijacked = st.hijack
+	if refused, ok, err := s.track(ctx, st, epoch); !ok {
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, undecided(req, err))
+
+			return
+		}
+		deny(w, req, refused)
+
+		return
+	}
+	defer s.open.remove(st)
+	defer st.finish()
+
 	// An h2 pool hands its connection to any request for the same host, whatever address that request's decision pinned, so no request shares one.
 	transport := s.transport.Clone()
 	defer transport.CloseIdleConnections()
 
-	sw := &statusWriter{ResponseWriter: w}
 	var reason string
 	s.forward(req, decision.Upstream, transport, &reason).ServeHTTP(sw, out) //nolint:gosec // forwarding the guest's request is the job, and the director pinned where it dials
 	if reason == "" {
@@ -630,6 +668,18 @@ func writeJSON(w http.ResponseWriter, status int, body map[string]string) {
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	// hijacked gets the guest's connection an upgrade takes over, so a Recheck can close it.
+	hijacked func(net.Conn)
+}
+
+// Hijack hands an upgrade the guest's connection and tells the stream, which no deadline on the writer reaches after this.
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil && w.hijacked != nil {
+		w.hijacked(conn)
+	}
+
+	return conn, rw, err
 }
 
 func (w *statusWriter) WriteHeader(status int) {
