@@ -69,8 +69,9 @@ jobs:
         with:
           fetch-depth: 2
 
-      # A PR's HEAD is its merge into the base, so HEAD^1 is the base. Both sides are searched, and
-      # renames are off, so a deleted or renamed Mac file counts too.
+      # Mac code is found by file name and by build tag, so a new package needs no entry here. A !linux
+      # file counts: only the Mac builds compile it. A PR's HEAD is its merge into the base, so HEAD^1
+      # is the base. Both sides are searched, and renames are off, so a deleted or renamed file counts.
       - name: look for Mac code in the diff
         id: diff
         env:
@@ -83,12 +84,37 @@ jobs:
             if ! grep -v '\.md$' "$RUNNER_TEMP/files" | grep -E 'darwin|vz|^go\.(mod|sum)$|^Makefile$|^\.github/workflows/ci\.yml$'; then
               # 1 is no match; anything above is an error, which fails this job instead of skipping the Mac.
               found=0
-              git --literal-pathspecs grep -lE '^//go:build.*darwin' HEAD^1 HEAD -- "${files[@]}" || found=$?
+              git --literal-pathspecs grep -lE '^//go:build.*(darwin|!linux)' HEAD^1 HEAD -- "${files[@]}" || found=$?
               [ "$found" -le 1 ] || exit "$found"
               [ "$found" -eq 0 ] || mac=false
             fi
           fi
           echo "mac=$mac" | tee -a "$GITHUB_OUTPUT"
+
+  # Every PR type-checks the Mac code, tests included, without waiting for a Mac. Left out, because
+  # they need cgo and so a Mac: cmd/shard-vz-shim, the cgo files and tests of pkg/vz, the cgo files
+  # of pkg/pidpin, and third_party/vz (a module of its own). A new package is covered by default.
+  darwin-vet:
+    name: darwin vet on linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # go.mod is in the key so that this job saves its own build cache, which holds darwin packages.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            go.mod
+
+      # The shell is named for its pipefail, so a failed go list can't shrink the run.
+      - name: vet for darwin
+        shell: bash
+        run: |
+          packages=$(go list ./... | grep -vE '/(cmd/shard-vz-shim|pkg/vz)$')
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet $packages
 
   # The Mac build: cgo over Virtualization.framework never cross-compiles from Linux, so the darwin
   # binaries build and unit-test here. The runner is a VM with no nested virtualization, so every

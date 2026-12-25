@@ -14,8 +14,13 @@ CI calls those steps directly. `make check` is the local gate before a commit, a
 checks plus the self-test of the e2e script, `scripts/e2e_test.sh`. The macOS job does for darwin
 what the Linux job does for Linux. A change to `pkg/vz`, `pkg/vzshim`, `cmd/shard-vz-shim` or
 `services/provider/vzvm` fails the PR when it no longer compiles or no longer passes its unit tests.
-A PR that changes no Mac code skips the macOS job (`mac-changes` in `ci.yml` decides), so a break
-there shows on `main`. To check such a branch first, run `gh workflow run ci.yml --ref <branch>`.
+
+A PR that changes no Mac code skips the macOS job; `mac-changes` in `ci.yml` decides. Every PR still
+vets the darwin build on Linux (`darwin-vet`), so shared code that no longer compiles on a Mac fails
+the PR. That vet has no cgo, so it can't see `cmd/shard-vz-shim`, `third_party/vz`, the tests of
+`pkg/vz`, and the cgo files of `pkg/vz` and `pkg/pidpin`. When shared code breaks one of those, or
+compiles but behaves differently on a Mac, that shows on `main` after the merge. To run the macOS job
+on a branch first, use `gh workflow run ci.yml --ref <branch>`.
 
 ## The VM proof before a tag
 
