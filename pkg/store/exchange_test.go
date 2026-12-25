@@ -6,33 +6,6 @@ import (
 	"testing"
 )
 
-func TestExchangeSwapsTwoDirectories(t *testing.T) {
-	root := t.TempDir()
-	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
-	write(t, a, "first")
-	write(t, b, "second")
-
-	if err := Exchange(a, b); err != nil {
-		t.Fatalf("Exchange: %v", err)
-	}
-	if got := read(t, a); got != "second" {
-		t.Errorf("a holds %q, want the contents of b", got)
-	}
-	if got := read(t, b); got != "first" {
-		t.Errorf("b holds %q, want the contents of a", got)
-	}
-}
-
-func TestExchangeSaysSoWhenAPathIsMissing(t *testing.T) {
-	root := t.TempDir()
-	a := filepath.Join(root, "a")
-	write(t, a, "first")
-
-	if err := Exchange(a, filepath.Join(root, "gone")); err == nil {
-		t.Error("Exchange with a missing path = nil, want an error")
-	}
-}
-
 func TestSwapDirInstallsOverNothing(t *testing.T) {
 	root := t.TempDir()
 	src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")

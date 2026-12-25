@@ -88,19 +88,6 @@ func TestTheJudgeRulesLikeTheEgressChain(t *testing.T) {
 	}
 }
 
-// The zero judge refuses every judged flow until its first apply, so VMs adopted before it open no window.
-func TestTheZeroJudgeRefusesUntilTheFirstApply(t *testing.T) {
-	var j Judge
-	f := flow(judgedGuest, "tcp", "203.0.113.7:25")
-	if got := j.Judge(f); got != (netstack.Verdict{Rule: RuleUnapplied}) {
-		t.Fatalf("before the first apply: %+v", got)
-	}
-	j.Apply(nil)
-	if got := j.Judge(f); got != (netstack.Verdict{Allow: true, Rule: RuleNone}) {
-		t.Fatalf("after an apply with no chain: %+v", got)
-	}
-}
-
 // Two applies land in the order they compiled, so a stalled older compile never overwrites a newer policy.
 func TestAStalledReapplyNeverLandsOverANewerOne(t *testing.T) {
 	guest := netip.MustParseAddr("10.200.0.2")

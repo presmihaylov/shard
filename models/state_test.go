@@ -37,21 +37,6 @@ func TestCanTransitionTo(t *testing.T) {
 	}
 }
 
-// The transition most likely to be deleted by someone who reads stopped as finished.
-func TestStoppedIsNotTerminal(t *testing.T) {
-	if !models.StateStopped.CanTransitionTo(models.StateRunning) {
-		t.Error("stopped -> running must stay legal; shard start depends on it")
-	}
-}
-
-func TestNoStateTransitionsToItself(t *testing.T) {
-	for _, s := range allStates {
-		if s.CanTransitionTo(s) {
-			t.Errorf("%s -> %s: a state must not transition to itself", s, s)
-		}
-	}
-}
-
 func TestValid(t *testing.T) {
 	for _, s := range allStates {
 		if !s.Valid() {

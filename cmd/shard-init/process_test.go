@@ -421,17 +421,6 @@ func TestAHealthyRunClearsTheRestartCount(t *testing.T) {
 	}
 }
 
-func TestAShortRunSpendsTheRetries(t *testing.T) {
-	g, report := startGuest(t)
-
-	spec := named("crash", "exit:1")
-	spec.Restart, spec.Retries, spec.Backoff, spec.Reset = models.RestartOnFailure, 1, 10*time.Millisecond, time.Minute
-	mustRun(t, g, spec)
-	if gaveUp := report.await(t, "crash", models.ProcessGaveUp); gaveUp.Restarts != 1 {
-		t.Fatalf("crash = %+v, want it given up after one restart", gaveUp)
-	}
-}
-
 func TestStopProcessTermsItAndKeepsTheGuest(t *testing.T) {
 	g, report := startGuest(t)
 

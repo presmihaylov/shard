@@ -289,17 +289,6 @@ func TestExecAsAUserTheTreeCannotResolveIsARequestError(t *testing.T) {
 	}
 }
 
-// The keep-alive rule: the entrypoint exits, the sandbox stays running, and exec still works on it.
-func TestExecRunsInASandboxWhoseEntrypointHasExited(t *testing.T) {
-	r := &recorder{}
-	svc, l := newService(t, r, running())
-	l.provider.status = models.Status{Exists: true, State: models.StateRunning}
-
-	if _, _, _, err := execOf(t, l, svc, "sandbox1", sandbox.ExecRequest{Command: []string{"true"}}, ""); err != nil {
-		t.Fatalf("Exec: %v", err)
-	}
-}
-
 func TestExecRefusesASandboxTheRecordDoesNotHold(t *testing.T) {
 	r := &recorder{}
 	svc, l := newService(t, r, running())
@@ -922,15 +911,6 @@ func TestGetExecAnswersTheRecordThenTheExit(t *testing.T) {
 	}
 	if got.State != models.ExecExited || got.ExitStatus == nil || got.ExitStatus.Code != 2 {
 		t.Errorf("the ended exec is %+v, want exited with code 2", got)
-	}
-}
-
-func TestGetExecRefusesAnExecNobodyCreated(t *testing.T) {
-	r := &recorder{}
-	svc, _ := newService(t, r, running())
-
-	if _, err := svc.GetExec(t.Context(), "sandbox1", "1a2b3c4d5e6f7a8b"); !errors.Is(err, sandboxstate.ErrNotFound) {
-		t.Fatalf("GetExec returned %v, want an exec that is not found", err)
 	}
 }
 

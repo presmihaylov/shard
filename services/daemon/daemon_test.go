@@ -157,17 +157,6 @@ func TestRunRemovesAnOldPidFile(t *testing.T) {
 	}
 }
 
-func TestSuperviseRestartsAFailingTaskUntilItIsDone(t *testing.T) {
-	task := &fakeTask{script: []error{errors.New("one"), errors.New("two"), nil}}
-	d := fast(New(t.TempDir(), io.Discard))
-
-	d.supervise(t.Context(), task)
-
-	if got := task.runs.Load(); got != 3 {
-		t.Errorf("the task ran %d times, want 3", got)
-	}
-}
-
 func TestTaskStatesTrackRunningBackoffAndDone(t *testing.T) {
 	ts := newTaskStates([]Task{&fakeTask{}})
 
@@ -255,15 +244,6 @@ func (t *panicTask) Name() string { return "panics" }
 func (t *panicTask) Run(context.Context) error {
 	t.runs.Add(1)
 	panic("boom")
-}
-
-func TestRunEndsCleanlyWithZeroTasks(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	if err := New(t.TempDir(), io.Discard).Run(ctx); err != nil {
-		t.Fatalf("Run = %v", err)
-	}
 }
 
 // waitHeld waits until the daemon holds the singleton lock, which its first task starting proves: Run

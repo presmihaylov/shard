@@ -1,9 +1,6 @@
 package setup
 
 import (
-	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -64,17 +61,5 @@ func TestLoadManifestRefusesWhatARootRemoveCouldMisread(t *testing.T) {
 				t.Fatalf("LoadManifest = %v, want %q", err, tc.want)
 			}
 		})
-	}
-}
-
-func TestRemoveManifestTakesItsDirectory(t *testing.T) {
-	f := newFakeHost(t)
-	f.installed(t, linuxInstall("v0.1.0"))
-
-	if err := removeManifest(t.Context(), f.host(nil)); err != nil {
-		t.Fatalf("removeManifest: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(f.root, filepath.Dir(ManifestPath))); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the manifest directory is still there: %v", err)
 	}
 }

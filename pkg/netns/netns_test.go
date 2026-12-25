@@ -49,6 +49,23 @@ func fakeFailing(t *testing.T, needle, stderr string, exitCode int) *Manager {
 	return &Manager{ipPath: binary, nftPath: binary}
 }
 
+// fakeBridge stands in for the kernel's view of a bridge that follows its ports.
+func fakeBridge(t *testing.T, name string) string {
+	t.Helper()
+
+	classNet := t.TempDir()
+	if err := os.Mkdir(filepath.Join(classNet, name), 0o755); err != nil {
+		t.Fatalf("make the fake bridge: %v", err)
+	}
+	for attribute, value := range map[string]string{"address": "7a:00:00:00:00:01", "addr_assign_type": "1"} {
+		if err := os.WriteFile(filepath.Join(classNet, name, attribute), []byte(value+"\n"), 0o644); err != nil {
+			t.Fatalf("write the fake %s: %v", attribute, err)
+		}
+	}
+
+	return classNet
+}
+
 func argv(t *testing.T, path string) []string {
 	t.Helper()
 
@@ -117,6 +134,7 @@ func TestAddVethReportsAPairThatExists(t *testing.T) {
 // The bridge is shared by every sandbox, so the second shard process to start must not fail on it.
 func TestEnsureBridgeAcceptsABridgeThatExists(t *testing.T) {
 	m := fakeFailing(t, "add", "RTNETLINK answers: File exists", 2)
+	m.classNet = fakeBridge(t, "shard0")
 
 	if err := m.EnsureBridge(t.Context(), "shard0", netip.MustParsePrefix("10.87.0.1/16")); err != nil {
 		t.Fatalf("EnsureBridge: %v", err)
@@ -126,12 +144,23 @@ func TestEnsureBridgeAcceptsABridgeThatExists(t *testing.T) {
 // The bridge waits for its caller to bring it up, so it carries nothing before the rules that judge it are in.
 func TestEnsureBridgeLeavesTheBridgeDown(t *testing.T) {
 	m, argvFile := fake(t, "", "", 0)
+	m.classNet = fakeBridge(t, "shard0")
 
 	if err := m.EnsureBridge(t.Context(), "shard0", netip.MustParsePrefix("10.87.0.1/16")); err != nil {
 		t.Fatalf("EnsureBridge: %v", err)
 	}
 	if got := strings.Join(argv(t, argvFile), " "); got != "addr add 10.87.0.1/16 dev shard0" {
 		t.Errorf("the last call was %q, want the address and no link set up", got)
+	}
+}
+
+func TestEnsureBridgePinsTheMACTheBridgeHas(t *testing.T) {
+	m := fakeFailing(t, "7a:00:00:00:00:01", "RTNETLINK answers: Operation not permitted", 2)
+	m.classNet = fakeBridge(t, "shard0")
+
+	err := m.EnsureBridge(t.Context(), "shard0", netip.MustParsePrefix("10.87.0.1/16"))
+	if err == nil {
+		t.Fatal("EnsureBridge never set the MAC the bridge has, so the kernel still moves it with the ports")
 	}
 }
 

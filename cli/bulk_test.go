@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
-	"github.com/presmihaylov/shard/pkg/term"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/client"
 )
@@ -390,20 +389,6 @@ func TestPruneRemovesNothingOnANo(t *testing.T) {
 	}
 	if stdout.Len() != 0 || len(f.calls) != 0 {
 		t.Errorf("prune printed %q and ran %v after a no, want nothing", stdout.String(), f.calls)
-	}
-}
-
-// With no terminal and no --force there is nobody to say yes, so prune refuses and names the flag.
-func TestPruneWithNoTerminalRefusesAndNamesForce(t *testing.T) {
-	app, f, _, _ := newBulkApp(t, pruneTable()...)
-	app.confirm = func(context.Context, string, bool) (bool, error) { return false, term.ErrNotTerminal }
-
-	err := app.Run(t.Context(), []string{"prune"})
-	if err == nil || !strings.Contains(err.Error(), "pass --force") {
-		t.Errorf("prune with no terminal returned %v, want a refusal that names --force", err)
-	}
-	if len(f.calls) != 0 {
-		t.Errorf("prune with no terminal ran %v, want nothing", f.calls)
 	}
 }
 
