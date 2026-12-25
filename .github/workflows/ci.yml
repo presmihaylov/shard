@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Temporary, to time warm runs: no test result comes from the cache.
+  GOFLAGS: -count=1
   GOLANGCI_LINT_VERSION: v2.12.2
   GOVULNCHECK_VERSION: v1.1.4
   UV_VERSION: 0.5.9
