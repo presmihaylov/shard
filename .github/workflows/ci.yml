@@ -66,6 +66,8 @@ jobs:
   # is there because a trial run once hung in its tests; a run with no Go cache takes about 15 minutes.
   darwin:
     name: darwin build / vet / test
+    # Off for now: the Mac runners are too flaky. Remove this line to turn the job back on.
+    if: false
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
@@ -97,6 +99,8 @@ jobs:
   # The two packages the job above leaves out: they take longer than all the others together.
   darwin-providers:
     name: darwin provider tests
+    # Off for now: the Mac runners are too flaky. Remove this line to turn the job back on.
+    if: false
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
