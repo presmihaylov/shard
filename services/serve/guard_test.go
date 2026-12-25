@@ -287,7 +287,7 @@ func TestExpiryDoesNotWaitForTheLedgerRead(t *testing.T) {
 	}
 	ledger.mu.Lock()
 	verified.ExpiresAt = jwt.NewNumericDate(time.Now().Add(3 * time.Second))
-	ctx, stop := (&Server{tokens: ledger}).guard(t.Context(), verified)
+	ctx, stop := (&Server{tokens: ledger, watch: newWatcher(ledger)}).guard(t.Context(), verified)
 	defer func() {
 		ledger.mu.Unlock()
 		stop()
@@ -307,7 +307,7 @@ func TestNormalTeardownStopsTheTokenGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := (&Server{tokens: ledger}).guard(t.Context(), claims{})
+	ctx, stop := (&Server{tokens: ledger, watch: newWatcher(ledger)}).guard(t.Context(), claims{})
 	stopped := make(chan struct{})
 	go func() {
 		stop()
@@ -346,5 +346,130 @@ func TestFIFOLedgerDoesNotBlockServerShutdown(t *testing.T) {
 	await(t, ended, "the FIFO ledger did not close the daemon peer")
 	if err := stop(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Each guarded connection read the ledger once a second on its own, so a thousand streams cost a thousand reads.
+func TestOneWatcherEndsOnlyTheConnectionsOfARevokedToken(t *testing.T) {
+	env := newTokenEnv(t)
+	server := guardedServer(t, env)
+	kept, revoked := guardedClaims(t, env, "kept"), guardedClaims(t, env, "revoked")
+
+	var keptCtxs, revokedCtxs []context.Context
+	for range 50 {
+		ctx, stop := server.guard(t.Context(), kept)
+		t.Cleanup(stop)
+		keptCtxs = append(keptCtxs, ctx)
+		ctx, stop = server.guard(t.Context(), revoked)
+		t.Cleanup(stop)
+		revokedCtxs = append(revokedCtxs, ctx)
+	}
+	if _, err := RevokeSubject(env.tokens, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, ctx := range revokedCtxs {
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatalf("connection %d of the revoked token stayed open", i+1)
+		}
+	}
+	for i, ctx := range keptCtxs {
+		if ctx.Err() != nil {
+			t.Fatalf("connection %d of a valid token ended for %v", i+1, context.Cause(ctx))
+		}
+	}
+}
+
+func TestTheWatcherStopsOnceNoConnectionIsGuarded(t *testing.T) {
+	env := newTokenEnv(t)
+	server := guardedServer(t, env)
+
+	_, stop := server.guard(t.Context(), guardedClaims(t, env, "ci"))
+	stop()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for watching(server.watch) {
+		if time.Now().After(deadline) {
+			t.Fatal("the watcher still runs with no connection guarded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ctx, stop := server.guard(t.Context(), guardedClaims(t, env, "late"))
+	defer stop()
+	if _, err := RevokeSubject(env.tokens, "late"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a connection guarded after the watcher stopped was never checked")
+	}
+}
+
+func guardedServer(t *testing.T, env tokenEnv) *Server {
+	t.Helper()
+
+	if _, err := IssueToken([]byte(testSecret), env.tokens, "setup", nil, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := newLedger(env.tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch := newWatcher(ledger)
+	watch.interval = 20 * time.Millisecond
+
+	return &Server{tokens: ledger, watch: watch}
+}
+
+func guardedClaims(t *testing.T, env tokenEnv, sub string) claims {
+	t.Helper()
+
+	minted, err := IssueToken([]byte(testSecret), env.tokens, sub, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := verify([]byte(testSecret), minted.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return verified
+}
+
+func watching(w *watcher) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.running
+}
+
+// A stream authorized while a ledger read fails is judged by the next read, not cut for a failure older than it.
+func TestAGuardThatJoinsDuringAFailedReadSurvivesIt(t *testing.T) {
+	env := newTokenEnv(t)
+	server := guardedServer(t, env)
+	// Marked running, the watcher starts no loop of its own, so only the one check below reads refresh and late.
+	server.watch.running = true
+	early, earlyStop := server.guard(t.Context(), guardedClaims(t, env, "early"))
+	t.Cleanup(earlyStop)
+
+	var late context.Context
+	server.watch.refresh = func() error {
+		var lateStop func()
+		late, lateStop = server.guard(t.Context(), guardedClaims(t, env, "late"))
+		t.Cleanup(lateStop)
+
+		return errors.New("the ledger is unreadable")
+	}
+	server.watch.check()
+
+	if early.Err() == nil {
+		t.Error("a guard from before the failed read stayed open")
+	}
+	if late.Err() != nil {
+		t.Errorf("a guard that joined during the failed read ended for %v", context.Cause(late))
 	}
 }

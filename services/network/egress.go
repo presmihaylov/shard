@@ -135,6 +135,10 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 
 	writeSets(&b, sets, now)
 
+	// A sandbox address only ever arrives over the bridge, so one claimed on another interface is forged and dropped before the resolver or the proxy attributes it.
+	fmt.Fprintf(&b, "\tchain spoof {\n\t\ttype filter hook prerouting priority raw; policy accept;\n")
+	fmt.Fprintf(&b, "\t\tiifname != %q ip saddr %s ip saddr != %s drop\n\t}\n\n", s.cfg.Bridge, s.cfg.Subnet, s.gateway)
+
 	fmt.Fprintf(&b, "\tchain postrouting {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
 	fmt.Fprintf(&b, "\t\tip saddr %s oifname != %q masquerade\n\t}\n\n", s.cfg.Subnet, s.cfg.Bridge)
 

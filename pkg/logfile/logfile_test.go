@@ -96,3 +96,32 @@ func TestTruncateOfALogThatIsGoneIsNothing(t *testing.T) {
 		t.Fatalf("Truncate: %v", err)
 	}
 }
+
+// A guest can punch a file full of holes that claims far more than it holds; rotation empties it instead of copying the zeros into the host.
+func TestTruncateDropsASparseLogWithoutKeepingItsTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "output.log")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(64 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Truncate(path, 16<<20); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 0 {
+		t.Errorf("the sparse log is %d bytes, want it emptied", info.Size())
+	}
+	if _, err := os.Stat(Rotated(path)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a sparse log left a rotated tail: %v", err)
+	}
+}

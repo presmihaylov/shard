@@ -147,7 +147,6 @@ The main paths under the root:
 /var/lib/shard/
 ├── shard.sock     the API socket
 ├── daemon.lock    keeps one daemon on this root
-├── daemon.pid     the daemon's pid, for log rotation
 ├── sandboxes/     one directory per sandbox: its record and its logs
 ├── snapshots/     saved snapshots
 ├── checkpoints/   the saved memory of paused sandboxes
@@ -162,6 +161,6 @@ The main paths under the root:
 
 When the host has a `shard` group, `shard.sock` is `0660` for that group and the root is `0710`, so the group can reach the socket and read nothing else. Otherwise the socket is `0600`, and only its owner can open it.
 
-The lock, not `daemon.pid`, says whether a daemon is up. For `auth/`, see [Authentication](/docs/reference/auth/#the-signing-key-and-the-ledger).
+The lock says whether a daemon is up. For `auth/`, see [Authentication](/docs/reference/auth/#the-signing-key-and-the-ledger).
 
 On Firecracker, the root must be on a filesystem that clones a file by sharing its blocks: XFS with `reflink=1`, or Btrfs. A Firecracker daemon probes the root when it starts. When the root cannot clone, the daemon makes an XFS image beside it at `<root>.xfs`, mounts it over the root, and adds an `/etc/fstab` line for it. No other provider needs this.

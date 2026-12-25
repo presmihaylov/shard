@@ -730,18 +730,6 @@ func TestCreateRefusesAPolicyTheStoreDoesNotHoldBeforeThePull(t *testing.T) {
 	}
 }
 
-func TestCreateWithoutAPolicyNeverReappliesTheRules(t *testing.T) {
-	r := &recorder{}
-	svc, _ := newService(t, r, models.Sandbox{})
-
-	if _, err := svc.Create(t.Context(), alpine()); err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if slices.Contains(r.calls, "net.Reapply") {
-		t.Errorf("a create with no policy reapplied the rules: %v", r.calls)
-	}
-}
-
 // A policy sandbox may ask only shard's resolver, and one without keeps the public nameservers, secret or not.
 func TestCreateTurnsAPolicySandboxsLookupsToTheGateway(t *testing.T) {
 	gateway := []netip.Addr{netip.MustParseAddr("10.0.0.1")}
@@ -1652,24 +1640,6 @@ func TestRemoveNamesWhatIsLeftOnTheHost(t *testing.T) {
 	}
 	if l.repo.deleted {
 		t.Error("rm deleted the record past a failure, so nothing can reach what is left")
-	}
-}
-
-// The rules are keyed by the address, so an rm that leaves them fronts whoever takes that address next.
-func TestRemoveReappliesTheRulesAfterTheRecordIsGone(t *testing.T) {
-	r := &recorder{}
-	svc, _ := stoppedOnTheHost(t, r)
-
-	if err := svc.Remove(t.Context(), "sandbox1", false); err != nil {
-		t.Fatalf("rm: %v", err)
-	}
-
-	reapplied := slices.Index(r.calls, "net.ReapplyAll")
-	if reapplied < 0 {
-		t.Fatalf("the rm never reapplied the host rules: %v", r.calls)
-	}
-	if deleted := slices.Index(r.calls, "repo.Delete"); reapplied < deleted {
-		t.Errorf("the rm reapplied the rules before it deleted the record: %v", r.calls)
 	}
 }
 

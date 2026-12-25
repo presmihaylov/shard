@@ -2623,3 +2623,28 @@ func TestRestoreDiskKeepsTheLiveDiskWhenTheCopyFails(t *testing.T) {
 		t.Errorf("the live disk = %q, want it unchanged", got)
 	}
 }
+
+// Resize swaps the grown disk in before it rewrites the record, so a failed rewrite leaves the record short; DiskBound goes by the image.
+func TestTheEnvironmentDiskBoundTakesAnImageLargerThanTheRecord(t *testing.T) {
+	h := newHarness(t)
+	spec := h.newSpec(t)
+	if err := h.provider.Create(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	env, err := h.provider.Environment(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := env.DiskBound()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grown := recorded + 64
+	if err := os.Truncate(filepath.Join(spec.StateDir, vzvm.DiskFile), grown<<20); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := env.DiskBound(); err != nil || got != grown {
+		t.Errorf("DiskBound over a %d MiB disk with the record at %d MiB = %d, %v; want %d", grown, recorded, got, err, grown)
+	}
+}

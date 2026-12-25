@@ -35,6 +35,7 @@ const (
 	shardBinary  = binDir + "/shard"
 	initBinary   = binDir + "/shard-init"
 	systemdUnit  = "/etc/systemd/system/shard.service"
+	shutdownUnit = "/etc/systemd/system/shard-shutdown.service"
 	launchdPlist = "/Library/LaunchDaemons/shard.daemon.plist"
 	newsyslog    = "/etc/newsyslog.d/shard.conf"
 	macLogDir    = "/var/log/shard"
@@ -131,8 +132,10 @@ type localPlan struct {
 	missing missing
 	// initAsset is the release file shard-init comes from, and "" on a Mac, where the daemon embeds it.
 	initAsset string
-	// user runs the daemon on a Mac and owns its root there.
+	// user runs the daemon on a Mac and owns its root there; repair refuses to run these steps for anyone but the installed account.
 	user string
+	// rotation is the Mac's newsyslog file for user, planned with the service step.
+	rotation rotationChange
 	// stage holds the verified downloads between the download step and the install step.
 	stage string
 	// progress reports how far a download got onto the live checklist; it is a no-op outside apply.
@@ -180,7 +183,20 @@ func socketSudo(h Host) string {
 
 // localSteps are the steps that set up l on this host, in checklist order; each is safe to run again.
 func (s *Setup) localSteps(ctx context.Context, l Local) ([]Step, error) {
-	p := newLocalPlan(s.Host, l)
+	return s.planSteps(ctx, newLocalPlan(s.Host, l))
+}
+
+// planSteps are the steps that carry out p, for a caller that also reads the plan, such as repair's review of p.rotation.
+func (s *Setup) planSteps(ctx context.Context, p *localPlan) ([]Step, error) {
+	l := p.local
+	// Only the service step writes the rotation file, so only a plan with a service reads it.
+	if s.Host.OS == "darwin" && l.StartAtBoot {
+		rotation, err := planRotation(s.Host, p.user, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		p.rotation = rotation
+	}
 	p.progress = func(detail ...string) error {
 		if s.step == nil {
 			return nil
@@ -586,13 +602,17 @@ func (p *localPlan) systemdService(ctx context.Context, dir string) error {
 	if err := installFile(ctx, p.h, unit, systemdUnit, "0644"); err != nil {
 		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", systemdUnit, err)}}
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "shard.service"}} {
+	if err := installShutdownUnit(ctx, p.h, dir); err != nil {
+		return err
+	}
+	// The shutdown unit starts now too: only an active unit runs its ExecStop when the host goes down. It pulls in nothing.
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", "shard.service"}, {"enable", "--now", shutdownService}} {
 		if _, err := privileged(ctx, p.h, "systemctl", args...); err != nil {
 			return &Problem{Lines: []string{fmt.Sprintf("Could not enable the service: %v.", err)}}
 		}
 	}
 
-	return RecordOwned(ctx, p.h, p.local, Owned{Path: systemdUnit, Kind: KindService})
+	return RecordOwned(ctx, p.h, p.local, Owned{Path: systemdUnit, Kind: KindService}, Owned{Path: shutdownUnit, Kind: KindService})
 }
 
 func (p *localPlan) launchdService(ctx context.Context, dir string) error {
@@ -603,14 +623,15 @@ func (p *localPlan) launchdService(ctx context.Context, dir string) error {
 	if _, err := run(ctx, p.h, "plutil", "-lint", plist); err != nil {
 		return &Problem{Lines: []string{fmt.Sprintf("launchd refused the service definition: %v.", err)}}
 	}
-	rotate := filepath.Join(dir, "shard.conf")
-	if err := os.WriteFile(rotate, []byte(newsyslogText(p.user)), 0o600); err != nil {
-		return err
+	if err := installFile(ctx, p.h, plist, launchdPlist, "0644"); err != nil {
+		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", launchdPlist, err)}}
 	}
-	for _, f := range []struct{ src, dst string }{{plist, launchdPlist}, {rotate, newsyslog}} {
-		if err := installFile(ctx, p.h, f.src, f.dst, "0644"); err != nil {
-			return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", f.dst, err)}}
+	// The same plan and write as upgrade and repair: the installed account, and a copy of an edited file first.
+	if err := rewriteRotation(ctx, p.h, p.rotation); err != nil {
+		if _, ok := errors.AsType[*Problem](err); ok {
+			return err
 		}
+		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", newsyslog, err)}}
 	}
 
 	return RecordOwned(ctx, p.h, p.local, Owned{Path: launchdPlist, Kind: KindService}, Owned{Path: newsyslog, Kind: KindConfig})
@@ -799,6 +820,72 @@ func logHint(h Host) string {
 	return "Read its log with: " + sudoFor(h) + "journalctl -u shard.service"
 }
 
+// shutdownService parks every sandbox before the host goes down; see packaging/systemd/shard-shutdown.service.
+const shutdownService = "shard-shutdown.service"
+
+// installShutdownUnit stages, verifies and installs the shutdown unit; enabling and starting it is the caller's.
+func installShutdownUnit(ctx context.Context, h Host, dir string) error {
+	unit := filepath.Join(dir, shutdownService)
+	if err := os.WriteFile(unit, []byte(shutdownUnitTemplate), 0o600); err != nil {
+		return err
+	}
+	if _, err := run(ctx, h, "systemd-analyze", "verify", unit); err != nil {
+		return &Problem{Lines: []string{fmt.Sprintf("systemd refused the shutdown unit: %v.", err)}}
+	}
+	if err := installFile(ctx, h, unit, shutdownUnit, "0644"); err != nil {
+		return &Problem{Lines: []string{fmt.Sprintf("Could not install %s: %v.", shutdownUnit, err)}}
+	}
+
+	return nil
+}
+
+// shutdownUnitOwed says an installation from before the shutdown unit runs shard under systemd without it.
+func shutdownUnitOwed(h Host, m Manifest) bool {
+	owns := func(path string) bool {
+		return slices.ContainsFunc(m.Files, func(o Owned) bool { return o.Path == path })
+	}
+
+	return h.OS != "darwin" && owns(systemdUnit) && !owns(shutdownUnit)
+}
+
+const (
+	shutdownUnitProblem = shutdownUnit + " is missing, so a reboot cuts the sandboxes instead of stopping them first."
+	shutdownStepTitle   = "Install the shutdown unit"
+)
+
+// recordShutdownUnit is repair's step for an installation that lacks only the shutdown unit: it adds it and owns it.
+func recordShutdownUnit(ctx context.Context, h Host) (err error) {
+	dir, err := os.MkdirTemp("", "shard-setup-")
+	if err != nil {
+		return fmt.Errorf("create a staging directory: %w", err)
+	}
+	defer func() {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the staging directory: %w", rmErr))
+		}
+	}()
+
+	if err := addShutdownUnit(ctx, h, dir); err != nil {
+		return err
+	}
+
+	return record(ctx, h, func(*Manifest) {}, Owned{Path: shutdownUnit, Kind: KindService})
+}
+
+// addShutdownUnit installs, enables and starts the shutdown unit on an installation that lacks it.
+func addShutdownUnit(ctx context.Context, h Host, dir string) error {
+	if err := installShutdownUnit(ctx, h, dir); err != nil {
+		return err
+	}
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", shutdownService}} {
+		if _, err := privileged(ctx, h, "systemctl", args...); err != nil {
+			return &Problem{Lines: []string{fmt.Sprintf("Could not enable %s: %v.", shutdownService, err)}}
+		}
+	}
+
+	return nil
+}
+
 // systemdUnitText is packaging/systemd/shard.service with the provider named, so the daemon never probes for one.
 func systemdUnitText(l Local) string {
 	return strings.Replace(systemdUnitTemplate, systemdExecStart, systemdExecStart+daemonArgs(l.Provider, l.StorageMiB), 1)
@@ -844,6 +931,25 @@ RestartSec=1
 WantedBy=multi-user.target
 `
 
+const shutdownUnitTemplate = `# Parks every sandbox before the host goes down, so a reboot cuts no runtime state a start must repair.
+# Ordered after shard and Sysbox, so systemd stops it, and runs ExecStop, while they still run.
+[Unit]
+Description=shard sandboxes parked before a shutdown
+After=shard.service sysbox.service sysbox-mgr.service sysbox-fs.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+# park does nothing unless systemd has a reboot, poweroff, halt or kexec queued.
+ExecStop=/usr/local/bin/shard daemon park
+# The park itself is bounded at 90 s.
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+`
+
 const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- shard daemon is a resident process, installed on purpose: no one-shot verb ever spawns it. The LaunchDaemon mirror of packaging/systemd/shard.service. -->
@@ -855,7 +961,7 @@ const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<array>
 		<string>/usr/local/bin/shard</string>
 		<string>daemon</string>
-		<!-- launchd opens the log once, so the daemon opens it itself and reopens it on the SIGHUP newsyslog sends. -->
+		<!-- launchd opens the log once, so the daemon opens it itself and reopens it once newsyslog rotates it. -->
 		<string>--log</string>
 		<string>/var/log/shard/daemon.log</string>
 	</array>
@@ -887,7 +993,8 @@ const launchdPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
-const newsyslogTemplate = `# logfilename                [owner:group]   mode count size(KB) when flags pid_file                   sig_num
+const newsyslogTemplate = `# logfilename                [owner:group]   mode count size(KB) when flags
 # macOS newsyslog keeps .0 to .count, so a count of 6 keeps seven old files.
-/var/log/shard/daemon.log    __USER__:staff  600  6     10240    *    -     /var/lib/shard/daemon.pid  1
+# N: no signal, since root would send it to the pid in a file the daemon's user can write; the daemon sees the rotation itself.
+/var/log/shard/daemon.log    __USER__:staff  600  6     10240    *    N
 `

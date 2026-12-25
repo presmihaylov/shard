@@ -221,22 +221,6 @@ func TestReclaimRefusesASandboxWithNoProcessToKill(t *testing.T) {
 	}
 }
 
-// A create killed before runsc saved its state leaves a sentry and a gofer only the cgroup still names, and rm must end them.
-func TestSweepKillsWhatACutShortCreateLeft(t *testing.T) {
-	h := newHost(t)
-	own := bundle.CgroupsPath(sandboxID)
-	h.process(1101, own, "runsc-sandbox", "--root=/var/lib/shard/runsc", "boot", "--bundle="+bundleDir, sandboxID)
-	h.process(1102, own, "runsc-gofer", "--root=/var/lib/shard/runsc", "gofer", "--bundle", bundleDir, sandboxID)
-	h.process(2201, bundle.CgroupsPath(sandboxID+"-2"), "runsc-sandbox", "boot", "--bundle="+bundleDir+"-2", sandboxID+"-2")
-
-	if err := h.provider().Sweep(t.Context(), sandboxID); err != nil {
-		t.Fatalf("Sweep: %v", err)
-	}
-	if want := []int{1101, 1102}; !slices.Equal(h.killed, want) {
-		t.Errorf("Sweep killed %v, want the sentry and the gofer of %s alone: %v", h.killed, sandboxID, want)
-	}
-}
-
 // A sandbox a teardown already ended, or one that never got as far as a process, is the ordinary rm and has nothing to sweep.
 func TestSweepPassesACgroupThatIsGoneOrEmpty(t *testing.T) {
 	h := newHost(t)

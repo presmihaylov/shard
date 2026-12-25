@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -624,5 +625,55 @@ func TestAFullGuestSocketDropsTheFrameAndKeepsTheLink(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// floodFrames is a host end whose guest sends a junk frame on every read, as fast as the link reads them.
+type floodFrames struct {
+	reads atomic.Int64
+	done  chan struct{}
+}
+
+func (f *floodFrames) Read(p []byte) (int, error) {
+	select {
+	case <-f.done:
+		return 0, net.ErrClosed
+	default:
+	}
+	f.reads.Add(1)
+
+	return copy(p, make([]byte, 14)), nil
+}
+
+func (f *floodFrames) Write(p []byte) (int, error) { return len(p), nil }
+
+func (f *floodFrames) Close() error {
+	close(f.done)
+
+	return nil
+}
+
+// A guest that floods its link is paced to the frame rate, so it cannot keep the stack's lock busy for every other guest.
+func TestAFloodingLinkIsPacedToTheFrameRate(t *testing.T) {
+	rate, burst := frameRate, frameBurst
+	frameRate, frameBurst = 1000, 100
+	t.Cleanup(func() { frameRate, frameBurst = rate, burst })
+
+	host := hostStack(t)
+	flood := &floodFrames{done: make(chan struct{})}
+	link, err := host.Attach(flood, guestA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := link.Close(); err != nil {
+			t.Errorf("close the link: %v", err)
+		}
+	})
+
+	time.Sleep(500 * time.Millisecond)
+	// 100 at once and 1000 a second for half a second is 600; room for scheduling, far below an unpaced loop.
+	if got := flood.reads.Load(); got > 1000 {
+		t.Fatalf("the link took %d frames in half a second at a rate of 1000 a second", got)
 	}
 }

@@ -139,6 +139,8 @@ type vmHarness struct {
 	stack    *netstack.Stack
 	drops    chan netstack.Drop
 	next     atomic.Int64
+	// tune changes the stack's config before each open, which is how a test gives the stack a judge.
+	tune []func(*netstack.Config)
 }
 
 func newVMHarness(t *testing.T) *vmHarness {
@@ -147,7 +149,7 @@ func newVMHarness(t *testing.T) *vmHarness {
 	return newVMHarnessFor(t, testImage)
 }
 
-func newVMHarnessFor(t *testing.T, ref string) *vmHarness {
+func newVMHarnessFor(t *testing.T, ref string, tune ...func(*netstack.Config)) *vmHarness {
 	t.Helper()
 
 	kernel := os.Getenv("SHARD_KERNEL")
@@ -175,7 +177,7 @@ func newVMHarnessFor(t *testing.T, ref string) *vmHarness {
 		t.Skipf("cannot pull %s: %v", ref, err)
 	}
 
-	h := &vmHarness{root: root, image: img, kernel: kernel, drops: make(chan netstack.Drop, 64)}
+	h := &vmHarness{root: root, image: img, kernel: kernel, drops: make(chan netstack.Drop, 64), tune: tune}
 	h.open(t)
 
 	return h
@@ -186,11 +188,15 @@ func (h *vmHarness) open(t *testing.T) *vzvm.Provider {
 	t.Helper()
 
 	// The daemon's redirect of 80 onto the proxy, here onto a listener the tests serve.
-	stack, err := netstack.New(netstack.Config{
+	cfg := netstack.Config{
 		Address:   gateway,
 		Redirects: map[uint16]uint16{80: redirectPort, 443: tlsPort},
 		Drops:     func(d netstack.Drop) { h.drops <- d },
-	})
+	}
+	for _, tune := range h.tune {
+		tune(&cfg)
+	}
+	stack, err := netstack.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

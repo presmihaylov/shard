@@ -1,0 +1,17 @@
+# Parks every sandbox before the host goes down, so a reboot cuts no runtime state a start must repair.
+# Ordered after shard and Sysbox, so systemd stops it, and runs ExecStop, while they still run.
+[Unit]
+Description=shard sandboxes parked before a shutdown
+After=shard.service sysbox.service sysbox-mgr.service sysbox-fs.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+# park does nothing unless systemd has a reboot, poweroff, halt or kexec queued.
+ExecStop=/usr/local/bin/shard daemon park
+# The park itself is bounded at 90 s.
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

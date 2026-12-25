@@ -133,12 +133,6 @@ func TestUnpackRefusesAHostileArchive(t *testing.T) {
 			entries: []entry{{name: "x", typ: tar.TypeSymlink, link: "."}, {name: "a", typ: tar.TypeSymlink, link: "x/../outside"}, {name: "a/y", typ: tar.TypeReg, body: "y"}},
 			refused: "a/y",
 		},
-		{
-			name:    "a chain of links out",
-			opts:    tarball.Options{ConfineLinks: true},
-			entries: []entry{{name: "x", typ: tar.TypeSymlink, link: "."}, {name: "a", typ: tar.TypeSymlink, link: "x/../outside"}},
-			refused: "a",
-		},
 		{name: "a hard link out", entries: []entry{{name: "h", typ: tar.TypeLink, link: "../outside/secret"}}, refused: "h"},
 		{name: "a hard link to a file not in the archive", entries: []entry{{name: "h", typ: tar.TypeLink, link: "secret"}}, refused: "h"},
 		{

@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/term"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/sandbox"
 )
@@ -349,7 +350,7 @@ func exitOf(payload []byte, ref string) (models.ExitStatus, error) {
 	}
 
 	if exit.Error != "" {
-		return models.ExitStatus{}, &models.CommandNotStartedError{Sandbox: ref, Reason: exit.Error, Code: exit.Code}
+		return models.ExitStatus{}, &models.CommandNotStartedError{Sandbox: ref, Reason: term.Escape(exit.Error), Code: exit.Code}
 	}
 
 	status := models.ExitStatus{Code: exit.Code, Signal: exit.Signal}
@@ -367,7 +368,7 @@ func failureOf(payload []byte, ref string) error {
 		return fmt.Errorf("the daemon answered %q as the failure of the exec in sandbox %s", payload, ref)
 	}
 
-	return &APIError{Code: failure.Error.Code, Message: failure.Error.Message}
+	return &APIError{Code: failure.Error.Code, Message: term.Escape(failure.Error.Message)}
 }
 
 // ResizeExec sets the window of a running exec, which is what this terminal's SIGWINCH forwards.

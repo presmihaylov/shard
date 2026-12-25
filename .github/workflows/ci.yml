@@ -61,9 +61,13 @@ jobs:
   # The Mac build: cgo over Virtualization.framework never cross-compiles from Linux, so the darwin
   # binaries build and unit-test here. The runner is a VM with no nested virtualization, so every
   # test that boots a VM skips; those run by hand before a release (docs/release.md).
+  # Intel, because GitHub often has no free arm64 Mac for 15 minutes and then cancels the job. arm64
+  # is what ships, so it is built and vetted here too; only the unit tests run as amd64. The timeout
+  # is there because a trial run once hung in its tests; a run with no Go cache takes about 15 minutes.
   darwin:
     name: darwin build / vet / test
-    runs-on: macos-latest
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -73,16 +77,42 @@ jobs:
           cache: true
 
       - name: build arm64
-        run: make build-darwin
+        run: make build-darwin DARWIN_ARCH=arm64
 
       - name: vet
-        run: CGO_ENABLED=1 go vet ./...
+        run: |
+          GOARCH=arm64 CGO_ENABLED=1 go vet ./...
+          GOARCH=amd64 CGO_ENABLED=1 go vet ./...
 
+      # The shell is named for its pipefail, so a failed go list can't shrink the run.
       - name: test
-        run: CGO_ENABLED=1 go test ./...
+        shell: bash
+        run: |
+          packages=$(go list ./... | grep -vE '/services/provider/(vzvm|firecracker)$')
+          CGO_ENABLED=1 go test $packages
 
       - name: build amd64
         run: make build-darwin DARWIN_ARCH=amd64
+
+  # The two packages the job above leaves out: they take longer than all the others together.
+  darwin-providers:
+    name: darwin provider tests
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # go.mod is in the key so that this job and the one above each save their own build cache.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            go.mod
+
+      - name: test
+        run: CGO_ENABLED=1 go test ./services/provider/vzvm ./services/provider/firecracker
 
   lint:
     name: lint

@@ -75,7 +75,7 @@ func (s *Service) Resolved(ctx context.Context, id, name string, answers []dns.A
 	now := s.names.clock()
 	update, loaded := setUpdate(s.sets, s.namedSets(s.applied, tables, now), now)
 	if update != "" {
-		if err := s.manager.ApplyRuleset(ctx, update); err != nil {
+		if err := s.rules.ApplyRuleset(ctx, update); err != nil {
 			return fmt.Errorf("load the addresses sandbox %s resolved: %w", id, err)
 		}
 	}

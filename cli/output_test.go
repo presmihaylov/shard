@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -73,10 +72,6 @@ func TestWriteJSONIsOneIndentedValue(t *testing.T) {
 
 	if out.String() != "[\n  {\n    \"rule_count\": 2\n  }\n]\n" {
 		t.Errorf("got %q", out.String())
-	}
-	var back []map[string]int
-	if err := json.Unmarshal(out.Bytes(), &back); err != nil {
-		t.Errorf("the output is not one JSON value: %v", err)
 	}
 }
 

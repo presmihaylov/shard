@@ -86,18 +86,79 @@ func TestLeafCacheStaysBounded(t *testing.T) {
 	}
 }
 
+// Many misses for one host at once sign one leaf, so a guest that races a name costs one signing, and a cached host never waits on it.
+func TestConcurrentMissesForOneHostSignOnce(t *testing.T) {
+	ca, err := LoadCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := ca.Leaf("cached.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Every signer slot is taken, so a miss waits at the signer and only a hit can return.
+	for range maxSigners {
+		ca.signers <- struct{}{}
+	}
+	got := make(chan *tls.Certificate, 32)
+	for range cap(got) {
+		go func() {
+			cert, err := ca.Leaf("raced.example.com")
+			if err != nil {
+				t.Error(err)
+			}
+			got <- cert
+		}()
+	}
+	hit := make(chan *tls.Certificate, 1)
+	go func() {
+		cert, err := ca.Leaf("cached.example.com")
+		if err != nil {
+			t.Error(err)
+		}
+		hit <- cert
+	}()
+	select {
+	case cert := <-hit:
+		if cert != cached {
+			t.Error("a cached host got a fresh leaf")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a cached host waited on a signing for another host")
+	}
+	for range maxSigners {
+		<-ca.signers
+	}
+
+	first := <-got
+	for range cap(got) - 1 {
+		if cert := <-got; cert != first {
+			t.Fatal("concurrent misses for one host signed more than one leaf")
+		}
+	}
+}
+
 // fakeDirector allows every host but deny.test, holds every body but stream.test's, sends everything to upstream, and swaps the placeholder in every header and the body.
 type fakeDirector struct {
 	upstream netip.AddrPort
 	fail     error
 	// resolve is how long a decision takes, as a lookup that waits on external DNS does.
 	resolve time.Duration
-	// deciding gets the context of each decision as it starts.
+	// deciding gets the context of each decision as it starts, and release, when set, holds the decision until it closes.
 	deciding chan context.Context
+	release  chan struct{}
 	// grow is what each rewrite reserves, as a value longer than its placeholder does.
 	grow int
 	// unlogged is what each Untrusted returns, as a full disk would.
 	unlogged error
+	// refused is the hosts a Recheck now refuses, as a policy change would; rechecks counts the calls, and rechecking gets each as it starts.
+	refused    map[string]bool
+	rechecks   int
+	rechecking chan Request
+	// recheckRelease, when set, holds each recheck until it closes; recheckFail is what each one fails with, as an unreadable record would.
+	recheckRelease chan struct{}
+	recheckFail    error
 
 	mu        sync.Mutex
 	seen      []Request
@@ -111,6 +172,9 @@ func (d *fakeDirector) Decide(ctx context.Context, req Request) (Decision, error
 
 	if d.deciding != nil {
 		d.deciding <- ctx
+	}
+	if d.release != nil {
+		<-d.release
 	}
 	if d.fail != nil {
 		return Decision{}, d.fail
@@ -152,6 +216,44 @@ func (d *fakeDirector) Untrusted(_ context.Context, req Request, upstream netip.
 	d.untrusted = append(d.untrusted, fmt.Sprintf("%s %s %s", req.Host, upstream, reason))
 
 	return d.unlogged
+}
+
+func (d *fakeDirector) Recheck(_ context.Context, req Request, upstream netip.AddrPort) (Decision, error) {
+	d.mu.Lock()
+	d.rechecks++
+	refused := d.refused[req.Host]
+	ch, release, fail := d.rechecking, d.recheckRelease, d.recheckFail
+	d.mu.Unlock()
+	if ch != nil {
+		ch <- req
+	}
+	if release != nil {
+		<-release
+	}
+	if fail != nil {
+		return Decision{}, fail
+	}
+	if refused {
+		return Decision{Upstream: upstream, Rule: "deny " + req.Host, Reason: "the policy changed"}, nil
+	}
+
+	return Decision{Allowed: true, Upstream: upstream}, nil
+}
+
+func (d *fakeDirector) refuse(host string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.refused == nil {
+		d.refused = map[string]bool{}
+	}
+	d.refused[host] = true
+}
+
+func (d *fakeDirector) recheckCalls() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.rechecks
 }
 
 func (d *fakeDirector) untrustedSeen() []string {
@@ -1379,4 +1481,101 @@ func (h *harness) waitHeld(t *testing.T, want int) {
 		}
 	}
 	t.Fatalf("the budget holds %d bytes, want %d", h.held(), want)
+}
+
+// shortSetup lowers both upstream setup budgets for one test; New reads the handshake budget, so call it first.
+func shortSetup(t *testing.T) {
+	t.Helper()
+	dial, handshake := upstreamDialTimeout, upstreamHandshakeTimeout
+	upstreamDialTimeout, upstreamHandshakeTimeout = 100*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { upstreamDialTimeout, upstreamHandshakeTimeout = dial, handshake })
+}
+
+// timedStatus sends one GET through the proxy and answers the status the guest got and how long it took.
+func timedStatus(t *testing.T, h *harness, url string) (int, time.Duration) {
+	t.Helper()
+	start := time.Now()
+	// The deadline turns a missing budget into a failure rather than a hung test.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := h.client().Do(req)
+	if err != nil {
+		t.Fatalf("GET %s through the proxy: %v", url, err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Fatal(err)
+	}
+
+	return resp.StatusCode, time.Since(start)
+}
+
+func TestProxyGivesUpOnAnUpstreamDialThatStalls(t *testing.T) {
+	shortSetup(t)
+	h := newHarness(t, http.HandlerFunc(echoHandler), func(s *Server) {
+		s.dialUpstream = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+	})
+
+	if got, took := timedStatus(t, h, "http://api.test/"); got != http.StatusBadGateway || took > 2*time.Second {
+		t.Errorf("a stalled dial answered %d after %s, want 502 at the budget", got, took)
+	}
+}
+
+func TestProxyGivesUpOnAnUpstreamThatStallsTheTLSHandshake(t *testing.T) {
+	shortSetup(t)
+	h := newHarness(t, http.HandlerFunc(echoHandler), trustProxyCA)
+	// The listener takes the connection and never answers the ClientHello.
+	mute, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mute.Close() })
+	go func() {
+		for {
+			conn, err := mute.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { conn.Close() })
+		}
+	}()
+	h.director.upstream = netip.MustParseAddrPort(mute.Addr().String())
+
+	if got, took := timedStatus(t, h, "https://api.test/"); got != http.StatusBadGateway || took > 2*time.Second {
+		t.Errorf("a stalled TLS handshake answered %d after %s, want 502 at the budget", got, took)
+	}
+}
+
+func TestAnEstablishedStreamOutlivesTheSetupBudgets(t *testing.T) {
+	shortSetup(t)
+	h := newHarness(t, http.HandlerFunc(echoHandler), trustProxyCA)
+	const chunks = 12
+	h.h2Origin(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for range chunks {
+			_, _ = w.Write([]byte("x"))
+			w.(http.Flusher).Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}))
+
+	resp, err := h.client().Get("https://stream.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	start := time.Now()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || len(body) != chunks {
+		t.Fatalf("the stream read %d bytes, %v; want all %d", len(body), err, chunks)
+	}
+	if took := time.Since(start); took < 4*upstreamHandshakeTimeout {
+		t.Fatalf("the stream ran %s, too short to outlive the budgets", took)
+	}
 }

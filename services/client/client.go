@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/term"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -335,6 +336,19 @@ func (c *Client) Daemon(ctx context.Context) (api.Daemon, error) {
 	var out api.Daemon
 	if err := c.call(ctx, http.MethodGet, "/v0/daemon", nil, &out, c.Timeout); err != nil {
 		return api.Daemon{}, err
+	}
+
+	return out, nil
+}
+
+// ParkBound outwaits the daemon's whole park, which sandbox.DefaultParkBudget bounds.
+const ParkBound = sandbox.DefaultParkBudget + 20*time.Second
+
+// Park has the daemon stop every running sandbox for a host shutdown, and answers what it did to each.
+func (c *Client) Park(ctx context.Context) (sandbox.ParkResult, error) {
+	var out sandbox.ParkResult
+	if err := c.call(ctx, http.MethodPost, "/v0/daemon/park", nil, &out, ParkBound); err != nil {
+		return sandbox.ParkResult{}, err
 	}
 
 	return out, nil
@@ -674,7 +688,7 @@ func (c *Client) decodeError(status int, body []byte) error {
 		return &APIError{Status: status, Code: models.CodeInternal, Message: fmt.Sprintf("the daemon answered %d: %q", status, body)}
 	}
 
-	return &APIError{Status: status, Code: answer.Error.Code, Message: answer.Error.Message, Holders: answer.Error.Holders, ExitCode: answer.Error.ExitCode}
+	return &APIError{Status: status, Code: answer.Error.Code, Message: term.Escape(answer.Error.Message), Holders: answer.Error.Holders, ExitCode: answer.Error.ExitCode}
 }
 
 // EgressLog prints one decision per line, oldest first, as the daemon merged the proxy's and the host's, and says on errOut when the daemon left older ones out.

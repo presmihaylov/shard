@@ -205,6 +205,8 @@ ExecStart=/usr/local/bin/shard --root /var/lib/shard serve --signing-key-file /e
 - **Behind Cloudflare,** Caddy puts the address of Cloudflare's edge in the header unless it trusts Cloudflare's ranges and reads `CF-Connecting-IP`. Set `trusted_proxies` and `client_ip_headers CF-Connecting-IP` in Caddy's global `servers` options.
 - **The Cloudflare Tunnel and Tailscale Serve setups above send no PROXY header.** They pass a request on only once its head is whole, so an idle connection holds none of the 32, but a flood of requests still can. Rate-limit floods at the proxy.
 
+A connection with a valid token leaves that limit, since a `logs -f` or an exec holds one open for long. One token holds at most 1024 open connections, and all tokens together at most 4096, fewer when the file descriptor limit is low. A connection past either cap gets `429 connection_limit`. Set `--max-connections-per-token` and `--max-connections` on `shard serve` to change them.
+
 ## 4. Mint a token
 
 Mint one token for each client, on the server:
