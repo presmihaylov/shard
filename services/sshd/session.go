@@ -25,8 +25,14 @@ const (
 	refusedExitCode = 255
 	// maxEnv is the env requests OpenSSH's sshd takes in one session.
 	maxEnv = 128
-	// cleanupBudget bounds the kill and the delete of an exec its session left, which outlive the client.
-	cleanupBudget = 10 * time.Second
+	// maxEnvBytes and maxConnectionEnvBytes bound what env requests hold before a command runs, which no exec slot counts.
+	maxEnvBytes           = 32 << 10
+	maxConnectionEnvBytes = 64 << 10
+	maxTerm               = 128
+	// maxCommand is the longest argument Linux takes.
+	maxCommand = 128 << 10
+	// cleanupBudget bounds the hangup and the delete of an exec its session left, which outlive the client.
+	cleanupBudget = 20 * time.Second
 )
 
 // signalNames is the RFC 4254 name of each Linux signal an exit-signal can carry.
@@ -39,6 +45,7 @@ var signalNames = map[int]string{
 type session struct {
 	conn   *connection
 	ch     ssh.Channel
+	in     *streams
 	ctx    context.Context
 	cancel context.CancelFunc
 	// work is the command and the feed of its stdin, which both end once the channel does.
@@ -49,7 +56,9 @@ type session struct {
 	tty     bool
 	term    string
 	env     []string
-	sftp    bool
+	// envBytes is this session's part of the connection's env.
+	envBytes int64
+	sftp     bool
 
 	mu     sync.Mutex
 	size   sandbox.TerminalSize
@@ -64,11 +73,14 @@ type ending struct {
 	signal string
 }
 
-func (c *connection) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
+func (c *connection) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request, in *streams) {
+	defer in.stop()
 	ctx, cancel := context.WithCancel(c.ctx)
-	s := &session{conn: c, ch: ch, ctx: ctx, cancel: cancel}
+	s := &session{conn: c, ch: ch, in: in, ctx: ctx, cancel: cancel}
+	defer func() { c.env.Add(-s.envBytes) }()
 
-	for req := range reqs {
+	s.work.Go(func() { c.drain(counted{Reader: ch.Stderr(), consumer: in.stderr}, in.closed) })
+	each(in.requests, reqs, payloadOf, func(req *ssh.Request) {
 		ok, run := s.request(req)
 		if err := req.Reply(ok, nil); err != nil && !gone(err) {
 			s.report("answer a %s request", err)
@@ -76,7 +88,8 @@ func (c *connection) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		if run != nil {
 			s.work.Go(run)
 		}
-	}
+	})
+	close(in.closed)
 	// The channel closed, so nothing reads the command's output; the cancel ends its attach and leaves it to the cleanup.
 	cancel()
 	s.work.Wait()
@@ -96,7 +109,7 @@ func (s *session) request(req *ssh.Request) (bool, func()) {
 		return s.start([]string{"sh", "-c", sandbox.ShellScript}, s.tty)
 	case "exec":
 		var msg struct{ Command string }
-		if err := ssh.Unmarshal(req.Payload, &msg); err != nil {
+		if err := ssh.Unmarshal(req.Payload, &msg); err != nil || len(msg.Command) >= maxCommand {
 			return false, nil
 		}
 
@@ -136,7 +149,7 @@ func (s *session) ptyReq(payload []byte) bool {
 		Width, Height uint32
 		Modes         string
 	}
-	if s.started || ssh.Unmarshal(payload, &msg) != nil {
+	if s.started || ssh.Unmarshal(payload, &msg) != nil || len(msg.Term) > maxTerm {
 		return false
 	}
 
@@ -158,6 +171,16 @@ func (s *session) setEnv(payload []byte) bool {
 		return false
 	}
 
+	size := int64(len(msg.Name) + len(msg.Value))
+	if s.envBytes+size > maxEnvBytes {
+		return false
+	}
+	if s.conn.env.Add(size) > maxConnectionEnvBytes {
+		s.conn.env.Add(-size)
+
+		return false
+	}
+	s.envBytes += size
 	s.env = append(s.env, msg.Name+"="+msg.Value)
 
 	return true
@@ -221,7 +244,7 @@ func (s *session) exec(argv []string, tty bool) ending {
 	s.mu.Lock()
 	size := s.size
 	s.mu.Unlock()
-	req := sandbox.ExecRequest{Command: argv, Env: s.environment(tty), User: s.conn.user, Stdin: true, TTY: tty, Size: size, Attach: true}
+	req := sandbox.ExecRequest{Command: argv, Env: s.environment(tty), User: s.conn.user, Stdin: true, TTY: tty, Size: size, Attach: true, SSH: true}
 	// A client gone mid-launch would leave a create with no exec id to clean up; the service bounds the launch itself.
 	created, err := sandboxes.CreateExec(context.WithoutCancel(s.ctx), ref, req)
 	if err != nil {
@@ -302,7 +325,8 @@ func (s *session) track(execID string, created sandbox.TerminalSize) {
 
 // feed copies what the client types into the command, and closes its stdin at the client's EOF.
 func (s *session) feed(w *io.PipeWriter) {
-	_, err := io.Copy(w, s.ch)
+	in := counted{Reader: s.ch, consumer: s.in.data}
+	_, err := io.Copy(w, in)
 	// The attach closed its end because the command ended, so nothing was owed.
 	if errors.Is(err, io.ErrClosedPipe) {
 		err = nil
@@ -310,6 +334,7 @@ func (s *session) feed(w *io.PipeWriter) {
 	if err := errors.Join(err, w.CloseWithError(err)); err != nil && !gone(err) {
 		s.report("copy the client's input", err)
 	}
+	s.conn.drain(in, s.in.closed)
 }
 
 // refused tells the client on stderr why its command did not run, unless the client is gone already.
@@ -344,14 +369,11 @@ func (s *session) cleanup(execID string) {
 	defer cancel()
 	sandboxes, ref := s.conn.srv.sandboxes, s.conn.opts.Sandbox
 
-	err := sandboxes.KillExec(ctx, ref, execID, "KILL")
+	err := sandboxes.DeleteExec(ctx, ref, execID)
+	if _, running := errors.AsType[*sandbox.ExecRunningError](err); running {
+		err = sandboxes.HangUpExec(ctx, ref, execID)
+	}
 	if _, exited := errors.AsType[*sandbox.ExecExitedError](err); exited {
-		err = nil
-	}
-	if err == nil {
-		_, err = sandboxes.WaitExec(ctx, ref, execID)
-	}
-	if err == nil {
 		err = sandboxes.DeleteExec(ctx, ref, execID)
 	}
 	// A stop or a remove of the sandbox took its execs with it.

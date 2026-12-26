@@ -24,8 +24,11 @@ import (
 )
 
 const (
-	// daemonAnswerTimeout bounds each question about sandbox tokens, which the daemon answers from memory.
+	// daemonAnswerTimeout bounds each question about sandbox tokens, dial and answer together, which the daemon answers from memory.
 	daemonAnswerTimeout = 5 * time.Second
+	// liveAttempts is how often a tick asks before it cuts. A revoke ends access within 16 s at worst: an answer from
+	// just before it (5 s), the tick after (1 s) and two attempts (10 s).
+	liveAttempts = 2
 	// daemonAnswerBytes is well past an answer that names every live connection of the pool.
 	daemonAnswerBytes = 1 << 20
 	// parentLabel keeps a sealed parent apart from anything else the signing key signs; no JWT holds a colon.
@@ -66,12 +69,13 @@ func isSandboxToken(token string) bool {
 
 // admitSandboxToken spends one connection of token at the daemon, and keeps the daemon connection that answered for the request itself.
 func (s *Server) admitSandboxToken(ctx context.Context, token string) (grant, error) {
-	upstream, err := s.dialDaemon(ctx)
+	deadline := time.Now().Add(s.answerTimeout)
+	upstream, err := s.dialDaemon(ctx, deadline)
 	if err != nil {
 		return grant{}, err
 	}
 
-	g, err := s.useSandboxToken(upstream, token)
+	g, err := s.useSandboxToken(upstream, deadline, token)
 	if err != nil {
 		return grant{}, errors.Join(err, upstream.Close())
 	}
@@ -80,9 +84,9 @@ func (s *Server) admitSandboxToken(ctx context.Context, token string) (grant, er
 }
 
 // useSandboxToken asks on the connection that then carries the request, so an older daemon, which has no such route, never serves one.
-func (s *Server) useSandboxToken(upstream net.Conn, token string) (grant, error) {
+func (s *Server) useSandboxToken(upstream net.Conn, deadline time.Time, token string) (grant, error) {
 	var used api.UsedToken
-	known, err := askDaemon(upstream, "/v0/tokens/use", api.UseTokenRequest{Hash: sandboxtoken.Hash(token)}, &used)
+	known, err := askDaemon(upstream, deadline, "/v0/tokens/use", api.UseTokenRequest{Hash: sandboxtoken.Hash(token)}, &used)
 	if err != nil {
 		return grant{}, err
 	}
@@ -117,8 +121,8 @@ func (s *Server) useSandboxToken(upstream net.Conn, token string) (grant, error)
 	}, nil
 }
 
-func (s *Server) dialDaemon(ctx context.Context) (net.Conn, error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", s.socket)
+func (s *Server) dialDaemon(ctx context.Context, deadline time.Time) (net.Conn, error) {
+	conn, err := (&net.Dialer{Deadline: deadline}).DialContext(ctx, "unix", s.socket)
 	if err != nil {
 		return nil, fmt.Errorf("dial the daemon socket %s: %w", s.socket, err)
 	}
@@ -127,12 +131,12 @@ func (s *Server) dialDaemon(ctx context.Context) (net.Conn, error) {
 }
 
 // askDaemon posts in to a local route and reads the answer into out, leaving conn ready for another request; known is false on a 404.
-func askDaemon(conn net.Conn, path string, in, out any) (known bool, err error) {
+func askDaemon(conn net.Conn, deadline time.Time, path string, in, out any) (known bool, err error) {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return false, fmt.Errorf("encode the question to %s: %w", path, err)
 	}
-	if err := conn.SetDeadline(time.Now().Add(daemonAnswerTimeout)); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
 		return false, fmt.Errorf("set the deadline of %s: %w", path, err)
 	}
 
@@ -170,17 +174,28 @@ func askDaemon(conn net.Conn, path string, in, out any) (known bool, err error) 
 	return true, nil
 }
 
-// liveSandboxTokens asks the daemon which of ids still hold.
+// liveSandboxTokens asks the daemon which of ids still hold, again when an answer fails, so one slow answer cuts no session.
 func (s *Server) liveSandboxTokens(ids []string) (func(string) bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), daemonAnswerTimeout)
-	defer cancel()
-	conn, err := s.dialDaemon(ctx)
+	var failed error
+	for range liveAttempts {
+		live, err := s.askLive(ids, time.Now().Add(s.answerTimeout))
+		if err == nil {
+			return live, nil
+		}
+		failed = errors.Join(failed, err)
+	}
+
+	return nil, failed
+}
+
+func (s *Server) askLive(ids []string, deadline time.Time) (func(string) bool, error) {
+	conn, err := s.dialDaemon(context.Background(), deadline)
 	if err != nil {
 		return nil, err
 	}
 
 	var answer api.LiveTokens
-	known, err := askDaemon(conn, "/v0/tokens/live", api.LiveTokens{IDs: ids}, &answer)
+	known, err := askDaemon(conn, deadline, "/v0/tokens/live", api.LiveTokens{IDs: ids}, &answer)
 	if err := errors.Join(err, conn.Close()); err != nil {
 		return nil, err
 	}

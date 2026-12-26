@@ -607,8 +607,8 @@ func TestAClientThatLeavesMidCommandEndsItsExecAndLeavesNoGoroutine(t *testing.T
 	fake := &fakeSandboxes{command: func(e *fakeExec, streams sandbox.Streams) models.ExitStatus {
 		write(t, streams.Stdout, "ready\n")
 		for sig := range e.signals {
-			if sig == "KILL" {
-				return models.ExitStatus{Signal: int(syscall.SIGKILL)}
+			if sig == "HUP" {
+				return models.ExitStatus{Signal: int(syscall.SIGHUP)}
 			}
 		}
 
@@ -681,7 +681,7 @@ func TestServeEndsEveryChannelWhenItsContextEnds(t *testing.T) {
 			write(t, streams.Stdout, "ready\n")
 			<-e.signals
 
-			return models.ExitStatus{Signal: int(syscall.SIGKILL)}
+			return models.ExitStatus{Signal: int(syscall.SIGHUP)}
 		},
 		dial: func(uint16) (net.Conn, error) {
 			conn, guest := net.Pipe()

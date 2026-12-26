@@ -89,8 +89,10 @@ type Server struct {
 	// sandboxAuth and sandboxWatch do for sandbox tokens what postAuth and watch do for ledger tokens.
 	sandboxAuth  *postAuth
 	sandboxWatch *watcher
-	headTimeout  time.Duration
-	log          *log.Logger
+	// answerTimeout is daemonAnswerTimeout outside a test.
+	answerTimeout time.Duration
+	headTimeout   time.Duration
+	log           *log.Logger
 	// refusals bounds the lines a flood past the pre-auth cap, or past the authorized caps, writes, per source.
 	refusals *lograte.Log
 }
@@ -146,19 +148,20 @@ func New(cfg Config) (*Server, error) {
 
 	sandboxFDs := total / sandboxFDShare
 	server := &Server{
-		listen:      listen,
-		socket:      filepath.Join(cfg.Root, api.SocketFile),
-		signingKey:  signingKey,
-		tokens:      tokens,
-		caps:        caps,
-		trusted:     trusted,
-		preAuth:     newPreAuth(remote, local, preAuthPerSource),
-		postAuth:    newPostAuth(connections, perToken, total-sandboxFDs),
-		sandboxAuth: newPostAuth(sandboxConnections, sandboxConnectionsPerToken, sandboxFDs),
-		watch:       newWatcher(tokens),
-		headTimeout: defaultHeadTimeout,
-		log:         logger,
-		refusals:    lograte.New(logger, "serve"),
+		listen:        listen,
+		socket:        filepath.Join(cfg.Root, api.SocketFile),
+		answerTimeout: daemonAnswerTimeout,
+		signingKey:    signingKey,
+		tokens:        tokens,
+		caps:          caps,
+		trusted:       trusted,
+		preAuth:       newPreAuth(remote, local, preAuthPerSource),
+		postAuth:      newPostAuth(connections, perToken, total-sandboxFDs),
+		sandboxAuth:   newPostAuth(sandboxConnections, sandboxConnectionsPerToken, sandboxFDs),
+		watch:         newWatcher(tokens),
+		headTimeout:   defaultHeadTimeout,
+		log:           logger,
+		refusals:      lograte.New(logger, "serve"),
 	}
 	server.sandboxWatch = &watcher{interval: tokenCheckInterval, honoured: server.liveSandboxTokens, guards: map[*guarded]struct{}{}}
 
@@ -374,7 +377,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, held *slot) {
 
 	upstream := token.upstream
 	if upstream == nil {
-		upstream, err = s.dialDaemon(ctx)
+		upstream, err = s.dialDaemon(ctx, time.Time{})
 		if err != nil {
 			s.deny(client, token.Subject, err)
 

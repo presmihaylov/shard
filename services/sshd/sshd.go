@@ -19,9 +19,10 @@ import (
 const (
 	// handshakeBudget bounds a client that opened the stream and never finished the key exchange.
 	handshakeBudget = 30 * time.Second
-	// maxSessions is OpenSSH's own MaxSessions default; every session also takes one of the sandbox's exec slots.
-	maxSessions = 10
-	maxForwards = 64
+	// maxUser is past any name a passwd file holds.
+	maxUser = 255
+	// maxOpenData is past any forward's destination; the library keeps what a channel opened with for the channel's life.
+	maxOpenData = 1 << 10
 )
 
 // Sandboxes is the part of the sandbox service an ssh connection drives.
@@ -30,7 +31,7 @@ type Sandboxes interface {
 	Attach(ctx context.Context, ref, execID string, streams sandbox.Streams) (sandbox.Attached, error)
 	ResizeExec(ctx context.Context, ref, execID string, size sandbox.TerminalSize) error
 	KillExec(ctx context.Context, ref, execID, signal string) error
-	WaitExec(ctx context.Context, ref, execID string) (models.Exec, error)
+	HangUpExec(ctx context.Context, ref, execID string) error
 	DeleteExec(ctx context.Context, ref, execID string) error
 	DialPort(ctx context.Context, ref string, port uint16) (net.Conn, error)
 }
@@ -41,15 +42,32 @@ type Server struct {
 	signer    ssh.Signer
 	config    *ssh.ServerConfig
 	report    func(string)
+
+	connections *quota
+	forwards    *quota
+	inbound     *inbound
 }
 
 // New makes a server that presents signer and reports what went wrong after a client could be told.
 func New(signer ssh.Signer, sandboxes Sandboxes, report func(string)) *Server {
 	// The route that hands a connection over checked the token already, so ssh itself asks for nothing.
-	config := &ssh.ServerConfig{NoClientAuth: true, ServerVersion: "SSH-2.0-shard"}
+	config := &ssh.ServerConfig{NoClientAuth: true, NoClientAuthCallback: checkUser, ServerVersion: "SSH-2.0-shard"}
 	config.AddHostKey(signer)
 
-	return &Server{sandboxes: sandboxes, signer: signer, config: config, report: report}
+	return &Server{
+		sandboxes: sandboxes, signer: signer, config: config, report: report,
+		connections: newQuota("ssh connections", maxTokenConnections, maxSandboxConnections, maxConnections),
+		forwards:    newQuota("ssh forwards", maxTokenForwards, maxSandboxForwards, maxAllForwards),
+		inbound:     newInbound(maxSandboxInbound, maxInbound),
+	}
+}
+
+func checkUser(conn ssh.ConnMetadata) (*ssh.Permissions, error) {
+	if len(conn.User()) > maxUser {
+		return nil, fmt.Errorf("the user name is over %d bytes long", maxUser)
+	}
+
+	return nil, nil
 }
 
 // HostKey is the host key as one authorized_keys line, which a client pins in its known_hosts.
@@ -63,6 +81,8 @@ func (s *Server) HostKey() string {
 type Options struct {
 	// Sandbox is the sandbox every session and forward of the connection lands in.
 	Sandbox string
+	// Token names the token the connection came with, for its share of the forwards; empty for root on the socket.
+	Token string
 	// Explain is the text a refusal shows the client, so a remote one reads no host detail.
 	Explain func(error) string
 }
@@ -74,27 +94,36 @@ type connection struct {
 	user string
 	ctx  context.Context
 
+	in       *intake
 	sessions chan struct{}
 	forwards chan struct{}
+	// env is how many bytes of environment its sessions hold.
+	env atomic.Int64
 	// noMoreSessions is the client's promise that it opens no other session, which a later open breaks.
 	noMoreSessions atomic.Bool
 }
 
 // Serve speaks ssh over conn until the client leaves or ctx ends, and returns once every channel it opened has ended.
 func (s *Server) Serve(ctx context.Context, conn net.Conn, opts Options) (err error) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, end := context.WithCancelCause(ctx)
+	cancel := func() { end(nil) }
+	in := s.inbound.track(conn, opts.Sandbox, end)
+	defer s.inbound.forget(in)
 	closed := make(chan error, 1)
 	// Closing the stream is what ends the reads the library and every channel wait in.
 	context.AfterFunc(ctx, func() { closed <- conn.Close() })
 	defer func() {
 		cancel()
 		err = errors.Join(err, quiet(<-closed))
+		if overHeld, ok := errors.AsType[*heldError](context.Cause(ctx)); ok {
+			err = errors.Join(err, overHeld)
+		}
 	}()
 
 	if err := conn.SetDeadline(time.Now().Add(handshakeBudget)); err != nil {
 		return fmt.Errorf("bound the ssh handshake: %w", err)
 	}
-	sconn, chans, reqs, err := ssh.NewServerConn(conn, s.config)
+	sconn, chans, reqs, err := ssh.NewServerConn(in, s.config)
 	if err != nil {
 		return fmt.Errorf("ssh handshake: %w", err)
 	}
@@ -107,15 +136,15 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn, opts Options) (err er
 		opts:     opts,
 		user:     sconn.User(),
 		ctx:      ctx,
+		in:       in,
 		sessions: make(chan struct{}, maxSessions),
 		forwards: make(chan struct{}, maxForwards),
 	}
 
 	var wg sync.WaitGroup
-	wg.Go(func() { c.globalRequests(reqs) })
-	for ch := range chans {
-		c.open(ch, &wg)
-	}
+	global, opens := in.consume(), in.consume()
+	wg.Go(func() { each(global, reqs, payloadOf, c.globalRequest) })
+	each(opens, chans, func(ch ssh.NewChannel) int { return len(ch.ExtraData()) }, func(ch ssh.NewChannel) { c.open(ch, &wg) })
 	// The library closed the channel list, so the connection is gone; the cancel ends every attach still waiting.
 	cancel()
 	wg.Wait()
@@ -123,14 +152,22 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn, opts Options) (err er
 	return nil
 }
 
+func payloadOf(req *ssh.Request) int { return len(req.Payload) }
+
 func (c *connection) open(ch ssh.NewChannel, wg *sync.WaitGroup) {
+	if len(ch.ExtraData()) > maxOpenData {
+		c.reject(ch, ssh.Prohibited, fmt.Sprintf("a channel opens with at most %d bytes of its own data", maxOpenData))
+
+		return
+	}
+
 	switch ch.ChannelType() {
 	case "session":
 		c.openSession(ch, wg)
 	case "direct-tcpip":
 		c.openForward(ch, wg)
 	default:
-		c.reject(ch, ssh.UnknownChannelType, fmt.Sprintf("shard opens no %s channel: it serves sessions and -L forwards to the sandbox's loopback", ch.ChannelType()))
+		c.reject(ch, ssh.UnknownChannelType, "shard opens only sessions and -L forwards to the sandbox's loopback")
 	}
 }
 
@@ -146,8 +183,10 @@ func (c *connection) openSession(ch ssh.NewChannel, wg *sync.WaitGroup) {
 		return
 	}
 
+	streams := c.streamsOf()
 	channel, reqs, err := ch.Accept()
 	if err != nil {
+		streams.stop()
 		<-c.sessions
 		c.srv.report(fmt.Sprintf("ssh: sandbox %s: accept a session: %v", c.opts.Sandbox, err))
 
@@ -155,7 +194,7 @@ func (c *connection) openSession(ch ssh.NewChannel, wg *sync.WaitGroup) {
 	}
 	wg.Go(func() {
 		defer func() { <-c.sessions }()
-		c.serveSession(channel, reqs)
+		c.serveSession(channel, reqs, streams)
 	})
 }
 
@@ -165,16 +204,14 @@ func (c *connection) reject(ch ssh.NewChannel, reason ssh.RejectionReason, messa
 	}
 }
 
-// globalRequests refuses every remote forward, and answers the rest as OpenSSH does, until the connection ends.
-func (c *connection) globalRequests(reqs <-chan *ssh.Request) {
-	for req := range reqs {
-		if req.Type == "no-more-sessions@openssh.com" {
-			c.noMoreSessions.Store(true)
-		}
-		// sshd fails keepalive@openssh.com too, and the client takes either answer as the server being alive.
-		if err := req.Reply(false, nil); err != nil {
-			c.srv.report(fmt.Sprintf("ssh: sandbox %s: answer a %s request: %v", c.opts.Sandbox, req.Type, err))
-		}
+// globalRequest refuses every remote forward, and answers the rest as OpenSSH does.
+func (c *connection) globalRequest(req *ssh.Request) {
+	if req.Type == "no-more-sessions@openssh.com" {
+		c.noMoreSessions.Store(true)
+	}
+	// sshd fails keepalive@openssh.com too, and the client takes either answer as the server being alive.
+	if err := req.Reply(false, nil); err != nil {
+		c.srv.report(fmt.Sprintf("ssh: sandbox %s: answer a %s request: %v", c.opts.Sandbox, req.Type, err))
 	}
 }
 

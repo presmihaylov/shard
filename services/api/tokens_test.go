@@ -27,7 +27,7 @@ func seedTokens(t *testing.T) (seeded, *fakeSSH) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	ssh := &fakeSSH{served: make(chan sshd.Options, 1)}
+	ssh := &fakeSSH{served: make(chan sshd.Options, 1), released: make(chan struct{}, 64)}
 	s.log = &lockedBuffer{}
 	s.server = httptest.NewServer(api.NewHandler("v-test", fakeProcess{}, s.repo, nil, s.verbs, s.stores, s.egress, ssh, nil, s.log, api.WithTokens(tokens)))
 	t.Cleanup(s.server.Close)

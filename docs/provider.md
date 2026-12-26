@@ -676,6 +676,11 @@ it. The supervisor's own process runs as root. So the sandbox's user is recorded
 On runc 1.1.15 and sysbox-runc 0.7.1, runc init opens `/etc/passwd` and `/etc/group` by path on
 every exec, so a guest that swaps its own passwd for a FIFO hangs the exec for its 20 s start budget.
 
+A user named in an exec is looked up in the sandbox's own `/etc/passwd` and `/etc/group` at each exec, so
+one added a second ago is known. Sysbox is the exception: the lookup there reads the image's layers as the
+host mounted them at the start, so a user added in a running sandbox is known by name only after a stop
+and a start. Its numeric `uid:gid` works at once.
+
 `ExecSpec` carries `*os.File` instead of `io.Reader`, because a TTY is one pty replica that the
 caller allocates on the host, and a pipe cannot be one.
 

@@ -173,9 +173,14 @@ type Service struct {
 	// execs holds every exec from its create to its end, so an attach and a resize find it by id.
 	execMu sync.Mutex
 	execs  map[string]*execSession
-	// execSlots counts the admitted execs until their commands end, fileSlots the file operations; both under execMu.
+	// execSlots counts the admitted execs until their commands end, sshSlots the ssh ones among them, fileSlots the file operations; all under execMu.
 	execSlots slots
+	sshSlots  slots
 	fileSlots slots
+
+	// sshOpen holds, per sandbox ssh ever reached, what its removal closes.
+	sshMu   sync.Mutex
+	sshOpen map[string]chan struct{}
 	// handoff is execHandoff, a field so a test can shorten it before any exec.
 	handoff time.Duration
 
@@ -188,7 +193,7 @@ func New(cfg Config) *Service {
 		cfg.Ports = noPorts{}
 	}
 
-	return &Service{cfg: cfg, handoff: execHandoff, snapHolds: map[*snapshotHold]struct{}{}, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), fileSlots: newSlots()}
+	return &Service{cfg: cfg, handoff: execHandoff, snapHolds: map[*snapshotHold]struct{}{}, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), sshSlots: newSlots(), fileSlots: newSlots(), sshOpen: map[string]chan struct{}{}}
 }
 
 // CreateRequest is what a create names. It is the JSON body of POST /v0/sandboxes.
@@ -1606,7 +1611,9 @@ func (s *Service) Remove(ctx context.Context, ref string, force bool) error {
 	// A paused, dead or OOM-killed sandbox reaches here with no stop behind it, and no route finds its execs once the record goes.
 	s.dropExecs(id)
 
-	if err := s.free(ctx, id); err != nil {
+	err = s.free(ctx, id)
+	s.closeSSH(id)
+	if err != nil {
 		return err
 	}
 

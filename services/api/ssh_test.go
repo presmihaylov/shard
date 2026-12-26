@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -25,10 +26,23 @@ const fakeHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPpJ0Xk1M8fM6m6Hn9Fq1u3
 // fakeSSH answers the stream with what Explain makes of explain, then echoes it until the client closes.
 type fakeSSH struct {
 	explain error
-	served  chan sshd.Options
+	// full refuses every connection.
+	full     error
+	admitted []string
+	released chan struct{}
+	served   chan sshd.Options
 }
 
 func (f *fakeSSH) HostKey() string { return fakeHostKey }
+
+func (f *fakeSSH) Admit(token, sandbox string) (func(), error) {
+	if f.full != nil {
+		return nil, f.full
+	}
+	f.admitted = append(f.admitted, token+" "+sandbox)
+
+	return func() { f.released <- struct{}{} }, nil
+}
 
 func (f *fakeSSH) Serve(_ context.Context, conn net.Conn, opts sshd.Options) error {
 	f.served <- opts
@@ -49,7 +63,7 @@ func seedSSH(t *testing.T) (seeded, *fakeSSH) {
 	t.Helper()
 
 	s := seed(t)
-	ssh := &fakeSSH{served: make(chan sshd.Options, 1)}
+	ssh := &fakeSSH{served: make(chan sshd.Options, 1), released: make(chan struct{}, 1)}
 	s.log = &lockedBuffer{}
 	s.server = httptest.NewServer(api.NewHandler("v-test", fakeProcess{}, s.repo, nil, s.verbs, s.stores, s.egress, ssh, nil, s.log))
 	t.Cleanup(s.server.Close)
@@ -156,5 +170,44 @@ func TestSSHExplainsARawErrorWithThePublicTextOnly(t *testing.T) {
 	}
 	if err := stream.Close(); err != nil {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+func TestSSHPastALimitIsRefusedBeforeThe101(t *testing.T) {
+	s, ssh := seedSSH(t)
+	s.verbs.sshID = s.running.ID
+	ssh.full = &sshd.LimitError{What: "ssh connections", Holder: "sandbox " + s.running.ID, Limit: 32}
+
+	conn, resp, err := dial(t, s, "/v0/sandboxes/web/ssh")
+	if err == nil || conn != nil {
+		t.Fatal("a connection past the limit got the 101")
+	}
+	status, body := decodeRefusal(t, resp)
+	if status != http.StatusTooManyRequests || errorOf(t, body).code != string(models.CodeConnectionLimit) {
+		t.Errorf("a connection past the limit answered %d %v, want 429 %s", status, body, models.CodeConnectionLimit)
+	}
+}
+
+func TestRemovingTheSandboxEndsItsSSHConnection(t *testing.T) {
+	s, ssh := seedSSH(t)
+	s.verbs.sshID = s.running.ID
+	s.verbs.removed = make(chan struct{})
+
+	conn, resp, err := dial(t, s, "/v0/sandboxes/web/ssh")
+	if err != nil {
+		t.Fatalf("open the ssh route: %v (%s)", err, refusal(t, resp))
+	}
+	<-ssh.served
+	close(s.verbs.removed)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, err := conn.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the connection outlived its sandbox: %v", err)
+	}
+	select {
+	case <-ssh.released:
+	case <-ctx.Done():
+		t.Fatal("the connection kept its place after it ended")
 	}
 }

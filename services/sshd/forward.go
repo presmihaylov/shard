@@ -52,9 +52,19 @@ func (c *connection) openForward(ch ssh.NewChannel, wg *sync.WaitGroup) {
 
 		return
 	}
+	release, err := c.srv.forwards.take(c.opts.Token, c.opts.Sandbox)
+	if err != nil {
+		<-c.forwards
+		c.reject(ch, ssh.ResourceShortage, err.Error())
+
+		return
+	}
 
 	wg.Go(func() {
-		defer func() { <-c.forwards }()
+		defer func() {
+			release()
+			<-c.forwards
+		}()
 		c.forward(ch, port)
 	})
 }
@@ -70,18 +80,26 @@ func (c *connection) forward(ch ssh.NewChannel, port uint16) {
 		return
 	}
 
+	from := c.streamsOf()
+	defer from.stop()
 	channel, reqs, err := ch.Accept()
 	if err != nil {
 		c.srv.report(fmt.Sprintf("ssh: sandbox %s: accept a forward to port %d: %v", c.opts.Sandbox, port, errors.Join(err, upstream.Close())))
 
 		return
 	}
-	in := &drained{Channel: channel, eof: make(chan struct{})}
+	in := &drained{Channel: channel, data: counted{Reader: channel, consumer: from.data}, eof: make(chan struct{})}
 	spliced := make(chan struct{})
 	var teardown sync.WaitGroup
+	teardown.Go(func() { c.drain(counted{Reader: channel.Stderr(), consumer: from.stderr}, from.closed) })
 	teardown.Go(func() {
 		// The requests end once the channel closes, by the client or with the connection.
-		ssh.DiscardRequests(reqs)
+		each(from.requests, reqs, payloadOf, func(req *ssh.Request) {
+			if err := req.Reply(false, nil); err != nil && !gone(err) {
+				c.srv.report(fmt.Sprintf("ssh: sandbox %s: answer a request on a forward: %v", c.opts.Sandbox, err))
+			}
+		})
+		close(from.closed)
 		select {
 		case <-spliced:
 			return
@@ -97,6 +115,7 @@ func (c *connection) forward(ch ssh.NewChannel, port uint16) {
 
 	err = splice.Conns(in, upstream)
 	close(spliced)
+	c.drain(in.data, from.closed)
 	teardown.Wait()
 	if err != nil {
 		c.srv.report(fmt.Sprintf("ssh: sandbox %s: a forward to port %d broke: %v", c.opts.Sandbox, port, err))
@@ -106,12 +125,13 @@ func (c *connection) forward(ch ssh.NewChannel, port uint16) {
 // drained is a forward's channel that says when the client's side ended, after io.Copy wrote every byte before it upstream.
 type drained struct {
 	ssh.Channel
+	data counted
 	eof  chan struct{}
 	once sync.Once
 }
 
 func (d *drained) Read(p []byte) (int, error) {
-	n, err := d.Channel.Read(p)
+	n, err := d.data.Read(p)
 	if err != nil {
 		d.once.Do(func() { close(d.eof) })
 	}

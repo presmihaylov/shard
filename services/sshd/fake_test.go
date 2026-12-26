@@ -140,7 +140,6 @@ func (f *fakeSandboxes) ResizeExec(_ context.Context, _, execID string, size san
 	return nil
 }
 
-// KillExec delivers the signal to the command, and a KILL also cuts its stdin, which ends any command that reads it.
 func (f *fakeSandboxes) KillExec(_ context.Context, _, execID, signal string) error {
 	e, err := f.exec(execID)
 	if err != nil {
@@ -151,32 +150,42 @@ func (f *fakeSandboxes) KillExec(_ context.Context, _, execID, signal string) er
 		return &sandbox.ExecExitedError{ID: execID}
 	default:
 	}
-
 	e.signals <- signal
-	if signal != "KILL" {
-		return nil
-	}
-	e.mu.Lock()
-	stop := e.streams.StopStdin
-	e.mu.Unlock()
-	if stop == nil {
-		return nil
-	}
 
-	return stop()
+	return nil
 }
 
-func (f *fakeSandboxes) WaitExec(ctx context.Context, _, execID string) (models.Exec, error) {
+// HangUpExec delivers a HUP and cuts the command's stdin, then forgets the exec once it ended, as the service does.
+func (f *fakeSandboxes) HangUpExec(ctx context.Context, _, execID string) error {
 	e, err := f.exec(execID)
 	if err != nil {
-		return models.Exec{}, err
+		return err
 	}
 	select {
 	case <-e.done:
-		return models.Exec{ID: execID, State: models.ExecExited}, nil
-	case <-ctx.Done():
-		return models.Exec{}, ctx.Err()
+		return &sandbox.ExecExitedError{ID: execID}
+	default:
 	}
+
+	e.signals <- "HUP"
+	e.mu.Lock()
+	stop := e.streams.StopStdin
+	e.mu.Unlock()
+	if stop != nil {
+		if err := stop(); err != nil {
+			return err
+		}
+	}
+	select {
+	case <-e.done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.deleted = true
+
+	return nil
 }
 
 func (f *fakeSandboxes) DeleteExec(_ context.Context, _, execID string) error {

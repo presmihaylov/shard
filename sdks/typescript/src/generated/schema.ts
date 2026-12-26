@@ -515,7 +515,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open an ssh connection into a running sandbox */
+        /** Open an ssh connection into a running sandbox @description One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays. A lost connection hangs up its commands, and a daemon restart leaves them running. */
         get: operations["open-ssh"];
         put?: never;
         post?: never;
@@ -674,7 +674,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke a token made over the API @description Ends the token and, within about a second, its open connections. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included. */
+        /** Revoke a token made over the API @description Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included. */
         delete: operations["revoke-token"];
         options?: never;
         head?: never;
@@ -2842,7 +2842,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. */
+            /** @description A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start. */
             101: {
                 headers: {
                     /** @description The daemon's ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh. */

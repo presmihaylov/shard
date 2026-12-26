@@ -15,7 +15,7 @@ import (
 // The upgrade's probe answers and the exec's wedges, as runsc state stuck after the 101 would; the client leaving must still end the connection.
 func TestAnSSHSessionWhoseExecProbeWedgesEndsWhenItsClientLeaves(t *testing.T) {
 	svc, l := newService(t, &recorder{}, running(), func(c *sandbox.Config) { c.ProbeBudget = 200 * time.Millisecond })
-	if _, err := svc.ReadyForSSH(t.Context(), "sandbox1"); err != nil {
+	if _, _, err := svc.ReadyForSSH(t.Context(), "sandbox1"); err != nil {
 		t.Fatalf("ready for ssh: %v", err)
 	}
 	gate := make(chan struct{})
@@ -63,5 +63,29 @@ func TestAnSSHSessionWhoseExecProbeWedgesEndsWhenItsClientLeaves(t *testing.T) {
 	case <-served:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after its client left: the exec's probe of a wedged substrate holds the connection")
+	}
+}
+
+func TestRemoveClosesWhatReadyForSSHHandsOutAndStopDoesNot(t *testing.T) {
+	svc, _ := newService(t, &recorder{}, running())
+	_, removed, err := svc.ReadyForSSH(t.Context(), "sandbox1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Stop(t.Context(), "sandbox1", sandbox.StopRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-removed:
+		t.Fatal("a stop closed the ssh connections, want only a remove to")
+	default:
+	}
+	if err := svc.Remove(t.Context(), "sandbox1", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-removed:
+	default:
+		t.Fatal("a remove left the ssh connections open")
 	}
 }

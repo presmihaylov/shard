@@ -89,6 +89,8 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 `GET /v0/sandboxes/{id}/ssh` · scope `ssh`
 
+One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection\_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays. A lost connection hangs up its commands, and a daemon restart leaves them running.
+
 **Parameters**
 
 | Name | In | Type | Required | Description |
@@ -99,7 +101,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 | Status | Body | Description |
 | --- | --- | --- |
-| 101 | WebSocket | A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. |
+| 101 | WebSocket | A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start. |
 
 **Response headers**
 

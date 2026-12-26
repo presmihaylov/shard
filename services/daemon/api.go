@@ -797,6 +797,15 @@ func (l *lifecycle) KillExec(ctx context.Context, ref, execID, signal string) er
 	return svc.KillExec(ctx, ref, execID, signal)
 }
 
+func (l *lifecycle) HangUpExec(ctx context.Context, ref, execID string) error {
+	svc, err := l.service()
+	if err != nil {
+		return err
+	}
+
+	return svc.HangUpExec(ctx, ref, execID)
+}
+
 func (l *lifecycle) DeleteExec(ctx context.Context, ref, execID string) error {
 	svc, err := l.service()
 	if err != nil {
@@ -815,10 +824,10 @@ func (l *lifecycle) ResizeExec(ctx context.Context, ref, execID string, size san
 	return svc.ResizeExec(ctx, ref, execID, size)
 }
 
-func (l *lifecycle) ReadyForSSH(ctx context.Context, ref string) (string, error) {
+func (l *lifecycle) ReadyForSSH(ctx context.Context, ref string) (id string, removed <-chan struct{}, err error) {
 	svc, err := l.service()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	return svc.ReadyForSSH(ctx, ref)

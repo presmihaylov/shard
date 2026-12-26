@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -400,4 +402,64 @@ func TestASandboxTokenIsA502WithTheDaemonDown(t *testing.T) {
 		t.Errorf("the front answered %d with no daemon, want 502", status)
 	}
 	ends(t, conn, "the front can no longer tell whether the token holds")
+}
+
+// slowDaemon puts a proxy before the daemon's socket that answers nothing while held counts down.
+func slowDaemon(t *testing.T, s *Server, held *atomic.Int64) {
+	t.Helper()
+	path := filepath.Join(shortRoot(t), "slow.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	daemon := s.socket
+	s.socket = path
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if held.Add(-1) >= 0 {
+				t.Cleanup(func() { conn.Close() })
+
+				continue
+			}
+			go func() {
+				defer conn.Close()
+				up, err := net.Dial("unix", daemon)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go io.Copy(up, conn)
+				io.Copy(conn, up)
+			}()
+		}
+	}()
+}
+
+func TestASlowDaemonCutsAStreamOnlyAfterTheSecondAttempt(t *testing.T) {
+	var held atomic.Int64
+	f := newTokenFront(t, func(s *Server) {
+		s.answerTimeout = 300 * time.Millisecond
+		slowDaemon(t, s, &held)
+	})
+	made := f.create(t, mint(t, f.env, "backend"), api.CreateTokenRequest{Scopes: []string{models.ScopeSSH}})
+	conn := f.stream(t, made.Token)
+
+	held.Store(1)
+	time.Sleep(500 * time.Millisecond)
+	if n := held.Load(); n >= 0 {
+		t.Fatalf("the watch asked nothing in 500 ms, %d answers are still held", n)
+	}
+	echoes(t, conn)
+
+	began := time.Now()
+	held.Store(1 << 30)
+	ends(t, conn, "the daemon answers nothing")
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("a silent daemon ended the stream after %s, want two attempts of 300 ms", took)
+	}
 }

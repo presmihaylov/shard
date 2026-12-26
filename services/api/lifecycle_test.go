@@ -126,7 +126,8 @@ type fakeLifecycle struct {
 	ports    []models.Port
 
 	// sshID is the id an ssh route's reference resolves to.
-	sshID string
+	sshID   string
+	removed chan struct{}
 }
 
 func (f *fakeLifecycle) StatFile(_ context.Context, ref, path string) (models.FileStat, error) {
@@ -546,10 +547,10 @@ func (f *fakeLifecycle) ResizeExec(_ context.Context, ref, execID string, size s
 	return f.err
 }
 
-func (f *fakeLifecycle) ReadyForSSH(_ context.Context, ref string) (string, error) {
+func (f *fakeLifecycle) ReadyForSSH(_ context.Context, ref string) (id string, removed <-chan struct{}, err error) {
 	f.ref = ref
 
-	return f.sshID, f.err
+	return f.sshID, f.removed, f.err
 }
 
 func (f *fakeLifecycle) Run(_ context.Context, ref string, req sandbox.RunRequest) (models.Process, error) {

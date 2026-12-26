@@ -25,6 +25,7 @@ import (
 	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/sandboxtoken"
 	"github.com/presmihaylov/shard/services/secret"
+	"github.com/presmihaylov/shard/services/sshd"
 )
 
 // Lifecycle is the part of sandbox.Service the routes that change a sandbox call.
@@ -53,8 +54,8 @@ type Lifecycle interface {
 	KillExec(ctx context.Context, ref, execID, signal string) error
 	DeleteExec(ctx context.Context, ref, execID string) error
 	ResizeExec(ctx context.Context, ref, execID string, size sandbox.TerminalSize) error
-	// ReadyForSSH answers the id of a sandbox a command can run in, so an ssh upgrade is refused before its 101.
-	ReadyForSSH(ctx context.Context, ref string) (string, error)
+	// ReadyForSSH answers the id of a sandbox a command can run in, so an ssh upgrade is refused before its 101; removed closes once the sandbox is removed.
+	ReadyForSSH(ctx context.Context, ref string) (id string, removed <-chan struct{}, err error)
 	StatFile(ctx context.Context, ref, path string) (models.FileStat, error)
 	ReadFile(ctx context.Context, ref, path string) (models.FileStat, io.ReadCloser, error)
 	WriteFile(ctx context.Context, ref string, req sandbox.FileWrite, src io.Reader) error
@@ -871,6 +872,7 @@ func classify(err error) (int, models.Code) {
 	var execRunning *sandbox.ExecRunningError
 	var execLimit *sandbox.ExecLimitError
 	var followLimit *FollowLimitError
+	var sshLimit *sshd.LimitError
 	var substrateTimeout *sandbox.SubstrateTimeoutError
 	var tooLarge *http.MaxBytesError
 	var scope *scopeError
@@ -923,7 +925,7 @@ func classify(err error) (int, models.Code) {
 		return http.StatusTooManyRequests, models.CodeExecLimit
 	case errors.As(err, &tokenLimit):
 		return http.StatusTooManyRequests, models.CodeTokenLimit
-	case errors.As(err, &followLimit):
+	case errors.As(err, &followLimit), errors.As(err, &sshLimit):
 		return http.StatusTooManyRequests, models.CodeConnectionLimit
 	// A parked daemon holds the host for its shutdown, which no client can wait out on this daemon.
 	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse), errors.As(err, &parked):
