@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -116,28 +117,26 @@ func (f *tokenFront) create(t *testing.T, parent string, req api.CreateTokenRequ
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := f.do(t, parent, http.MethodPost, "/v0/tokens", string(body), nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create a token answered %d %s", resp.StatusCode, readAll(t, resp))
+	status, answer := f.do(t, parent, http.MethodPost, "/v0/tokens", string(body), nil)
+	if status != http.StatusCreated {
+		t.Fatalf("create a token answered %d %s", status, answer)
 	}
 	var made api.CreatedToken
-	if err := json.NewDecoder(resp.Body).Decode(&made); err != nil {
+	if err := json.Unmarshal([]byte(answer), &made); err != nil {
 		t.Fatal(err)
 	}
 
 	return made
 }
 
-func (f *tokenFront) do(t *testing.T, token, method, path, body string, header http.Header) *http.Response {
+func (f *tokenFront) do(t *testing.T, token, method, path, body string, header http.Header) (int, string) {
 	t.Helper()
 
 	req, err := http.NewRequestWithContext(t.Context(), method, "http://"+f.address+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, values := range header {
-		req.Header[name] = values
-	}
+	maps.Copy(req.Header, header)
 	req.Header.Set("Authorization", "Bearer "+token)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -146,15 +145,23 @@ func (f *tokenFront) do(t *testing.T, token, method, path, body string, header h
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { resp.Body.Close() })
+	defer resp.Body.Close()
 
-	return resp
+	return resp.StatusCode, readAll(t, resp)
+}
+
+// status is do for a test that reads only the status.
+func (f *tokenFront) status(t *testing.T, token, method, path, body string) int {
+	t.Helper()
+	status, _ := f.do(t, token, method, path, body, nil)
+
+	return status
 }
 
 func (f *tokenFront) get(t *testing.T, token string, sb models.Sandbox) int {
 	t.Helper()
 
-	return f.do(t, token, http.MethodGet, "/v0/sandboxes/"+sb.ID, "", nil).StatusCode
+	return f.status(t, token, http.MethodGet, "/v0/sandboxes/"+sb.ID, "")
 }
 
 // ssh opens the ssh route, and answers the status of a refusal or a stream that echoes.
@@ -219,14 +226,14 @@ func TestASandboxTokenReachesItsSandboxThroughTheFront(t *testing.T) {
 	if status := f.get(t, made.Token, f.other); status != http.StatusForbidden {
 		t.Errorf("another sandbox answered %d, want 403", status)
 	}
-	if status := f.do(t, made.Token, http.MethodPost, "/v0/sandboxes/"+f.sandbox.ID+"/exec", `{"command":["id"]}`, nil).StatusCode; status != http.StatusForbidden {
+	if status := f.status(t, made.Token, http.MethodPost, "/v0/sandboxes/"+f.sandbox.ID+"/exec", `{"command":["id"]}`); status != http.StatusForbidden {
 		t.Errorf("a route past its scopes answered %d, want 403", status)
 	}
-	if status := f.do(t, made.Token, http.MethodPost, "/v0/tokens", `{}`, nil).StatusCode; status != http.StatusForbidden {
+	if status := f.status(t, made.Token, http.MethodPost, "/v0/tokens", `{}`); status != http.StatusForbidden {
 		t.Errorf("making a token answered %d, want 403", status)
 	}
 	for _, path := range []string{"/v0/tokens/use", "/v0/tokens/live"} {
-		if status := f.do(t, parent, http.MethodPost, path, `{}`, nil).StatusCode; status != http.StatusForbidden {
+		if status := f.status(t, parent, http.MethodPost, path, `{}`); status != http.StatusForbidden {
 			t.Errorf("%s answered %d over the front, want 403", path, status)
 		}
 	}
@@ -279,7 +286,7 @@ func TestRevokingEitherTokenEndsTheOpenStream(t *testing.T) {
 	first, second := f.create(t, minted.Token, api.CreateTokenRequest{Scopes: []string{models.ScopeSSH}}), f.create(t, minted.Token, api.CreateTokenRequest{Scopes: []string{models.ScopeSSH}})
 	one, two := f.stream(t, first.Token), f.stream(t, second.Token)
 
-	if status := f.do(t, minted.Token, http.MethodDelete, "/v0/tokens/"+first.ID, "", nil).StatusCode; status != http.StatusNoContent {
+	if status := f.status(t, minted.Token, http.MethodDelete, "/v0/tokens/"+first.ID, ""); status != http.StatusNoContent {
 		t.Fatalf("the revoke answered %d, want 204", status)
 	}
 	ends(t, one, "its token was revoked")
@@ -373,6 +380,7 @@ func TestADaemonWithoutSandboxTokensServesNone(t *testing.T) {
 	token := sandboxtoken.Prefix + strings.Repeat("A", 43)
 
 	resp := askRoute(t, address, token, http.MethodGet, "/v0/version")
+	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusOK {
 		t.Fatalf("a daemon that keeps no sandbox tokens served one: %s", readAll(t, resp))
 	}
