@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,6 +168,34 @@ func TestSSHTakesAtMostHalfOfTheDaemonsExecSlots(t *testing.T) {
 	}
 	if _, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"true"}}); err != nil {
 		t.Errorf("an API exec with ssh's share full returned %v, want it admitted", err)
+	}
+}
+
+// A kill of the command alone would leave its children, so ssh starts nothing there until the sandbox has this release's shard-init.
+func TestSSHRefusesACommandUnderAnOldShardInitUntilARestart(t *testing.T) {
+	r := &recorder{}
+	sb := running()
+	sb.Name = "web"
+	svc, l := newService(t, r, sb)
+	l.provider.canHangUp = fmt.Errorf("sandbox sandbox1: %w", models.ErrOldInit)
+
+	_, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"true"}, SSH: true})
+	refused, ok := errors.AsType[*models.CommandNotStartedError](err)
+	if !ok || refused.Sandbox != "web" || !strings.Contains(refused.Reason, "stop and start it") {
+		t.Fatalf("CreateExec = %v, want a refusal that says to stop and start the sandbox", err)
+	}
+	if held, _ := svc.RunningExecs("sandbox1"); held != 0 {
+		t.Errorf("the refusal holds %d slots, want 0", held)
+	}
+	if _, err := svc.CreateExec(t.Context(), "sandbox1", sandbox.ExecRequest{Command: []string{"true"}}); err != nil {
+		t.Errorf("an API exec returned %v, want it to run as before", err)
+	}
+
+	l.provider.canHangUp = nil
+	sshExec(t, svc)
+	sshExec(t, svc)
+	if l.provider.canHangUps != 2 {
+		t.Errorf("the provider was asked %d times, want once per refusal and once for good", l.provider.canHangUps)
 	}
 }
 

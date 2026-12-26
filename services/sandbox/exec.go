@@ -27,6 +27,15 @@ const drainBudget = 2 * time.Second
 // execBufferCap is how much of one exec's output the daemon keeps for a replay: the oldest bytes go first.
 const execBufferCap = 8 << 20
 
+// sshBufferCap is the same for an ssh command, which nobody attaches to again, so it only covers what the client has yet to read.
+const sshBufferCap = 256 << 10
+
+// sshChunk is how far small writes of an ssh command share one chunk, so a chunk's own cost stays small beside its bytes.
+const sshChunk = 32 << 10
+
+// hangUpBound is how long a hangup may take past its grace before the command alone is killed; a guest's own bound is shorter.
+const hangUpBound = 20 * time.Second
+
 // ExecStallBound is how long a write waits on an attached client that takes no output before the daemon detaches it.
 const ExecStallBound = 30 * time.Second
 
@@ -183,10 +192,10 @@ func (e *ExecLimitError) Error() string {
 		what, fix = "file operations", "try again once one ends"
 	}
 	if e.SSH && e.Daemon {
-		return fmt.Sprintf("the daemon runs %d ssh sessions with a command, the most it runs at once across all sandboxes (half of shard daemon --max-execs): close one, or wait for one to end", e.Limit)
+		return fmt.Sprintf("the daemon runs %d ssh sessions with a command, the most it runs at once across all sandboxes (half of shard daemon --max-execs): close one, wait for one to end, or end one that outlived its connection from inside its sandbox", e.Limit)
 	}
 	if e.SSH {
-		return fmt.Sprintf("sandbox %s runs %d ssh sessions with a command, the most one sandbox runs at once (half of shard daemon --max-execs-per-sandbox): close one, or wait for one to end", e.Sandbox, e.Limit)
+		return fmt.Sprintf("sandbox %s runs %d ssh sessions with a command, the most one sandbox runs at once (half of shard daemon --max-execs-per-sandbox): close one, wait for one to end, or end one that outlived its connection with shard exec", e.Sandbox, e.Limit)
 	}
 	if e.Daemon {
 		return fmt.Sprintf("the daemon runs %d %s, the most it runs at once across all sandboxes (shard daemon --max-execs): %s", e.Limit, what, fix)
@@ -203,12 +212,18 @@ type chunk struct {
 	stderr bool
 }
 
-// execBuffer keeps the last execBufferCap bytes of one exec's output, so any attach replays what it has.
+// execBuffer keeps the last bytes of one exec's output, so any attach replays what it has.
 type execBuffer struct {
-	mu        sync.Mutex
-	chunks    []chunk
-	size      int
-	dropped   int
+	// ssh holds less, and holds a write back even before the launch is proven.
+	ssh bool
+	cap int
+
+	mu      sync.Mutex
+	chunks  []chunk
+	size    int
+	dropped int
+	// handed is the index past the last chunk a stream took a copy of, which no write may grow any more.
+	handed    int
 	truncated bool
 	closed    bool
 	changed   chan struct{}
@@ -233,14 +248,19 @@ type follower struct {
 	// detach ends the attach from the daemon's side; the hold has no attach to end.
 	detach  func()
 	stalled bool
+	// patient is an ssh client, which only the end of its connection ends, however long it reads nothing.
+	patient bool
 	// at is the offset the client accepted the output up to, and progress when it last accepted a chunk.
 	at       int64
 	progress time.Time
 }
 
 // newExecBuffer answers an empty buffer; hold keeps the output for a client that attaches right after the create.
-func newExecBuffer(hold bool) *execBuffer {
-	b := &execBuffer{changed: make(chan struct{}), stall: ExecStallBound}
+func newExecBuffer(hold, ssh bool) *execBuffer {
+	b := &execBuffer{changed: make(chan struct{}), stall: ExecStallBound, ssh: ssh, cap: execBufferCap}
+	if ssh {
+		b.cap = sshBufferCap
+	}
 	if hold {
 		b.follower = &follower{}
 	}
@@ -255,12 +275,14 @@ func (b *execBuffer) append(data []byte, stderr bool) {
 
 	b.await(len(data))
 
-	kept := make([]byte, len(data))
-	copy(kept, data)
-	b.chunks = append(b.chunks, chunk{data: kept, stderr: stderr})
-	b.size += len(kept)
+	if !b.grow(data, stderr) {
+		kept := make([]byte, len(data))
+		copy(kept, data)
+		b.chunks = append(b.chunks, chunk{data: kept, stderr: stderr})
+	}
+	b.size += len(data)
 
-	for b.size > execBufferCap && len(b.chunks) > 1 {
+	for b.size > b.cap && len(b.chunks) > 1 {
 		n := len(b.chunks[0].data)
 		if b.evicted >= b.taken {
 			b.lost += int64(n)
@@ -276,14 +298,28 @@ func (b *execBuffer) append(data []byte, stderr bool) {
 	b.wake()
 }
 
+// grow adds a small write to the last chunk while no stream has seen it.
+func (b *execBuffer) grow(data []byte, stderr bool) bool {
+	if !b.ssh || len(b.chunks) == 0 || b.dropped+len(b.chunks) <= b.handed {
+		return false
+	}
+	last := &b.chunks[len(b.chunks)-1]
+	if last.stderr != stderr || len(last.data)+len(data) > sshChunk {
+		return false
+	}
+	last.data = append(last.data, data...)
+
+	return true
+}
+
 // full says a write of n bytes would evict what the follower has not taken; before the release no stream can take any.
 func (b *execBuffer) full(n int) bool {
-	if !b.released || b.follower == nil {
+	if b.discarded || b.follower == nil || !b.released && !b.ssh {
 		return false
 	}
 	owed := b.owed()
 
-	return owed > 0 && owed+int64(n) > execBufferCap
+	return owed > 0 && owed+int64(n) > int64(b.cap)
 }
 
 // owed is what the buffer holds past the follower's offset; what it evicted before the follower took it is lost, not owed.
@@ -291,7 +327,7 @@ func (b *execBuffer) owed() int64 {
 	return b.evicted + int64(b.size) - max(b.follower.at, b.evicted)
 }
 
-// await holds a write until the follower takes what it owes, and detaches one that accepted nothing for the stall bound.
+// await holds a write until the follower takes what it owes, and detaches one with a bound that accepted nothing for it.
 func (b *execBuffer) await(n int) {
 	if !b.full(n) {
 		return
@@ -312,21 +348,30 @@ func (b *execBuffer) await(n int) {
 			since = b.follower.progress
 		}
 		left := b.stall - time.Since(since)
-		if left <= 0 {
+		if left <= 0 && !b.unbounded() {
 			b.detach()
 
 			continue
 		}
 		timer.Reset(left)
+		expired := timer.C
+		if b.unbounded() {
+			expired = nil
+		}
 
 		changed := b.changed
 		b.mu.Unlock()
 		select {
 		case <-changed:
-		case <-timer.C:
+		case <-expired:
 		}
 		b.mu.Lock()
 	}
+}
+
+// unbounded says a write waits for as long as it takes: for an ssh client, or for the end of an ssh command's launch.
+func (b *execBuffer) unbounded() bool {
+	return b.follower.patient || b.ssh && !b.released
 }
 
 // detach stops waiting for a follower that accepted nothing for the stall bound, and ends its attach.
@@ -346,7 +391,7 @@ func (b *execBuffer) follow(detach func()) *follower {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	f := &follower{detach: detach, progress: time.Now()}
+	f := &follower{detach: detach, progress: time.Now(), patient: b.ssh}
 	b.follower = f
 
 	return f
@@ -431,6 +476,9 @@ func (b *execBuffer) release() {
 		return
 	}
 	b.released = true
+	if b.follower != nil {
+		b.follower.progress = time.Now()
+	}
 	b.wake()
 }
 
@@ -478,6 +526,7 @@ func (b *execBuffer) stream(ctx context.Context, detach func(), emit func(chunk)
 			batch = make([]chunk, len(pending))
 			copy(batch, pending)
 			next += len(batch)
+			b.handed = max(b.handed, next)
 		}
 		closed := b.closed
 		changed := b.changed
@@ -506,6 +555,9 @@ func (b *execBuffer) stream(ctx context.Context, detach func(), emit func(chunk)
 
 // emitBounded detaches a client that takes one chunk for longer than the stall bound, so a replay that no write waits on still ends.
 func (b *execBuffer) emitBounded(f *follower, emit func(chunk) error, c chunk) error {
+	if f.patient {
+		return emit(c)
+	}
 	timer := time.AfterFunc(b.stall, func() { b.stallOut(f) })
 	defer timer.Stop()
 
@@ -811,6 +863,12 @@ func (s *Service) CreateExec(ctx context.Context, ref string, req ExecRequest) (
 		return models.Exec{}, err
 	}
 	name := nameOf(id, sb)
+	if req.SSH {
+		if err := s.requireHangUp(ctx, id, name); err != nil {
+			give(id)
+			return models.Exec{}, err
+		}
+	}
 	session, err := s.startExec(id, name, execID, req)
 	if err != nil {
 		give(id)
@@ -931,7 +989,7 @@ func (s *Service) startExec(id, name, execID string, req ExecRequest) (*execSess
 		startedAt:   time.Now().UTC(),
 		cancel:      cancel,
 		done:        make(chan struct{}),
-		buf:         newExecBuffer(req.Attach),
+		buf:         newExecBuffer(req.Attach, req.SSH),
 		pidSet:      make(chan struct{}),
 		state:       models.ExecRunning,
 	}
@@ -1354,7 +1412,9 @@ func (s *Service) hangUpOf(session *execSession) chan struct{} {
 
 // hangUp runs the session's one hangup, then forgets the exec once its command ends.
 func (s *Service) hangUp(ctx context.Context, session *execSession, pid int) {
-	left, err := s.cfg.Provider.HangUp(ctx, session.sandboxID, pid, hangUpGrace)
+	bounded, cancel := context.WithTimeout(ctx, hangUpGrace+hangUpBound)
+	defer cancel()
+	left, err := s.cfg.Provider.HangUp(bounded, session.sandboxID, pid, hangUpGrace)
 	if err != nil {
 		err = s.killUnhung(ctx, session, pid, err)
 	}
@@ -1370,7 +1430,7 @@ func (s *Service) hangUp(ctx context.Context, session *execSession, pid int) {
 	s.dropExec(session.id)
 }
 
-// killUnhung kills the command a failed hangup left, such as in a guest whose shard-init knows none.
+// killUnhung kills the command a failed hangup left.
 func (s *Service) killUnhung(ctx context.Context, session *execSession, pid int, err error) error {
 	if processGone(err) {
 		return nil

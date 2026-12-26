@@ -26,6 +26,10 @@ type host struct {
 	wg     sync.WaitGroup
 	// overHeld counts the connections closed for the input they held.
 	overHeld atomic.Int32
+	// left counts the connections closed for a client that answered nothing.
+	left atomic.Int32
+	// wrap changes the client's end of each connection, when set.
+	wrap func(net.Conn) net.Conn
 }
 
 func newHost(t *testing.T, sandboxes Sandboxes) *host {
@@ -47,12 +51,18 @@ func (h *host) connect(t *testing.T, token, sandboxID, user string) (*ssh.Client
 		return nil, err
 	}
 	near, far := loopbackPair(t)
+	if h.wrap != nil {
+		near = h.wrap(near)
+	}
 	h.wg.Go(func() {
 		defer release()
 		opts := Options{Sandbox: sandboxID, Token: token, Explain: func(err error) string { return err.Error() }}
 		err := h.srv.Serve(context.WithoutCancel(t.Context()), far, opts)
 		if _, held := errors.AsType[*heldError](err); held {
 			h.overHeld.Add(1)
+		}
+		if _, left := errors.AsType[*goneError](err); left {
+			h.left.Add(1)
 		}
 	})
 	config := &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(h.signer.PublicKey()), Timeout: 10 * time.Second}
@@ -169,6 +179,30 @@ func TestACommandATerminalAndAUserPastTheirLengthAreRefused(t *testing.T) {
 	}
 	if _, _, err := client.OpenChannel("direct-tcpip", make([]byte, maxOpenData+1)); err == nil {
 		t.Error("a channel opened with more data than its bound")
+	}
+}
+
+// Every substrate takes its command as JSON, which swaps such bytes for others without a word.
+func TestBytesThatAreNotUTF8AreRefusedNotReplaced(t *testing.T) {
+	fake := &fakeSandboxes{command: func(*fakeExec, sandbox.Streams) models.ExitStatus { return models.ExitStatus{} }}
+	client := newHost(t, fake).must(t, "", "a")
+	session := session1(t, client)
+	var stderr bytes.Buffer
+	session.Stderr = &stderr
+
+	err := session.Run("rm caf\xe9")
+	exit, ok := errors.AsType[*ssh.ExitError](err)
+	if !ok || exit.ExitStatus() != refusedExitCode || !strings.Contains(stderr.String(), "not UTF-8") {
+		t.Errorf("Run = %v with stderr %q, want exit %d and the reason", err, stderr.String(), refusedExitCode)
+	}
+	if err := session1(t, client).Setenv("NAME", "caf\xe9"); err == nil {
+		t.Error("a variable that is not UTF-8 was taken")
+	}
+	if _, err := newHost(t, fake).connect(t, "", "a", "caf\xe9"); err == nil {
+		t.Error("a user name that is not UTF-8 was taken")
+	}
+	if err := session1(t, client).Run("echo café"); err != nil {
+		t.Errorf("a UTF-8 command returned %v", err)
 	}
 }
 

@@ -29,6 +29,9 @@ func runHangUp(args []string) int {
 }
 
 func hangUp(args []string) (left bool, err error) {
+	if len(args) == 1 && args[0] == supervisor.HangUpReady {
+		return false, nil
+	}
 	if len(args) != 2 {
 		return false, errors.New("the hangup needs a pid and a grace")
 	}

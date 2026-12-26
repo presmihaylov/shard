@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,32 @@ func TestHangUpReadsWhetherTheCommandRunsOn(t *testing.T) {
 			}
 			if strings.Join(got.Argv, " ") != "/.shard/init hangup 42 5s" || got.User != "0:0" || got.WorkDir != "/" {
 				t.Errorf("the exec ran %+v, want the hangup of 42 as 0:0 in /", got)
+			}
+		})
+	}
+}
+
+func TestCanHangUpRefusesAShardInitWithoutTheMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit models.ExitStatus
+		want error
+	}{
+		{name: "ready"},
+		{name: "older", exit: models.ExitStatus{Code: 1}, want: models.ErrOldInit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got models.ExecSpec
+			run := func(_ context.Context, spec models.ExecSpec) (models.ExitStatus, error) {
+				got = spec
+
+				return tc.exit, nil
+			}
+			if err := CanHangUp(t.Context(), run); !errors.Is(err, tc.want) {
+				t.Errorf("CanHangUp = %v, want %v", err, tc.want)
+			}
+			if strings.Join(got.Argv, " ") != "/.shard/init hangup ready" || got.User != "0:0" {
+				t.Errorf("the exec ran %+v, want the question as 0:0", got)
 			}
 		})
 	}

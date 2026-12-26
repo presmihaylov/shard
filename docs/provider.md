@@ -681,6 +681,11 @@ one added a second ago is known. Sysbox is the exception: the lookup there reads
 host mounted them at the start, so a user added in a running sandbox is known by name only after a stop
 and a start. Its numeric `uid:gid` works at once.
 
+A lost ssh connection hangs up its command. Runc and Sysbox do that from the host, so it works in every
+sandbox. On gVisor, Firecracker and vz the guest's own shard-init does it, and a sandbox that has run
+since before an upgrade still has the old one. `CanHangUp` finds that out, and ssh refuses every command
+there until the sandbox has been stopped and started. Port forwards work at once.
+
 `ExecSpec` carries `*os.File` instead of `io.Reader`, because a TTY is one pty replica that the
 caller allocates on the host, and a pipe cannot be one.
 

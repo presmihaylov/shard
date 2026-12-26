@@ -19,6 +19,9 @@ var ErrExitChannelReplaced = errors.New("exit channel replaced")
 // ErrExecLost is a command that started while the substrate lost its wait on it, so how it ended is unknown.
 var ErrExecLost = errors.New("the substrate lost its wait on the command")
 
+// ErrOldInit is a sandbox running since before an upgrade, whose shard-init lacks what this release asks of it.
+var ErrOldInit = errors.New("its shard-init is from an older release")
+
 // ErrImageGone is an image whose files left the host while a sandbox still stacks over them.
 var ErrImageGone = errors.New("its image is gone from the host")
 

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -112,6 +113,10 @@ func (s *session) request(req *ssh.Request) (bool, func()) {
 		if err := ssh.Unmarshal(req.Payload, &msg); err != nil || len(msg.Command) >= maxCommand {
 			return false, nil
 		}
+		// The substrates take a command as JSON, which would replace such bytes and run something else.
+		if !utf8.ValidString(msg.Command) {
+			return s.refuse("the command has bytes that are not UTF-8, which shard cannot pass on unchanged: encode it, or send it on stdin")
+		}
 
 		return s.start([]string{"sh", "-c", msg.Command}, s.tty)
 	case "subsystem":
@@ -142,6 +147,19 @@ func (s *session) start(argv []string, tty bool) (bool, func()) {
 	return true, func() { s.run(argv, tty) }
 }
 
+// refuse answers a command that never runs with the reason on stderr.
+func (s *session) refuse(reason string) (bool, func()) {
+	if s.started {
+		return false, nil
+	}
+	s.started = true
+
+	return true, func() {
+		s.tell(reason, s.tty)
+		s.finish(ending{code: refusedExitCode})
+	}
+}
+
 func (s *session) ptyReq(payload []byte) bool {
 	var msg struct {
 		Term          string
@@ -149,7 +167,7 @@ func (s *session) ptyReq(payload []byte) bool {
 		Width, Height uint32
 		Modes         string
 	}
-	if s.started || ssh.Unmarshal(payload, &msg) != nil || len(msg.Term) > maxTerm {
+	if s.started || ssh.Unmarshal(payload, &msg) != nil || len(msg.Term) > maxTerm || !utf8.ValidString(msg.Term) {
 		return false
 	}
 
@@ -168,6 +186,11 @@ func (s *session) setEnv(payload []byte) bool {
 		return false
 	}
 	if msg.Name == "" || strings.ContainsAny(msg.Name, "=\x00") || strings.ContainsRune(msg.Value, 0) {
+		return false
+	}
+
+	// The substrates take these as JSON, which would replace such bytes.
+	if !utf8.ValidString(msg.Name) || !utf8.ValidString(msg.Value) {
 		return false
 	}
 
@@ -263,7 +286,7 @@ func (s *session) exec(argv []string, tty bool) ending {
 	s.work.Go(func() { s.feed(feed) })
 
 	out := &spoken{Writer: s.ch}
-	streams := sandbox.Streams{Stdin: in, StopStdin: in.Close, Stdout: out, Stderr: s.ch.Stderr(), Detach: s.hangUp}
+	streams := sandbox.Streams{Stdin: in, StopStdin: in.Close, Stdout: out, Stderr: s.ch.Stderr()}
 	attached, err := sandboxes.Attach(s.ctx, ref, created.ID, streams)
 	if err != nil {
 		return s.refused(err, tty)

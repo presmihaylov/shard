@@ -154,7 +154,7 @@ func describeCreateToken(_ huma.Registry, op *huma.Operation) {
 }
 
 func describeRevokeToken(_ huma.Registry, op *huma.Operation) {
-	op.Description = "Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included."
+	op.Description = "Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. Only an answer of 204 or 404 says the token is gone: a daemon that is stuck may leave the call unanswered, so send it again until one comes. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included."
 }
 
 // parent is the ledger token behind a request, which only the front names.

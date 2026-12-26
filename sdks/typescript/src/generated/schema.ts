@@ -515,7 +515,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open an ssh connection into a running sandbox @description One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays. A lost connection hangs up its commands, and a daemon restart leaves them running. */
+        /** Open an ssh connection into a running sandbox @description One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays and keeps its place among the 16 until it ends, so end it from inside the sandbox. A lost connection hangs up its commands, and a daemon restart leaves them running. A command and the ssh user must be UTF-8. The daemon holds at most 256 KiB of a command's output that the client has not read yet, and then the command waits, for as long as the client is there. A client that answers nothing at all for 3 minutes is taken as lost. */
         get: operations["open-ssh"];
         put?: never;
         post?: never;
@@ -674,7 +674,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke a token made over the API @description Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included. */
+        /** Revoke a token made over the API @description Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. Only an answer of 204 or 404 says the token is gone: a daemon that is stuck may leave the call unanswered, so send it again until one comes. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included. */
         delete: operations["revoke-token"];
         options?: never;
         head?: never;

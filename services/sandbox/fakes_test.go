@@ -453,8 +453,10 @@ type fakeProvider struct {
 	execBegan chan struct{}
 	execWaits chan struct{}
 	// hangUp answers a hangup, once the test lets it; hungPID is the pid it was for.
-	hangUp  func() (left bool, err error)
-	hungPID int
+	hangUp     func() (left bool, err error)
+	hungPID    int
+	canHangUp  error
+	canHangUps int
 	// signaled is closed by Signal, so a held command ends the way a real signal ends one.
 	signaled  chan struct{}
 	signalPID int
@@ -611,6 +613,14 @@ func (f *fakeProvider) Signal(_ context.Context, _ string, pid int, signal strin
 	}
 
 	return nil
+}
+
+func (f *fakeProvider) CanHangUp(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.canHangUps++
+
+	return f.canHangUp
 }
 
 func (f *fakeProvider) HangUp(_ context.Context, _ string, pid int, _ time.Duration) (left bool, err error) {

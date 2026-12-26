@@ -532,6 +532,9 @@ func (p *Provider) Signal(ctx context.Context, id string, pid int, signal string
 	return nil
 }
 
+// CanHangUp is always so here, since the host does the hangup itself.
+func (p *Provider) CanHangUp(context.Context, string) error { return nil }
+
 // HangUp works on the host's own process table, so a sandbox from before an upgrade needs nothing from its shard-init.
 func (p *Provider) HangUp(ctx context.Context, id string, pid int, grace time.Duration) (left bool, err error) {
 	left, err = p.runner.HangUp(ctx, id, pid, grace)

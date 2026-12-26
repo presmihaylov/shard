@@ -181,6 +181,8 @@ type Service struct {
 	// sshOpen holds, per sandbox ssh ever reached, what its removal closes.
 	sshMu   sync.Mutex
 	sshOpen map[string]chan struct{}
+	// sshHangs holds the sandboxes whose shard-init can hang up a command; a restart only ever brings a newer one.
+	sshHangs map[string]bool
 	// handoff is execHandoff, a field so a test can shorten it before any exec.
 	handoff time.Duration
 
@@ -193,7 +195,7 @@ func New(cfg Config) *Service {
 		cfg.Ports = noPorts{}
 	}
 
-	return &Service{cfg: cfg, handoff: execHandoff, snapHolds: map[*snapshotHold]struct{}{}, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), sshSlots: newSlots(), fileSlots: newSlots(), sshOpen: map[string]chan struct{}{}}
+	return &Service{cfg: cfg, handoff: execHandoff, snapHolds: map[*snapshotHold]struct{}{}, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), sshSlots: newSlots(), fileSlots: newSlots(), sshOpen: map[string]chan struct{}{}, sshHangs: map[string]bool{}}
 }
 
 // CreateRequest is what a create names. It is the JSON body of POST /v0/sandboxes.

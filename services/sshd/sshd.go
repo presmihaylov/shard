@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -46,6 +47,8 @@ type Server struct {
 	connections *quota
 	forwards    *quota
 	inbound     *inbound
+
+	probeEvery, goneAfter time.Duration
 }
 
 // New makes a server that presents signer and reports what went wrong after a client could be told.
@@ -59,12 +62,16 @@ func New(signer ssh.Signer, sandboxes Sandboxes, report func(string)) *Server {
 		connections: newQuota("ssh connections", maxTokenConnections, maxSandboxConnections, maxConnections),
 		forwards:    newQuota("ssh forwards", maxTokenForwards, maxSandboxForwards, maxAllForwards),
 		inbound:     newInbound(maxSandboxInbound, maxInbound),
+		probeEvery:  probeEvery, goneAfter: goneAfter,
 	}
 }
 
 func checkUser(conn ssh.ConnMetadata) (*ssh.Permissions, error) {
 	if len(conn.User()) > maxUser {
 		return nil, fmt.Errorf("the user name is over %d bytes long", maxUser)
+	}
+	if !utf8.ValidString(conn.User()) {
+		return nil, errors.New("the user name is not UTF-8")
 	}
 
 	return nil, nil
@@ -118,6 +125,9 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn, opts Options) (err er
 		if overHeld, ok := errors.AsType[*heldError](context.Cause(ctx)); ok {
 			err = errors.Join(err, overHeld)
 		}
+		if left, ok := errors.AsType[*goneError](context.Cause(ctx)); ok {
+			err = errors.Join(err, left)
+		}
 	}()
 
 	if err := conn.SetDeadline(time.Now().Add(handshakeBudget)); err != nil {
@@ -144,6 +154,7 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn, opts Options) (err er
 	var wg sync.WaitGroup
 	global, opens := in.consume(), in.consume()
 	wg.Go(func() { each(global, reqs, payloadOf, c.globalRequest) })
+	wg.Go(func() { c.probe(sconn) })
 	each(opens, chans, func(ch ssh.NewChannel) int { return len(ch.ExtraData()) }, func(ch ssh.NewChannel) { c.open(ch, &wg) })
 	// The library closed the channel list, so the connection is gone; the cancel ends every attach still waiting.
 	cancel()

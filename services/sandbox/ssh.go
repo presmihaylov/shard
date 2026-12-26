@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"net"
 
 	"github.com/presmihaylov/shard/models"
@@ -47,12 +48,37 @@ func (s *Service) closeSSH(id string) {
 	s.sshMu.Lock()
 	defer s.sshMu.Unlock()
 
+	delete(s.sshHangs, id)
 	removed, found := s.sshOpen[id]
 	if !found {
 		return
 	}
 	close(removed)
 	delete(s.sshOpen, id)
+}
+
+// requireHangUp refuses an ssh command that a lost connection could not end whole, in a sandbox from before the hangup.
+func (s *Service) requireHangUp(ctx context.Context, id, name string) error {
+	s.sshMu.Lock()
+	ready := s.sshHangs[id]
+	s.sshMu.Unlock()
+	if ready {
+		return nil
+	}
+
+	err := s.cfg.Provider.CanHangUp(ctx, id)
+	if errors.Is(err, models.ErrOldInit) {
+		return &models.CommandNotStartedError{Sandbox: name, Reason: "the sandbox has run since before this shard release, and ssh needs the shard-init of this one: stop and start it, then connect again", Code: models.CommandNotExecutableExitCode}
+	}
+	if err != nil {
+		return err
+	}
+
+	s.sshMu.Lock()
+	defer s.sshMu.Unlock()
+	s.sshHangs[id] = true
+
+	return nil
 }
 
 // DialPort opens one connection to a port on the sandbox's loopback, the way a host port forward reaches it.

@@ -335,7 +335,8 @@ func TestAnExpiryEndsTheOpenStream(t *testing.T) {
 
 func TestSandboxTokensNeverTakeTheLedgerTokensConnections(t *testing.T) {
 	f := newTokenFront(t, func(s *Server) {
-		s.postAuth = newPostAuth(1, 1, 1000)
+		// Two, since the first create may still hold its connection when the second comes.
+		s.postAuth = newPostAuth(2, 2, 1000)
 		s.sandboxAuth = newPostAuth(3, 2, 1000)
 	})
 	parent := mint(t, f.env, "backend")

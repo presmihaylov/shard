@@ -48,6 +48,9 @@ type Provider interface {
 	// HangUp ends a running exec the way a lost ssh connection does: a hangup to the command and what runs in front of it, a kill for what outlives grace.
 	// It returns once those are gone; what ignores a hangup or left the session runs on, and left says the command itself does.
 	HangUp(ctx context.Context, id string, pid int, grace time.Duration) (left bool, err error)
+
+	// CanHangUp answers ErrOldInit when the sandbox runs a shard-init too old to hang up a command.
+	CanHangUp(ctx context.Context, id string) error
 	// StartProcess starts one named process under shard-init and returns once it execs; it refuses a name that still runs, and a command that cannot start is a CommandNotStartedError.
 	StartProcess(ctx context.Context, id string, spec ProcessSpec) error
 	// StopProcess cancels the restarts of one process and terms its group, then kills it once grace runs out; a grace of 0 kills at once. It returns once the process is reaped.

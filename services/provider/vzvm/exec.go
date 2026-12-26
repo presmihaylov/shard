@@ -79,6 +79,18 @@ func holdRefusal(id, verb string) error {
 	return &models.CommandNotStartedError{Sandbox: id, Reason: fmt.Sprintf("a %s holds the sandbox frozen, and nothing starts in it until that ends: run the command again", verb), Code: models.CommandNotExecutableExitCode}
 }
 
+// CanHangUp asks the shard-init in the guest, which is the one the sandbox started with.
+func (p *Provider) CanHangUp(ctx context.Context, id string) error {
+	run := func(ctx context.Context, spec models.ExecSpec) (models.ExitStatus, error) {
+		return p.Exec(ctx, id, spec)
+	}
+	if err := supervisor.CanHangUp(ctx, run); err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return nil
+}
+
 // HangUp runs inside the guest, whose processes the host cannot see.
 func (p *Provider) HangUp(ctx context.Context, id string, pid int, grace time.Duration) (left bool, err error) {
 	m, _, err := p.running(ctx, id)
