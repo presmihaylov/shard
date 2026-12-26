@@ -76,9 +76,9 @@ over the mountpoint and hide the records.
 runs no microVM. So when the node is present but unusable, the pick stays at gVisor instead of every
 create failing.
 
-**Sysbox and runc are never picked for a host.** Sysbox is single-tenant, and runc is a plain
-container on the host kernel. Only `--provider`, or a root they already made records under, can name
-either one.
+**Sysbox and runc are never picked for a host.** Sysbox is single-tenant, because its sandboxes
+share one host uid range and the host kernel, and runc is a plain container on the host kernel. Only
+`--provider`, or a root they already made records under, can name either one.
 
 `shard info` prints the substrate and the reason. It takes only `--format`, and it asks the host and
 the root instead of the socket. So it answers before a daemon exists, and it says what a daemon
@@ -115,14 +115,15 @@ name, for example `provider sysbox does not support pause on this host; use a se
 `pause` on Sysbox is a refusal and not a stop, and the sandbox keeps running. `snapshot create`
 still works, because it copies files and needs no memory image.
 
-**Sysbox CE is single-tenant.** Sysbox CE maps every container to the same host uid range,
-`0 165536 65536`. Exclusive ranges were a Sysbox EE feature, and EE is gone. So two Sysbox
-sandboxes are isolated from the host but **not from each other**. A process that escapes one
-container's namespaces has the uid of every other sandbox's root. Run one tenant per Sysbox host,
-and do not place two customers' sandboxes on one. shard pins that same mapping on the user namespace
-that owns each sandbox's netns (`services/provider/sysbox.Userns`). That is why the guest holds
-`CAP_NET_ADMIN` over its own interface and nothing else. The upstream fix is an exclusive-range
-allocator in `sysbox-mgr`, and this limit stands until it lands.
+**Sysbox CE is single-tenant.** Each sandbox has its own namespaces, including its own user and
+network namespaces, but every sandbox **shares one host uid range and the host kernel**. Sysbox CE
+maps every container to the same range, `0 165536 65536`. Exclusive ranges were a Sysbox EE feature,
+and EE is gone. So a root process that escapes one sandbox's namespaces has the host uid of root in
+every other sandbox, and host file ownership does not keep it out of their files. Run one tenant per
+Sysbox host, and do not place two customers' sandboxes on one. shard pins that same mapping on the
+user namespace that owns each sandbox's netns (`services/provider/sysbox.Userns`). That is why the
+guest holds `CAP_NET_ADMIN` over its own interface and nothing else. The upstream fix is an
+exclusive-range allocator in `sysbox-mgr`, and this limit stands until it lands.
 
 **A Sysbox guest gets no kernel keyring.** The keyring quota is per host uid, and every Sysbox guest
 root is host uid 165536. So one guest that filled the quota would make every later create fail

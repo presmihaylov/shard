@@ -4,7 +4,8 @@
 Linux host with or without hardware virtualization, and gives them the same
 lifecycle verbs either way. It drives gVisor by default, Sysbox for Docker inside
 the sandbox, and Firecracker with `/dev/kvm`. Sysbox has no pause, resume or fork
-and is single-tenant; `docs/provider.md` has the matrix.
+and is single-tenant, because its sandboxes share one host uid range and the host
+kernel; `docs/provider.md` has the matrix.
 
 `CLAUDE.md` is a symlink to this file. Edit this file, never the symlink. A
 Windows checkout needs `core.symlinks=true`.

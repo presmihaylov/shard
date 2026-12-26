@@ -14,7 +14,7 @@ A provider is the mechanism that runs and isolates each sandbox. shard has five:
 | `gvisor` | a container behind gVisor, a kernel that runs in user space | Linux |
 | `firecracker` | a microVM | Linux with `/dev/kvm` |
 | `vz` | a virtual machine on Apple's Virtualization framework | Apple silicon Mac, macOS 14 or later |
-| `sysbox` | a Linux container with its own user namespace | Linux, one tenant per host |
+| `sysbox` | a Linux container with its own namespaces, on a host uid range and a kernel that all sandboxes share | Linux, one tenant per host |
 | `runc` | a plain Linux container on the host kernel, with no user namespace | Linux, trusted code only |
 
 A daemon runs one provider, and every sandbox on that host runs on it. Each sandbox record names the provider that created it. A [data directory](/docs/concepts/data-directory/) that already holds records refuses any other provider, because that provider cannot read those sandboxes. The daemon refuses that `--provider` before it touches the directory, and the error names both providers.

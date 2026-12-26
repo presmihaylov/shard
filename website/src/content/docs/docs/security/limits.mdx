@@ -58,7 +58,7 @@ Sysbox and runc have no `pause`, `resume` or `fork`. On those providers each one
 
 ## Isolation
 
-How far a sandbox is from the host depends on the provider. runc isolates nothing, so use it only for code you trust. Sysbox sandboxes are not isolated from each other, so run one tenant per Sysbox host. For what each provider puts between a sandbox and the host, see [Isolation by provider](/docs/security/isolation/).
+How far a sandbox is from the host depends on the provider. runc isolates nothing, so use it only for code you trust. Sysbox sandboxes have their own namespaces but share one host uid range and the host kernel, so run one tenant per Sysbox host. For what each provider puts between a sandbox and the host, see [Isolation by provider](/docs/security/isolation/).
 
 Sysbox and runc also have limits of their own:
 

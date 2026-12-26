@@ -42,7 +42,7 @@ Setup recommends the first of `vz`, `firecracker` and `gvisor` that runs on the 
 - **`firecracker`**: each sandbox is a microVM with a Linux kernel of its own, on KVM. Use it on any Linux host where `/dev/kvm` opens.
 - **`gvisor`**: a kernel in user space, `runsc`, answers the sandbox's system calls, so they never reach the host kernel. Use it on Linux without KVM, such as a cloud VM without nested virtualization.
 - **`vz`**: each sandbox is a Linux VM, through Apple's Virtualization.framework. Use it on an Apple silicon Mac.
-- **`sysbox`**: a container on the host kernel, with a user namespace and its own `/proc` and `/sys`, so Docker runs inside it. Use it when the workload needs Docker and the host serves one tenant.
+- **`sysbox`**: a container on the host kernel, with a user namespace and its own `/proc` and `/sys`, so Docker runs inside it. All sandboxes share one host uid range. Use it when the workload needs Docker and the host serves one tenant.
 - **`runc`**: a plain container on the host kernel, with no user namespace. Use it only for code you trust, on a host with one tenant.
 
 ## Compare the providers
@@ -80,7 +80,7 @@ Setup checks the sha256 of every pinned download before it installs it.
 - **Firecracker version.** Setup keeps an installed `firecracker` of 1.13.0 or newer, and refuses an older one.
 - **Guest kernel.** On Firecracker and `vz`, the daemon downloads a guest kernel the first time it starts.
 - **Firecracker disk.** Firecracker needs `/var/lib/shard` on XFS or Btrfs. On another filesystem it needs 20 GiB free for an XFS image, which it mounts over `/var/lib/shard`, so that directory must be empty.
-- **Sysbox tenants.** Sysbox CE maps every sandbox to the same host user ID range. Two Sysbox sandboxes are isolated from the host, but not from each other.
+- **Sysbox tenants.** Each sandbox has its own namespaces, including its own network namespace, but all of them share one host uid range and the host kernel. Run one tenant per host.
 - **runc and root.** runc has no user namespace, so root in the sandbox is root on the host.
 - **No `--provider`.** A daemon started without it picks `sysbox` or `runc` only when that provider made the sandboxes already under its root.
 
