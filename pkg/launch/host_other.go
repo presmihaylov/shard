@@ -27,4 +27,6 @@ func (c *Channel) Kill() error { return errUnsupported }
 
 func (c *Channel) Signal(syscall.Signal) error { return errUnsupported }
 
+func (c *Channel) PID() (int, error) { return 0, errUnsupported }
+
 func (c *Channel) Await(context.Context, func() (int, error)) (int, error) { return 0, errUnsupported }

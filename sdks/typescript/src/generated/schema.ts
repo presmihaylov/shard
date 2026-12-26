@@ -508,6 +508,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/sandboxes/{id}/ssh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open an ssh connection into a running sandbox @description One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays. A lost connection hangs up its commands, and a daemon restart leaves them running. */
+        get: operations["open-ssh"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/sandboxes/{id}/start": {
         parameters: {
             query?: never;
@@ -630,6 +647,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a token limited to given sandboxes @description The new token never has more than the token that makes it: no other scope, no later expiry. It reaches its sandboxes by id and no host-wide route, so it makes no token either. It ends when it expires, when it is revoked, or when the token that made it expires or is revoked; a removed sandbox stays out of its reach though a later one draws the same id. One token has at most 1024 tokens that can still connect and makes 10 a second, past which the answer is 429 token_limit. The daemon socket itself takes no token, so there the answer is 403. */
+        post: operations["create-token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v0/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a token made over the API @description Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included. */
+        delete: operations["revoke-token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/version": {
         parameters: {
             query?: never;
@@ -695,6 +746,32 @@ export interface components {
             user?: string;
             workdir?: string;
         };
+        CreateTokenRequest: {
+            /** @description How long the new token opens connections; one already open goes on until the token expires. Absent is as long as the token lasts (int64). */
+            connect_within_seconds?: number;
+            /** @description How long the new token lasts, which ends its open connections too; past this token's own expiry is refused (int64). */
+            expires_in_seconds: number;
+            /** @description The ids or names of the sandboxes the new token reaches, all of which must exist. */
+            sandboxes: string[];
+            /** @description The scopes of the new token, each one this token carries; token:write is refused. */
+            scopes: string[];
+            /** @description Let the token make one request, whatever its answer; an upgrade that request opened goes on until the token expires. */
+            single_use?: boolean;
+        };
+        CreatedToken: {
+            /** @description When the token stops opening connections; null is expires_at (date-time). */
+            connect_before: string | null;
+            /** Format: date-time */
+            expires_at: string;
+            /** @description What revokes the token; it is not a secret. */
+            id: string;
+            /** @description The ids of the sandboxes the token reaches; its requests name them by id. */
+            sandboxes: string[];
+            scopes: string[];
+            single_use: boolean;
+            /** @description The bearer token. This answer is the only one that carries it. */
+            token: string;
+        };
         Destination: {
             /** @enum {string} */
             kind: "cidr" | "domain" | "domain-suffix" | "group";
@@ -741,7 +818,7 @@ export interface components {
             error: components["schemas"]["ErrorObject"];
         };
         ErrorObject: {
-            /** @description What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know. */
+            /** @description What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know. */
             code: string;
             /** @description The exit code of the command that never started, with command_not_started (int64). */
             exit_code?: number;
@@ -2753,6 +2830,38 @@ export interface operations {
             };
         };
     };
+    "open-ssh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start. */
+            101: {
+                headers: {
+                    /** @description The daemon's ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh. */
+                    "Shard-SSH-Host-Key"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "start-sandbox": {
         parameters: {
             query?: never;
@@ -3057,6 +3166,69 @@ export interface operations {
             path: {
                 /** @description The snapshot id or name. */
                 ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedToken"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "revoke-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token id its create answered. */
+                id: string;
             };
             cookie?: never;
         };

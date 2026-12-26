@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/pty"
@@ -76,6 +77,26 @@ func (p *Provider) Exec(ctx context.Context, id string, spec models.ExecSpec) (m
 // holdRefusal is the one text of an exec that verb, holding the sandbox frozen, turns away (SHARD-478).
 func holdRefusal(id, verb string) error {
 	return &models.CommandNotStartedError{Sandbox: id, Reason: fmt.Sprintf("a %s holds the sandbox frozen, and nothing starts in it until that ends: run the command again", verb), Code: models.CommandNotExecutableExitCode}
+}
+
+// HangUp runs inside the guest, whose processes the host cannot see.
+func (p *Provider) HangUp(ctx context.Context, id string, pid int, grace time.Duration) (left bool, err error) {
+	m, _, err := p.running(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if err := refuseHeld(m, "the hangup"); err != nil {
+		return false, err
+	}
+	run := func(ctx context.Context, spec models.ExecSpec) (models.ExitStatus, error) {
+		return p.Exec(ctx, id, spec)
+	}
+	left, err = supervisor.HangUp(ctx, run, pid, grace)
+	if err != nil {
+		return false, fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return left, nil
 }
 
 // refuseHeld names the verb that holds the guest, whose save sends nothing through, so the caller knows what went unsent rather than wait out its context (SHARD-580).

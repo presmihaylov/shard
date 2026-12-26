@@ -232,7 +232,7 @@ func TestALogFollowPastTheSandboxCapIs429(t *testing.T) {
 	s.verbs.lines = []string{"first\n"}
 	s.verbs.stops = make(chan struct{})
 	s.verbs.reason = sandbox.LogsStopped
-	server := httptest.NewServer(api.NewHandler("v-test", fakeProcess{}, s.repo, nil, s.verbs, s.stores, s.egress, nil, s.log, api.WithFollowLimits(1, 10)))
+	server := httptest.NewServer(api.NewHandler("v-test", fakeProcess{}, s.repo, nil, s.verbs, s.stores, s.egress, nil, nil, s.log, api.WithFollowLimits(1, 10)))
 	t.Cleanup(server.Close)
 	s.server = server
 	path := "/v0/sandboxes/" + s.running.ID + "/processes/web/logs?follow=true"

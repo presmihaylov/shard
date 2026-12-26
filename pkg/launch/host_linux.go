@@ -39,6 +39,7 @@ type Channel struct {
 	// mu hands a cancel the pidfd the trace opens once it proved which process the shim is; -1 is none yet.
 	mu        sync.Mutex
 	pidfd     int
+	pid       int
 	cancelled bool
 }
 
@@ -231,7 +232,7 @@ func (c *Channel) pin(pid int) error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pidfd = pidfd
+	c.pidfd, c.pid = pidfd, pid
 	if c.cancelled {
 		return c.kill()
 	}
@@ -263,6 +264,17 @@ func (c *Channel) Signal(sig syscall.Signal) error {
 	}
 
 	return nil
+}
+
+// PID is the number the pinned process holds until the pin ends.
+func (c *Channel) PID() (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pidfd < 0 {
+		return 0, os.ErrProcessDone
+	}
+
+	return c.pid, nil
 }
 
 func (c *Channel) kill() error {
