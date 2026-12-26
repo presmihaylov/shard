@@ -24,7 +24,7 @@ Four boundaries separate that code from what you want to protect:
 
 ## Isolation depends on the provider
 
-The provider decides how strongly a sandbox is isolated from the host and from other sandboxes. gVisor, Firecracker and vz put a kernel of their own between the sandbox and the host, and many tenants can share one host. Sysbox shares the host's kernel and suits one tenant per host. runc isolates nothing, so use it only for code you trust.
+The provider decides how strongly a sandbox is isolated from the host and from other sandboxes. gVisor, Firecracker and vz put a kernel of their own between the sandbox and the host, and many tenants can share one host. Sysbox gives each sandbox its own namespaces, but all of them share one host uid range and the host's kernel, so run one tenant per host. runc isolates nothing, so use it only for code you trust.
 
 For what each provider puts between a sandbox and the host, see [Isolation by provider](/docs/security/isolation/).
 

@@ -124,12 +124,12 @@ Docker runs inside a vz sandbox. To set up a Mac for it, see [How to run shard o
 
 ## Sysbox
 
-Each sandbox runs in its own Linux user namespace, with its own view of `/proc` and `/sys`. Docker runs inside a Sysbox sandbox; see [How to run Docker inside a sandbox?](/docs/guides/docker/).
+Each sandbox runs in its own Linux namespaces, including its own user and network namespaces, with its own view of `/proc` and `/sys`. Docker runs inside a Sysbox sandbox; see [How to run Docker inside a sandbox?](/docs/guides/docker/).
 
 A process in the sandbox is a host process that runs under a host uid other than root. Root in the sandbox has every capability inside its user namespace.
 
-<Aside type="caution" title="Sysbox sandboxes are not isolated from each other">
-Every Sysbox sandbox maps to the same host uid range, `0 165536 65536`. A process that escapes one sandbox has the same uid as root in every other sandbox. Run one tenant per Sysbox host.
+<Aside type="caution" title="Sysbox sandboxes share a host uid range and the host kernel">
+Separate namespaces keep Sysbox sandboxes apart, but every sandbox maps to the same host uid range, `0 165536 65536`, and runs on the host kernel. A root process that escapes one sandbox has the same host uid as root in every other sandbox. Run one tenant per Sysbox host.
 </Aside>
 
 shard never picks Sysbox for you. Only `shard daemon --provider sysbox`, or the records that a Sysbox daemon made, can select it.

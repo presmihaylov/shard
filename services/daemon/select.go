@@ -52,8 +52,9 @@ func (s Selection) withNote(note string) Selection {
 }
 
 // SelectProvider names the substrate a daemon started over this root with this --provider runs sandboxes
-// on. A probe hands a host neither sysbox nor runc, since one is single-tenant and the other a plain
-// container on the host kernel: only --provider or the root's own records name either.
+// on. A probe hands a host neither sysbox nor runc, since sysbox sandboxes share one host uid range
+// and the host kernel, and runc is a plain container on that kernel: only --provider or the
+// root's own records name either.
 func SelectProvider(named, root string) (Selection, error) {
 	return selectProvider(named, root, KVMDevice)
 }
