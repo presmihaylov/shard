@@ -268,7 +268,7 @@ jobs:
           sudo mount -o loop "$RUNNER_TEMP/reflink.img" /mnt/reflink
 
           # One token with every public scope, and a "*" one the gate proves still reaches no local route.
-          api=$(sudo bin/shard --root "$root" tokens mint --name gate --scopes 'sandbox:read,sandbox:write,sandbox:delete,exec,ssh,secret:*,policy:*,port:read,port:write' | jq -r .token)
+          api=$(sudo bin/shard --root "$root" tokens mint --name gate --scopes 'sandbox:read,sandbox:write,sandbox:delete,exec,ssh,secret:*,policy:*,port:read,port:write,token:write' | jq -r .token)
           echo "::add-mask::$api"
           wildcard=$(sudo bin/shard --root "$root" tokens mint --name gate-wildcard --scopes '*' | jq -r .token)
           echo "::add-mask::$wildcard"
@@ -297,7 +297,7 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/front/daemon.log" "$RUNNER_TEMP/front/serve.log"
 
-      # The gate redacts both keys from every log and recorded response it writes.
+      # The gate redacts both keys and its sandbox token from every log and recorded response it writes.
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
