@@ -61,10 +61,10 @@ This token can list sandboxes, read their logs and run commands in them. It cann
 
 On the host, the daemon listens on a unix socket and takes no token. A request on the socket can do anything. `shard serve` is the only way to the API from the network, and it checks each request in two steps before it passes the request to the socket.
 
-1. The token must be an HS256 JWT signed with the host's signing key. It must carry a subject, an id and an issued-at time. The ledger on the host must hold its id, and the id must not be revoked. A token with an `exp` must not have expired. Any other token gets `401` with the code `unauthorized`.
+1. The token must be a [sandbox token](#sandbox-tokens), or an HS256 JWT signed with the host's signing key. It must carry a subject, an id and an issued-at time. The ledger on the host must hold its id, and the id must not be revoked. A token with an `exp` must not have expired. Any other token gets `401` with the code `unauthorized`.
 2. `shard serve` maps the method and the path to one scope, and the token must carry that scope. Otherwise it gets `403` with the code `forbidden`. A route that only the host can use, such as `POST /v0/images/pull`, gets the same `403` for every token.
 
-Both refusals come from `shard serve` before it opens the socket, so a refused request never reaches the daemon. `shard serve` logs the name of the token for every request it lets through, and never logs the token itself or the signing key.
+Both refusals come from `shard serve`, so a refused request never runs. For a sandbox token, `shard serve` asks the daemon whether the token holds. For any other token it refuses before it opens the socket. `shard serve` logs the name of the token for every request it lets through, and never logs the token itself or the signing key.
 
 ## Scopes
 
@@ -79,6 +79,7 @@ Both refusals come from `shard serve` before it opens the socket, so a refused r
 | `policy:*` | Manage policies and attach them to sandboxes | Every policies route, and attach and detach on a sandbox |
 | `port:read` | View the host ports forwarded into sandboxes | List the forwards of every sandbox or of one |
 | `port:write` | Forward host ports into sandboxes, publicly too, and remove the forwards | Add, change and remove a forward |
+| `token:write` | Make sandbox tokens from its own scopes, and revoke the ones it made | Make and revoke a sandbox token |
 | `*` | Every permission | Every route above |
 
 A token with no scopes, or with `*`, reaches every route except the host-only ones. `GET /v0/version`, `GET /v0/capabilities` and `GET /v0/scopes` answer any valid token, so a client can check which server it talks to before it acts.
@@ -141,6 +142,35 @@ shard tokens revoke --name ci
 - **Next request:** a revoke takes effect on the next request, without a restart.
 - **Open connections:** `shard serve` checks the ledger once a second for each open connection, such as an exec session or a log follow, and closes the connection when its token is revoked. A token with an `exp` closes its connections when it expires.
 - **The sandbox keeps running:** a close only detaches the client. The command in the sandbox keeps running, and so does the sandbox.
+
+## Sandbox tokens
+
+A sandbox token reaches only the sandboxes it names. A service that holds a token with the `token:write` scope makes one over the API, for example to let one user open one ssh session:
+
+```sh
+curl -X POST https://shard.example.com/v0/tokens \
+  -H "Authorization: Bearer $SHARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"scopes":["ssh"],"sandboxes":["calm-otter-1a2b"],"expires_in_seconds":3600,"connect_within_seconds":60,"single_use":true}'
+# {"id":"<id>","token":"shard_sbx_...","scopes":["ssh"],"sandboxes":["calm-otter-1a2b"],"expires_at":"...","connect_before":"...","single_use":true}
+```
+
+- **Never more than its parent:** the parent is the token that made it. A sandbox token cannot get a scope the parent lacks or expire after the parent. It ends when the parent expires or is revoked. It cannot carry `token:write`, and it cannot make tokens.
+- **Only its sandboxes:** the list of sandboxes shows only the ones it names. A route that is not about one sandbox, such as a create, a secret or a policy, answers `403`, and so does a sandbox given by name instead of ID.
+- **`expires_in_seconds`** ends the token and its open connections, after at most 30 days.
+- **`connect_within_seconds`** ends only new connections. A session that is already open goes on until the token expires or is revoked.
+- **`single_use`** allows one request, whatever its answer. A refused request spends the token too.
+- **The same sandbox, not its copies:** the token keeps working when its sandbox stops and starts. It never works on a fork, on a sandbox made from a snapshot, or on a later sandbox with the same ID.
+- **Limits:** one parent holds at most 1024 sandbox tokens, and makes 10 a second after a burst of 100. Past either, the answer is `429 token_limit`. An expired, revoked or spent token does not count.
+
+The token is in that one answer only. The daemon stores a hash of it under `<root>/sandbox-tokens`, and no log holds it.
+
+Revoke it with its `id`, which closes its open connections within about two seconds:
+
+```sh
+curl -X DELETE https://shard.example.com/v0/tokens/<id> -H "Authorization: Bearer $SHARD_API_KEY"
+```
+
+A token revokes only the sandbox tokens it made, and a token with every permission revokes any sandbox token. Every other ID gets the same `404`, so an answer never tells whether a token exists. `shard tokens list` and `shard tokens revoke` do not cover sandbox tokens, but revoking the parent there ends them all.
 
 ## The signing key and the ledger
 

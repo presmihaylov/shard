@@ -16,6 +16,7 @@ const (
 	ScopePolicy        = "policy:*"
 	ScopePortRead      = "port:read"
 	ScopePortWrite     = "port:write"
+	ScopeTokenWrite    = "token:write"
 	ScopeAll           = "*"
 )
 
@@ -30,5 +31,6 @@ var Scopes = []Scope{
 	{ScopePolicy, "Manage policies and attach them to sandboxes"},
 	{ScopePortRead, "View the host ports forwarded into sandboxes"},
 	{ScopePortWrite, "Forward host ports into sandboxes, publicly too, and remove the forwards"},
+	{ScopeTokenWrite, "Create tokens limited to given sandboxes, with no more scopes than this one, and revoke them"},
 	{ScopeAll, "All available permissions"},
 }

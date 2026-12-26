@@ -359,6 +359,7 @@ func TestTokensScopesPrintsTheServerTable(t *testing.T) {
 		"policy:*         Manage policies and attach them to sandboxes",
 		"port:read        View the host ports forwarded into sandboxes",
 		"port:write       Forward host ports into sandboxes, publicly too, and remove the forwards",
+		"token:write      Create tokens limited to given sandboxes, with no more scopes than this one, and revoke them",
 		"*                All available permissions",
 		"",
 	}, "\n")

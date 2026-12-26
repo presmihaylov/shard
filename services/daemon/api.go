@@ -30,6 +30,7 @@ import (
 	"github.com/presmihaylov/shard/services/portforward"
 	"github.com/presmihaylov/shard/services/provider/vzvm"
 	"github.com/presmihaylov/shard/services/sandbox"
+	"github.com/presmihaylov/shard/services/sandboxtoken"
 	"github.com/presmihaylov/shard/services/sshd"
 	"github.com/presmihaylov/shard/services/supervisor"
 )
@@ -347,9 +348,13 @@ func (t apiTask) Run(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, listener.Close())
 	}
+	tokens, err := sandboxtoken.Open(cfg.Root, func(msg string) { logger.Print(msg) })
+	if err != nil {
+		return errors.Join(err, listener.Close())
+	}
 	ssh := sshd.New(signer, t.lifecycle, func(msg string) { logger.Print(msg) })
 
-	handler := api.NewHandler(cfg.Version, t.process, repo, enforcer, t.lifecycle, stores, decisions, ssh, t.deps.redact, cfg.Out, api.WithFollowLimits(int(cfg.ExecLimits.FollowersPerSandbox), int(cfg.ExecLimits.Followers)))
+	handler := api.NewHandler(cfg.Version, t.process, repo, enforcer, t.lifecycle, stores, decisions, ssh, t.deps.redact, cfg.Out, api.WithFollowLimits(int(cfg.ExecLimits.FollowersPerSandbox), int(cfg.ExecLimits.Followers)), api.WithTokens(tokens))
 
 	return api.Serve(ctx, listener, handler)
 }

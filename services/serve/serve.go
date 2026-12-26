@@ -77,17 +77,20 @@ type Config struct {
 
 // Server is one front, over one signing key and one daemon socket.
 type Server struct {
-	listen      string
-	socket      string
-	signingKey  []byte
-	tokens      *ledger
-	caps        *capMux
-	trusted     []netip.Prefix
-	preAuth     *preAuth
-	postAuth    *postAuth
-	watch       *watcher
-	headTimeout time.Duration
-	log         *log.Logger
+	listen     string
+	socket     string
+	signingKey []byte
+	tokens     *ledger
+	caps       *capMux
+	trusted    []netip.Prefix
+	preAuth    *preAuth
+	postAuth   *postAuth
+	watch      *watcher
+	// sandboxAuth and sandboxWatch do for sandbox tokens what postAuth and watch do for ledger tokens.
+	sandboxAuth  *postAuth
+	sandboxWatch *watcher
+	headTimeout  time.Duration
+	log          *log.Logger
 	// refusals bounds the lines a flood past the pre-auth cap, or past the authorized caps, writes, per source.
 	refusals *lograte.Log
 }
@@ -141,7 +144,8 @@ func New(cfg Config) (*Server, error) {
 
 	logger := log.New(out, "", log.LstdFlags)
 
-	return &Server{
+	sandboxFDs := total / sandboxFDShare
+	server := &Server{
 		listen:      listen,
 		socket:      filepath.Join(cfg.Root, api.SocketFile),
 		signingKey:  signingKey,
@@ -149,12 +153,16 @@ func New(cfg Config) (*Server, error) {
 		caps:        caps,
 		trusted:     trusted,
 		preAuth:     newPreAuth(remote, local, preAuthPerSource),
-		postAuth:    newPostAuth(connections, perToken, total),
+		postAuth:    newPostAuth(connections, perToken, total-sandboxFDs),
+		sandboxAuth: newPostAuth(sandboxConnections, sandboxConnectionsPerToken, sandboxFDs),
 		watch:       newWatcher(tokens),
 		headTimeout: defaultHeadTimeout,
 		log:         logger,
 		refusals:    lograte.New(logger, "serve"),
-	}, nil
+	}
+	server.sandboxWatch = &watcher{interval: tokenCheckInterval, honoured: server.liveSandboxTokens, guards: map[*guarded]struct{}{}}
+
+	return server, nil
 }
 
 // connectionCaps reads the two caps on authorized connections, where zero is the default and a negative one is refused.
@@ -333,50 +341,67 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, held *slot) {
 		return
 	}
 
-	token, ok, forbid, reason := s.authorize(head, method, target)
-	if !ok {
-		if forbid {
-			s.forbid(client, token.Subject, api.Scope(reason))
-
-			return
-		}
-		s.refuse(client, reason)
+	token, err := s.authorize(ctx, head, method, target)
+	// A sandbox token brings the daemon connection that admitted it, refused by its scopes or not.
+	if token.upstream != nil {
+		defer s.closeUpstream(token.upstream, client)
+	}
+	if err != nil {
+		s.deny(client, token.Subject, err)
 
 		return
 	}
 	// Taken before the pre-auth slot goes, so no connection is ever outside both caps.
-	if limited := s.postAuth.enter(token.ID); limited != nil {
+	auth, holder := s.capOf(token)
+	if limited := auth.enter(holder); limited != nil {
 		s.limit(client, token.Subject, limited)
 
 		return
 	}
-	defer s.postAuth.leave(token.ID)
+	defer auth.leave(holder)
 	s.log.Printf("authorized %s as %s", client.RemoteAddr(), token.Subject)
-	head = stampScopes(head, token.Scopes)
-	ctx, stopGuard := s.guard(ctx, token)
+	head = stampScopes(head, token.Scopes, s.stamps(token)...)
+	ctx, stopGuard := s.guard(ctx, token.claims)
 	defer stopGuard()
+	if token.sandboxToken != "" {
+		var stopSandboxGuard func()
+		ctx, stopSandboxGuard = s.sandboxWatch.guard(ctx, token.sandboxToken)
+		defer stopSandboxGuard()
+	}
 	defer context.AfterFunc(ctx, closeConn)()
 	// A logs -f or an exec attach holds its connection for long, so the post-auth cap, sized for that, bounds it from here.
 	held.free()
 
-	upstream, err := (&net.Dialer{}).DialContext(ctx, "unix", s.socket)
-	if err != nil {
-		s.log.Printf("dial the daemon socket %s for %s: %v", s.socket, client.RemoteAddr(), err)
-		s.answer(client, "502 Bad Gateway", `{"error":{"code":"internal","message":"the shard daemon does not answer on its socket"}}`)
+	upstream := token.upstream
+	if upstream == nil {
+		upstream, err = s.dialDaemon(ctx)
+		if err != nil {
+			s.deny(client, token.Subject, err)
 
-		return
-	}
-	closeUpstream := func() {
-		if err := upstream.Close(); !quiet(err) {
-			s.log.Printf("close the daemon socket for %s: %v", client.RemoteAddr(), err)
+			return
 		}
+		defer s.closeUpstream(upstream, client)
 	}
-	defer closeUpstream()
-	defer context.AfterFunc(ctx, closeUpstream)()
+	defer context.AfterFunc(ctx, func() { s.closeUpstream(upstream, client) })()
 
 	if err := errors.Join(s.proxy(client, upstream, head), context.Cause(ctx)); err != nil {
 		s.log.Printf("proxy the connection from %s: %v", client.RemoteAddr(), err)
 	}
+}
+
+func (s *Server) closeUpstream(upstream, client net.Conn) {
+	if err := upstream.Close(); !quiet(err) {
+		s.log.Printf("close the daemon socket for %s: %v", client.RemoteAddr(), err)
+	}
+}
+
+// capOf is the cap a token's connections count against, and the id they count under.
+func (s *Server) capOf(token grant) (*postAuth, string) {
+	if token.sandboxToken != "" {
+		return s.sandboxAuth, token.sandboxToken
+	}
+
+	return s.postAuth, token.ID
 }
 
 // readRequest reads a trusted proxy's PROXY header, then the request head, under one deadline so splitting them buys no time.
@@ -469,42 +494,87 @@ func readHead(r io.Reader) ([]byte, error) {
 	}
 }
 
-// No daemon connection opens until the token, ledger and route scope all permit it; reason is the cause a 401 logs or the scope a 403 needs.
-func (s *Server) authorize(head []byte, method string, target *url.URL) (claims, bool, bool, string) {
+// grant is the token a request got past the front with.
+type grant struct {
+	// claims of a sandbox token are its own scopes and expiry, under the id of the ledger token that made it.
+	claims
+	// sandboxToken is the id of the sandbox token, empty for a ledger token.
+	sandboxToken string
+	// upstream is the daemon connection that admitted a sandbox token, which its request must use.
+	upstream net.Conn
+}
+
+// unauthorizedError is a request with no token the front honours; the client reads one text whatever the reason, which the log gets.
+type unauthorizedError struct {
+	reason string
+}
+
+func (e *unauthorizedError) Error() string { return e.reason }
+
+// forbiddenError is a token whose scopes do not reach need, which is empty when no scope reaches the route.
+type forbiddenError struct {
+	need api.Scope
+}
+
+func (e *forbiddenError) Error() string { return "the token does not reach the route" }
+
+// authorize lets no request reach the daemon until the token, ledger and route scope all permit it.
+func (s *Server) authorize(ctx context.Context, head []byte, method string, target *url.URL) (grant, error) {
+	g, err := s.authenticate(ctx, head)
+	if err != nil {
+		return grant{}, err
+	}
+
+	need, known := s.caps.scope(method, target)
+	if !known || !covers(g.Scopes, need) {
+		return g, &forbiddenError{need}
+	}
+
+	return g, nil
+}
+
+func (s *Server) authenticate(ctx context.Context, head []byte) (grant, error) {
 	fields, ok := headerFields(head)
 	if !ok {
-		return claims{}, false, false, "no valid token"
+		return grant{}, &unauthorizedError{"no valid token"}
 	}
 
 	scheme, token, found := strings.Cut(fields.Get("Authorization"), " ")
 	if !found || !strings.EqualFold(scheme, "Bearer") {
-		return claims{}, false, false, "no valid token"
+		return grant{}, &unauthorizedError{"no valid token"}
+	}
+	token = strings.TrimSpace(token)
+	if isSandboxToken(token) {
+		return s.admitSandboxToken(ctx, token)
 	}
 
-	c, err := verify(s.signingKey, strings.TrimSpace(token))
+	c, err := verify(s.signingKey, token)
 	if err != nil {
-		return claims{}, false, false, "no valid token"
+		return grant{}, &unauthorizedError{"no valid token"}
+	}
+	if _, err := s.honoured(c.ID); err != nil {
+		return grant{}, err
 	}
 
+	return grant{claims: c}, nil
+}
+
+// honoured is the ledger's record of a token it holds and nobody revoked.
+func (s *Server) honoured(jti string) (ledgerEntry, error) {
 	if err := s.tokens.refresh(); err != nil {
 		s.log.Printf("read the ledger: %v", err)
 
-		return c, false, false, "the ledger is unavailable"
+		return ledgerEntry{}, &unauthorizedError{"the ledger is unavailable"}
 	}
-	entry, known := s.tokens.lookup(c.ID)
+	entry, known := s.tokens.lookup(jti)
 	if !known {
-		return c, false, false, "the token id is not in the ledger"
+		return ledgerEntry{}, &unauthorizedError{"the token id is not in the ledger"}
 	}
 	if entry.Revoked {
-		return c, false, false, "the token is revoked"
+		return ledgerEntry{}, &unauthorizedError{"the token is revoked"}
 	}
 
-	need, known := s.caps.scope(method, target)
-	if !known || !covers(c.Scopes, need) {
-		return c, false, true, string(need)
-	}
-
-	return c, true, false, ""
+	return entry, nil
 }
 
 // requestLine parses the method and the target as net/http does, on the ASCII space alone, so the front checks the route the daemon serves.
@@ -545,6 +615,25 @@ const methodChars = "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh
 // validMethod reports whether method is an RFC 9110 token: Trim leaves nothing only when every byte is in the set.
 func validMethod(method string) bool {
 	return method != "" && strings.Trim(method, methodChars) == ""
+}
+
+// deny answers why a request does not go on to the daemon, and closes.
+func (s *Server) deny(conn net.Conn, sub string, err error) {
+	var refused *unauthorizedError
+	if errors.As(err, &refused) {
+		s.refuse(conn, refused.reason)
+
+		return
+	}
+	var denied *forbiddenError
+	if errors.As(err, &denied) {
+		s.forbid(conn, sub, denied.need)
+
+		return
+	}
+
+	s.log.Printf("reach the daemon for %s: %v", conn.RemoteAddr(), err)
+	s.answer(conn, "502 Bad Gateway", `{"error":{"code":"internal","message":"the shard daemon does not answer on its socket"}}`)
 }
 
 // reject answers 400 and closes. The daemon would refuse the line too, so nothing is dialed.
@@ -646,20 +735,23 @@ func hasToken(header, token string) bool {
 	return false
 }
 
-// stampScopes drops any X-Shard-Scopes the client sent and appends the token's scopes, so the daemon trusts only the front's copy and a forged header can remove rights, never add them.
-func stampScopes(head []byte, scopes []string) []byte {
+// stampScopes drops every header the client sent that only the front may set, then appends the token's scopes and the other stamps.
+func stampScopes(head []byte, scopes []string, stamps ...string) []byte {
 	trimmed := bytes.TrimSuffix(head, []byte("\r\n\r\n"))
 	lines := bytes.Split(trimmed, []byte("\r\n"))
 
 	kept := lines[:1] // the request line carries no header name.
 	for _, line := range lines[1:] {
-		if hasHeaderName(line, api.ScopesHeader) {
+		if stamped(line) {
 			continue
 		}
 
 		kept = append(kept, line)
 	}
 	kept = append(kept, []byte(api.ScopesHeader+": "+strings.Join(scopes, ",")))
+	for _, stamp := range stamps {
+		kept = append(kept, []byte(stamp))
+	}
 
 	return append(bytes.Join(kept, []byte("\r\n")), "\r\n\r\n"...)
 }

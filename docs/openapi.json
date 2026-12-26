@@ -148,6 +148,104 @@
         },
         "type": "object"
       },
+      "CreateTokenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connect_within_seconds": {
+            "description": "How long the new token opens connections; one already open goes on until the token expires. Absent is as long as the token lasts.",
+            "format": "int64",
+            "maximum": 2592000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expires_in_seconds": {
+            "description": "How long the new token lasts, which ends its open connections too; past this token's own expiry is refused.",
+            "format": "int64",
+            "maximum": 2592000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sandboxes": {
+            "description": "The ids or names of the sandboxes the new token reaches, all of which must exist.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          },
+          "scopes": {
+            "description": "The scopes of the new token, each one this token carries; token:write is refused.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "single_use": {
+            "description": "Let the token make one request, whatever its answer; an upgrade that request opened goes on until the token expires.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scopes",
+          "sandboxes",
+          "expires_in_seconds"
+        ],
+        "type": "object"
+      },
+      "CreatedToken": {
+        "additionalProperties": false,
+        "properties": {
+          "connect_before": {
+            "description": "When the token stops opening connections; null is expires_at.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "What revokes the token; it is not a secret.",
+            "type": "string"
+          },
+          "sandboxes": {
+            "description": "The ids of the sandboxes the token reaches; its requests name them by id.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "single_use": {
+            "type": "boolean"
+          },
+          "token": {
+            "description": "The bearer token. This answer is the only one that carries it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token",
+          "scopes",
+          "sandboxes",
+          "expires_at",
+          "connect_before",
+          "single_use"
+        ],
+        "type": "object"
+      },
       "Destination": {
         "additionalProperties": false,
         "properties": {
@@ -333,7 +431,7 @@
         "additionalProperties": false,
         "properties": {
           "code": {
-            "description": "What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know.",
+            "description": "What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know.",
             "type": "string"
           },
           "exit_code": {
@@ -1968,6 +2066,7 @@
         "tags": [
           "meta"
         ],
+        "x-shard-sandbox-token": "all",
         "x-shard-scope": "any"
       }
     },
@@ -2024,6 +2123,7 @@
         "tags": [
           "policies"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "policy:*"
       }
     },
@@ -2059,6 +2159,7 @@
         "tags": [
           "policies"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "policy:*"
       },
       "get": {
@@ -2099,6 +2200,7 @@
         "tags": [
           "policies"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "policy:*"
       },
       "put": {
@@ -2148,6 +2250,7 @@
         "tags": [
           "policies"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "policy:*"
       }
     },
@@ -2204,6 +2307,7 @@
         "tags": [
           "ports"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "port:read"
       }
     },
@@ -2270,6 +2374,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "all",
         "x-shard-scope": "sandbox:read"
       },
       "post": {
@@ -2328,6 +2433,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -2373,6 +2479,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:delete"
       },
       "get": {
@@ -2423,6 +2530,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:read"
       }
     },
@@ -2488,6 +2596,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       },
       "put": {
@@ -2556,6 +2665,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -2629,6 +2739,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:read"
       }
     },
@@ -2695,6 +2806,7 @@
         "tags": [
           "exec"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       },
       "post": {
@@ -2747,6 +2859,7 @@
         "tags": [
           "exec"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -2794,6 +2907,7 @@
         "tags": [
           "exec"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       },
       "get": {
@@ -2867,6 +2981,7 @@
         "tags": [
           "exec"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -2923,6 +3038,7 @@
         "tags": [
           "exec"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -2979,6 +3095,7 @@
         "tags": [
           "exec"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -3037,6 +3154,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       },
       "get": {
@@ -3100,6 +3218,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       },
       "head": {
@@ -3147,6 +3266,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       },
       "put": {
@@ -3235,6 +3355,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -3288,6 +3409,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -3343,6 +3465,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -3390,6 +3513,7 @@
         "tags": [
           "files"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -3434,6 +3558,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -3478,6 +3603,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "policy:*"
       },
       "put": {
@@ -3530,6 +3656,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "policy:*"
       }
     },
@@ -3596,6 +3723,7 @@
         "tags": [
           "ports"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "port:read"
       }
     },
@@ -3646,6 +3774,7 @@
         "tags": [
           "ports"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "port:write"
       },
       "put": {
@@ -3712,6 +3841,7 @@
         "tags": [
           "ports"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "port:write"
       }
     },
@@ -3756,6 +3886,7 @@
         "tags": [
           "processes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:read"
       },
       "post": {
@@ -3808,6 +3939,7 @@
         "tags": [
           "processes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -3862,6 +3994,7 @@
         "tags": [
           "processes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:read"
       }
     },
@@ -3927,6 +4060,7 @@
         "tags": [
           "processes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:read"
       }
     },
@@ -3990,6 +4124,7 @@
         "tags": [
           "processes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "exec"
       }
     },
@@ -4065,6 +4200,7 @@
         "tags": [
           "processes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:read"
       }
     },
@@ -4119,6 +4255,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -4163,6 +4300,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -4207,6 +4345,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "secret:*"
       }
     },
@@ -4258,6 +4397,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "secret:*"
       },
       "post": {
@@ -4315,6 +4455,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "secret:*"
       },
       "put": {
@@ -4376,6 +4517,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "secret:*"
       }
     },
@@ -4421,6 +4563,7 @@
         "tags": [
           "exec"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "ssh"
       }
     },
@@ -4465,6 +4608,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -4518,6 +4662,7 @@
         "tags": [
           "sandboxes"
         ],
+        "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -4550,6 +4695,7 @@
         "tags": [
           "meta"
         ],
+        "x-shard-sandbox-token": "all",
         "x-shard-scope": "any"
       }
     },
@@ -4606,6 +4752,7 @@
         "tags": [
           "secrets"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "secret:*"
       }
     },
@@ -4651,6 +4798,7 @@
         "tags": [
           "secrets"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "secret:*"
       },
       "put": {
@@ -4701,6 +4849,7 @@
         "tags": [
           "secrets"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "secret:*"
       }
     },
@@ -4757,6 +4906,7 @@
         "tags": [
           "snapshots"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:read"
       },
       "post": {
@@ -4797,6 +4947,7 @@
         "tags": [
           "snapshots"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:write"
       }
     },
@@ -4834,6 +4985,7 @@
         "tags": [
           "snapshots"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:delete"
       },
       "get": {
@@ -4876,7 +5028,91 @@
         "tags": [
           "snapshots"
         ],
+        "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:read"
+      }
+    },
+    "/v0/tokens": {
+      "post": {
+        "description": "The new token never has more than the token that makes it: no other scope, no later expiry. It reaches its sandboxes by id and no host-wide route, so it makes no token either. It ends when it expires, when it is revoked, or when the token that made it expires or is revoked; a removed sandbox stays out of its reach though a later one draws the same id. One token has at most 1024 tokens that can still connect and makes 10 a second, past which the answer is 429 token_limit. The daemon socket itself takes no token, so there the answer is 403.",
+        "operationId": "create-token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedToken"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a token limited to given sandboxes",
+        "tags": [
+          "tokens"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "token:write"
+      }
+    },
+    "/v0/tokens/{id}": {
+      "delete": {
+        "description": "Ends the token and, within about a second, its open connections. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included.",
+        "operationId": "revoke-token",
+        "parameters": [
+          {
+            "description": "The token id its create answered.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The token id its create answered.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke a token made over the API",
+        "tags": [
+          "tokens"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "token:write"
       }
     },
     "/v0/version": {
@@ -4908,6 +5144,7 @@
         "tags": [
           "meta"
         ],
+        "x-shard-sandbox-token": "all",
         "x-shard-scope": "any"
       }
     }

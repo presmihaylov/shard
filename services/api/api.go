@@ -23,6 +23,7 @@ import (
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/sandboxstate"
+	"github.com/presmihaylov/shard/services/sandboxtoken"
 	"github.com/presmihaylov/shard/services/secret"
 )
 
@@ -138,6 +139,8 @@ type Handler struct {
 	redact func(string) string
 	// followers counts the log follows that hold a stream open, per sandbox and in all.
 	followers *followers
+	// tokens is nil when the daemon keeps no sandbox tokens, which refuses each one.
+	tokens *sandboxtoken.Store
 }
 
 // Option tunes a handler past what NewHandler requires.
@@ -147,6 +150,13 @@ type Option func(*Handler)
 func WithFollowLimits(perSandbox, all int) Option {
 	return func(h *Handler) {
 		h.followers = newFollowers(perSandbox, all)
+	}
+}
+
+// WithTokens serves the sandbox tokens store keeps.
+func WithTokens(store *sandboxtoken.Store) Option {
+	return func(h *Handler) {
+		h.tokens = store
 	}
 }
 
@@ -198,6 +208,7 @@ const (
 	Policy        Scope = models.ScopePolicy
 	PortRead      Scope = models.ScopePortRead
 	PortWrite     Scope = models.ScopePortWrite
+	TokenWrite    Scope = models.ScopeTokenWrite
 )
 
 // Route is one method and pattern the daemon serves, and the scope a public one needs; a local one needs none.
@@ -206,6 +217,8 @@ type Route struct {
 	Pattern string
 	Class   Class
 	Scope   Scope
+	// Reach is what a sandbox token gets of a public route.
+	Reach Reach
 }
 
 type localKey struct{}
@@ -234,6 +247,20 @@ func public(method, pattern string, scope Scope, op huma.Operation, serve endpoi
 	return routeEntry{Route: Route{Method: method, Pattern: pattern, Class: Public, Scope: scope}, op: op, serve: serve}
 }
 
+// perSandbox opens a route to the sandbox tokens that name the sandbox in its path.
+func perSandbox(e routeEntry) routeEntry {
+	e.Reach = ReachSandbox
+
+	return e
+}
+
+// unlimited opens a route to every sandbox token, as its answer names no sandbox or its handler filters it.
+func unlimited(e routeEntry) routeEntry {
+	e.Reach = ReachAll
+
+	return e
+}
+
 func local(method, pattern string, handler http.HandlerFunc) routeEntry {
 	return routeEntry{Route: Route{Method: method, Pattern: pattern, Class: Local}, handler: handler}
 }
@@ -241,48 +268,48 @@ func local(method, pattern string, handler http.HandlerFunc) routeEntry {
 // routeTable is the single source of the daemon's routes, less the catch-all that answers an unknown path.
 func (h *Handler) routeTable() []routeEntry {
 	return []routeEntry{
-		public("GET", "/v0/version", AnyToken, operation("meta", "get-version", "Read the daemon and API versions", 0), typed(h.getVersion)),
-		public("GET", "/v0/capabilities", AnyToken, operation("meta", "get-capabilities", "List the lifecycle verbs and whether this server supports each", 0), typed(h.getCapabilities)),
-		public("GET", "/v0/scopes", AnyToken, operation("meta", "list-scopes", "List the scopes a token can carry", 0), typed(h.getScopes)),
+		unlimited(public("GET", "/v0/version", AnyToken, operation("meta", "get-version", "Read the daemon and API versions", 0), typed(h.getVersion))),
+		unlimited(public("GET", "/v0/capabilities", AnyToken, operation("meta", "get-capabilities", "List the lifecycle verbs and whether this server supports each", 0), typed(h.getCapabilities))),
+		unlimited(public("GET", "/v0/scopes", AnyToken, operation("meta", "list-scopes", "List the scopes a token can carry", 0), typed(h.getScopes))),
 		local("GET", "/v0/daemon", h.getDaemon),
 		local("POST", "/v0/daemon/park", h.park),
-		public("GET", "/v0/sandboxes", SandboxRead, operation("sandboxes", "list-sandboxes", "List active sandboxes", 0), typed(h.listSandboxes)),
-		public("GET", "/v0/sandboxes/{id}", SandboxRead, operation("sandboxes", "get-sandbox", "Read a sandbox and the egress rules the host enforces for it", 0), typed(h.getSandbox)),
+		unlimited(public("GET", "/v0/sandboxes", SandboxRead, operation("sandboxes", "list-sandboxes", "List active sandboxes", 0), typed(h.listSandboxes))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}", SandboxRead, operation("sandboxes", "get-sandbox", "Read a sandbox and the egress rules the host enforces for it", 0), typed(h.getSandbox))),
 		public("POST", "/v0/sandboxes", SandboxWrite, operation("sandboxes", "create-sandbox", "Create a sandbox", http.StatusCreated), documented(describeCreate, typed(h.createSandbox))),
-		public("POST", "/v0/sandboxes/{id}/start", SandboxWrite, operation("sandboxes", "start-sandbox", "Start a stopped sandbox with its saved files", 0), typed(h.startSandbox)),
-		public("POST", "/v0/sandboxes/{id}/stop", SandboxWrite, operation("sandboxes", "stop-sandbox", "Stop a sandbox and preserve its files", 0), typed(h.stopSandbox)),
-		public("DELETE", "/v0/sandboxes/{id}", SandboxDelete, operation("sandboxes", "remove-sandbox", "Remove a sandbox and its files", 0), typed(h.removeSandbox)),
-		public("POST", "/v0/sandboxes/{id}/pause", SandboxWrite, operation("sandboxes", "pause-sandbox", "Save a sandbox's state and suspend it", 0), typed(h.pauseSandbox)),
-		public("POST", "/v0/sandboxes/{id}/resume", SandboxWrite, operation("sandboxes", "resume-sandbox", "Resume a paused sandbox from its saved state", 0), typed(h.resumeSandbox)),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/start", SandboxWrite, operation("sandboxes", "start-sandbox", "Start a stopped sandbox with its saved files", 0), typed(h.startSandbox))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/stop", SandboxWrite, operation("sandboxes", "stop-sandbox", "Stop a sandbox and preserve its files", 0), typed(h.stopSandbox))),
+		perSandbox(public("DELETE", "/v0/sandboxes/{id}", SandboxDelete, operation("sandboxes", "remove-sandbox", "Remove a sandbox and its files", 0), typed(h.removeSandbox))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/pause", SandboxWrite, operation("sandboxes", "pause-sandbox", "Save a sandbox's state and suspend it", 0), typed(h.pauseSandbox))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/resume", SandboxWrite, operation("sandboxes", "resume-sandbox", "Resume a paused sandbox from its saved state", 0), typed(h.resumeSandbox))),
 		public("POST", "/v0/sandboxes/{id}/fork", SandboxWrite, operation("sandboxes", "fork-sandbox", "Create a sandbox from a running sandbox's memory and files", http.StatusCreated), typed(h.forkSandbox)),
 		public("POST", "/v0/sandboxes/{id}/resize", SandboxWrite, operation("sandboxes", "resize-sandbox", "Change the memory, vCPU, disk or swap bounds of a stopped sandbox", 0), typed(h.resizeSandbox)),
-		public("POST", "/v0/sandboxes/{id}/exec", Exec, operation("exec", "create-exec", "Execute a command in a running sandbox", http.StatusCreated), typed(h.createExec)),
-		public("GET", "/v0/sandboxes/{id}/exec", Exec, operation("exec", "list-execs", "List the execs of a sandbox", 0), typed(h.listExecs)),
-		public("GET", "/v0/sandboxes/{id}/exec/{exec}", Exec, operation("exec", "get-exec", "Read, wait for or attach to an exec", 0), raw[getExecInput](h.getExec, describeGetExec)),
-		public("GET", "/v0/sandboxes/{id}/ssh", SSH, operation("exec", "open-ssh", "Open an ssh connection into a running sandbox", http.StatusSwitchingProtocols), raw[sandboxPath](h.openSSH, describeSSH)),
-		public("POST", "/v0/sandboxes/{id}/exec/{exec}/kill", Exec, operation("exec", "kill-exec", "Send a signal to a running exec", 0), typed(h.killExec)),
-		public("DELETE", "/v0/sandboxes/{id}/exec/{exec}", Exec, operation("exec", "delete-exec", "Forget an exec that ended", 0), typed(h.deleteExec)),
-		public("POST", "/v0/sandboxes/{id}/exec/{exec}/resize", Exec, operation("exec", "resize-exec", "Resize the terminal of an exec", 0), typed(h.resizeExec)),
-		public("PUT", "/v0/sandboxes/{id}/files", Exec, operation("files", "write-file", "Copy a file into a running sandbox", http.StatusNoContent), raw[writeFileInput](h.putFile, describeWriteFile)),
-		public("GET", "/v0/sandboxes/{id}/files", Exec, operation("files", "read-file", "Copy a file out of a running sandbox", 0), raw[filePath](h.getFile, describeReadFile)),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/exec", Exec, operation("exec", "create-exec", "Execute a command in a running sandbox", http.StatusCreated), typed(h.createExec))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/exec", Exec, operation("exec", "list-execs", "List the execs of a sandbox", 0), typed(h.listExecs))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/exec/{exec}", Exec, operation("exec", "get-exec", "Read, wait for or attach to an exec", 0), raw[getExecInput](h.getExec, describeGetExec))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/ssh", SSH, operation("exec", "open-ssh", "Open an ssh connection into a running sandbox", http.StatusSwitchingProtocols), raw[sandboxPath](h.openSSH, describeSSH))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/exec/{exec}/kill", Exec, operation("exec", "kill-exec", "Send a signal to a running exec", 0), typed(h.killExec))),
+		perSandbox(public("DELETE", "/v0/sandboxes/{id}/exec/{exec}", Exec, operation("exec", "delete-exec", "Forget an exec that ended", 0), typed(h.deleteExec))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/exec/{exec}/resize", Exec, operation("exec", "resize-exec", "Resize the terminal of an exec", 0), typed(h.resizeExec))),
+		perSandbox(public("PUT", "/v0/sandboxes/{id}/files", Exec, operation("files", "write-file", "Copy a file into a running sandbox", http.StatusNoContent), raw[writeFileInput](h.putFile, describeWriteFile))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/files", Exec, operation("files", "read-file", "Copy a file out of a running sandbox", 0), raw[filePath](h.getFile, describeReadFile))),
 		// A GET pattern also serves HEAD, so the stat needs its own, more specific one.
-		public("HEAD", "/v0/sandboxes/{id}/files", Exec, operation("files", "stat-file", "Read the type, size and mode of a path", 0), raw[filePath](h.statFile, describeStatFile)),
-		public("DELETE", "/v0/sandboxes/{id}/files", Exec, operation("files", "delete-file", "Delete a path", 0), typed(h.deleteFile)),
-		public("GET", "/v0/sandboxes/{id}/ls", Exec, operation("files", "list-dir", "List a directory", 0), raw[filePath](h.listDir, describeListDir)),
-		public("POST", "/v0/sandboxes/{id}/mkdir", Exec, operation("files", "make-dir", "Make a directory", 0), typed(h.makeDir)),
-		public("PUT", "/v0/sandboxes/{id}/archive", Exec, operation("files", "write-archive", "Copy a directory into a running sandbox", http.StatusNoContent), raw[archiveInput](h.putArchive, describeWriteArchive)),
-		public("GET", "/v0/sandboxes/{id}/archive", Exec, operation("files", "read-archive", "Copy a directory out of a running sandbox", 0), raw[filePath](h.getArchive, describeReadArchive)),
-		public("POST", "/v0/sandboxes/{id}/processes", Exec, operation("processes", "run-process", "Run a named process under supervision in a running sandbox", http.StatusCreated), typed(h.runProcess)),
-		public("GET", "/v0/sandboxes/{id}/processes", SandboxRead, operation("processes", "list-processes", "List the processes of a sandbox", 0), typed(h.listProcesses)),
-		public("GET", "/v0/sandboxes/{id}/processes/{name}", SandboxRead, operation("processes", "get-process", "Read a process", 0), typed(h.getProcess)),
-		public("POST", "/v0/sandboxes/{id}/processes/{name}/kill", Exec, operation("processes", "kill-process", "End a process and cancel its restarts", 0), typed(h.killProcess)),
-		public("GET", "/v0/sandboxes/{id}/processes/{name}/logs", SandboxRead, operation("processes", "get-process-logs", "Read or follow the output of a process", 0), raw[processLogsInput](h.processLogs, describeLogs)),
-		public("GET", "/v0/sandboxes/{id}/processes/{name}/attach", SandboxRead, operation("processes", "attach-process", "Wait for or attach to a process until its restart policy ends it", 0), raw[processPath](h.attachProcess, describeAttachProcess)),
-		public("GET", "/v0/sandboxes/{id}/egress-log", SandboxRead, operation("sandboxes", "get-sandbox-egress-log", "Read or follow the egress decisions of a sandbox", 0), raw[followInput](h.sandboxEgressLog, describeEgressLog)),
-		public("GET", "/v0/sandboxes/{id}/secrets", Secret, operation("sandboxes", "list-sandbox-secrets", "List the secrets of a sandbox, never their values", 0), typed(h.listSandboxSecrets)),
+		perSandbox(public("HEAD", "/v0/sandboxes/{id}/files", Exec, operation("files", "stat-file", "Read the type, size and mode of a path", 0), raw[filePath](h.statFile, describeStatFile))),
+		perSandbox(public("DELETE", "/v0/sandboxes/{id}/files", Exec, operation("files", "delete-file", "Delete a path", 0), typed(h.deleteFile))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/ls", Exec, operation("files", "list-dir", "List a directory", 0), raw[filePath](h.listDir, describeListDir))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/mkdir", Exec, operation("files", "make-dir", "Make a directory", 0), typed(h.makeDir))),
+		perSandbox(public("PUT", "/v0/sandboxes/{id}/archive", Exec, operation("files", "write-archive", "Copy a directory into a running sandbox", http.StatusNoContent), raw[archiveInput](h.putArchive, describeWriteArchive))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/archive", Exec, operation("files", "read-archive", "Copy a directory out of a running sandbox", 0), raw[filePath](h.getArchive, describeReadArchive))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/processes", Exec, operation("processes", "run-process", "Run a named process under supervision in a running sandbox", http.StatusCreated), typed(h.runProcess))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/processes", SandboxRead, operation("processes", "list-processes", "List the processes of a sandbox", 0), typed(h.listProcesses))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/processes/{name}", SandboxRead, operation("processes", "get-process", "Read a process", 0), typed(h.getProcess))),
+		perSandbox(public("POST", "/v0/sandboxes/{id}/processes/{name}/kill", Exec, operation("processes", "kill-process", "End a process and cancel its restarts", 0), typed(h.killProcess))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/processes/{name}/logs", SandboxRead, operation("processes", "get-process-logs", "Read or follow the output of a process", 0), raw[processLogsInput](h.processLogs, describeLogs))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/processes/{name}/attach", SandboxRead, operation("processes", "attach-process", "Wait for or attach to a process until its restart policy ends it", 0), raw[processPath](h.attachProcess, describeAttachProcess))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/egress-log", SandboxRead, operation("sandboxes", "get-sandbox-egress-log", "Read or follow the egress decisions of a sandbox", 0), raw[followInput](h.sandboxEgressLog, describeEgressLog))),
+		perSandbox(public("GET", "/v0/sandboxes/{id}/secrets", Secret, operation("sandboxes", "list-sandbox-secrets", "List the secrets of a sandbox, never their values", 0), typed(h.listSandboxSecrets))),
 		public("POST", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "grant-secret", "Grant a secret to a sandbox", 0), typed(h.grantSecret)),
-		public("PUT", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "set-sandbox-secret", "Set or rotate a secret the sandbox owns", 0), documented(describeSetSandboxSecret, typed(h.setSandboxSecret))),
-		public("DELETE", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "ungrant-secret", "Take a secret off a sandbox", 0), documented(describeUngrantSecret, typed(h.ungrantSecret))),
+		perSandbox(public("PUT", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "set-sandbox-secret", "Set or rotate a secret the sandbox owns", 0), documented(describeSetSandboxSecret, typed(h.setSandboxSecret)))),
+		perSandbox(public("DELETE", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "ungrant-secret", "Take a secret off a sandbox", 0), documented(describeUngrantSecret, typed(h.ungrantSecret)))),
 		public("PUT", "/v0/sandboxes/{id}/policy", Policy, operation("sandboxes", "attach-policy", "Attach a policy to a sandbox", 0), typed(h.attachPolicy)),
 		public("DELETE", "/v0/sandboxes/{id}/policy", Policy, operation("sandboxes", "detach-policy", "Detach the policy of a sandbox", 0), typed(h.detachPolicy)),
 		public("GET", "/v0/ports", PortRead, operation("ports", "list-ports", "List the host ports forwarded into every sandbox", 0), typed(h.listPorts)),
@@ -300,6 +327,10 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/secrets", Secret, operation("secrets", "list-secrets", "List secrets, never their values", 0), typed(h.listSecrets)),
 		public("PUT", "/v0/secrets/{name}", Secret, operation("secrets", "put-secret", "Create or rotate a secret", 0), typed(h.putSecret)),
 		public("DELETE", "/v0/secrets/{name}", Secret, operation("secrets", "remove-secret", "Remove a secret", 0), typed(h.removeSecret)),
+		public("POST", "/v0/tokens", TokenWrite, operation("tokens", "create-token", "Create a token limited to given sandboxes", http.StatusCreated), documented(describeCreateToken, typed(h.createToken))),
+		public("DELETE", "/v0/tokens/{id}", TokenWrite, operation("tokens", "revoke-token", "Revoke a token made over the API", 0), documented(describeRevokeToken, typed(h.revokeToken))),
+		local("POST", "/v0/tokens/use", h.useToken),
+		local("POST", "/v0/tokens/live", h.liveTokens),
 		local("GET", "/v0/images", h.listImages),
 		local("POST", "/v0/images/pull", h.pullImage),
 		local("POST", "/v0/images/load", h.loadImage),
@@ -365,7 +396,7 @@ type sandboxesResponse struct {
 
 // ErrorObject is a code for a program, a line for a human, the holders an in_use names, and the shell code a command_not_started carries.
 type ErrorObject struct {
-	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know."`
+	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know."`
 	Message  string      `json:"message" doc:"A line for a human; match on code, never on this text."`
 	Holders  []string    `json:"holders,omitempty" doc:"The sandboxes or snapshots that hold the resource, with in_use."`
 	ExitCode int         `json:"exit_code,omitempty" doc:"The exit code of the command that never started, with command_not_started."`
@@ -437,13 +468,19 @@ type listSandboxesInput struct {
 	Cursor string `query:"cursor" doc:"The next value of the previous page; this page starts after it."`
 }
 
-func (h *Handler) listSandboxes(_ context.Context, in *listSandboxesInput) (*reply[sandboxesResponse], error) {
+func (h *Handler) listSandboxes(ctx context.Context, in *listSandboxesInput) (*reply[sandboxesResponse], error) {
 	q, err := paged(in.Limit, in.Cursor, sandboxstate.ValidID)
 	if err != nil {
 		return nil, fail(err)
 	}
 
 	sandboxes, unreadable := sandbox.List(h.repo, in.All)
+
+	// A record that does not read may be any sandbox's, so a sandbox token hears of none.
+	if token, limited := limitOf(ctx); limited {
+		unreadable = nil
+		sandboxes = slices.DeleteFunc(sandboxes, func(sb models.Sandbox) bool { return !token.Reaches(sb) })
+	}
 
 	warnings, err := partial[*sandboxstate.UnreadableError](unreadable, h.warning)
 	if err != nil {
@@ -837,6 +874,8 @@ func classify(err error) (int, models.Code) {
 	var substrateTimeout *sandbox.SubstrateTimeoutError
 	var tooLarge *http.MaxBytesError
 	var scope *scopeError
+	var reach *reachError
+	var tokenLimit *sandboxtoken.LimitError
 	var registryRefused *image.RegistryNotAllowedError
 	var fileNotFound *sandbox.FileNotFoundError
 	var notStarted *models.CommandNotStartedError
@@ -854,14 +893,14 @@ func classify(err error) (int, models.Code) {
 	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
 	case errors.As(err, &cleanup):
 		return http.StatusInternalServerError, models.CodeInternal
-	case errors.As(err, &scope), errors.As(err, &registryRefused):
+	case errors.As(err, &scope), errors.As(err, &reach), errors.As(err, &registryRefused):
 		return http.StatusForbidden, models.CodeForbidden
 	case errors.As(err, &tooLarge):
 		return http.StatusRequestEntityTooLarge, models.CodeBodyTooLarge
 	case errors.As(err, &invalid), errors.As(err, &request), errors.As(err, &fileInvalid), errors.As(err, &noCABundle), errors.Is(err, image.ErrBadReference):
 		return http.StatusBadRequest, models.CodeInvalidRequest
 	case errors.Is(err, sandboxstate.ErrNotFound), errors.Is(err, sandboxstate.ErrSnapshotNotFound), errors.Is(err, egress.ErrNotFound),
-		errors.Is(err, secret.ErrNotFound), errors.Is(err, image.ErrNotFound), errors.As(err, &fileNotFound), errors.As(err, &imageGone), errors.As(err, &portNotFound):
+		errors.Is(err, secret.ErrNotFound), errors.Is(err, image.ErrNotFound), errors.As(err, &fileNotFound), errors.As(err, &imageGone), errors.As(err, &portNotFound), errors.Is(err, sandboxtoken.ErrNotFound):
 		return http.StatusNotFound, models.CodeNotFound
 	case errors.As(err, &nameTaken):
 		return http.StatusConflict, models.CodeNameTaken
@@ -882,6 +921,8 @@ func classify(err error) (int, models.Code) {
 		return http.StatusConflict, models.CodeExecRunning
 	case errors.As(err, &execLimit):
 		return http.StatusTooManyRequests, models.CodeExecLimit
+	case errors.As(err, &tokenLimit):
+		return http.StatusTooManyRequests, models.CodeTokenLimit
 	case errors.As(err, &followLimit):
 		return http.StatusTooManyRequests, models.CodeConnectionLimit
 	// A parked daemon holds the host for its shutdown, which no client can wait out on this daemon.

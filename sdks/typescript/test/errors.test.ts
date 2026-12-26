@@ -104,6 +104,7 @@ test("a stream failure takes the status its code answers with", () => {
     ["checkpoint_locked_session", 409, CheckpointLockedSessionError],
     ["exec_limit", 429, APIError],
     ["connection_limit", 429, APIError],
+    ["token_limit", 429, APIError],
     ["unsupported", 409, UnsupportedError],
     ["timeout", 504, ServerError],
     ["body_too_large", 413, InvalidRequestError],
