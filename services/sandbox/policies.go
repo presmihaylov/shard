@@ -7,6 +7,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/egress"
+	"github.com/presmihaylov/shard/services/network"
 )
 
 // PolicyAttachRequest is the body of a policy PUT: the one policy the sandbox holds from its next start.
@@ -69,8 +70,14 @@ func (s *Service) movePolicy(ctx context.Context, id, was, want string) (models.
 		return models.Sandbox{}, err
 	}
 
+	err := s.cfg.Network.Reapply(ctx, id)
+	// The host took the rules and only the cut of open flows failed, so the record that names them stays.
+	var uncut *network.UncutError
+	if errors.As(err, &uncut) {
+		return models.Sandbox{}, &CauseError{Text: "the policy change took effect, but the flows the sandbox had open were not cut; its next start cuts them", Err: err}
+	}
 	// The revert is honest only because Reapply lands one ruleset through one nft -f: all of it or none.
-	if err := s.cfg.Network.Reapply(ctx, id); err != nil {
+	if err != nil {
 		if revert := s.writePolicy(id, was); revert != nil {
 			return models.Sandbox{}, fmt.Errorf("the host did not take the rules and the record did not go back: %w", errors.Join(err, revert))
 		}

@@ -170,7 +170,7 @@ class Unpacker {
     }
   }
 
-  /** local is the entry's name under dst: no absolute name and no .. before the clean, then strip cut off. */
+  /** local is the entry's name under dst: no absolute name and no .. before the clean, then strip cut off, and no path syntax of any host after. */
   private local(name: string): string {
     if (!name) {
       throw new UnsafeArchiveError(name, "an empty name");
@@ -188,8 +188,13 @@ class Unpacker {
     if (!clean.startsWith(`${this.strip}/`)) {
       throw new UnsafeArchiveError(name, `it is not under ${this.strip}`);
     }
+    const rest = clean.slice(this.strip.length + 1);
+    const reason = hostile(rest);
+    if (reason) {
+      throw new UnsafeArchiveError(name, reason);
+    }
 
-    return clean.slice(this.strip.length + 1);
+    return rest;
   }
 
   /** parent makes name's directories as mkdir -p does, through no symlink, and answers the path name lands at. */
@@ -198,6 +203,11 @@ class Unpacker {
       return this.dst;
     }
     const parts = name.split("/");
+    const target = path.resolve(this.dst, ...parts);
+    // The check comes before the first mkdir, so a name the platform reads otherwise makes nothing outside dst.
+    if (!inside(this.dst, target)) {
+      throw new UnsafeArchiveError(entry, "it leaves the destination");
+    }
     let at = this.dst;
     for (const part of parts.slice(0, -1)) {
       at = path.join(at, part);
@@ -209,11 +219,6 @@ class Unpacker {
       if (info.isSymbolicLink()) {
         throw new UnsafeArchiveError(entry, "it sits under a symlink, which an unpack never writes through");
       }
-    }
-    const target = path.join(this.dst, ...parts);
-    // A name the platform reads otherwise, as a backslash on Windows, must still land under dst.
-    if (!inside(this.dst, target)) {
-      throw new UnsafeArchiveError(entry, "it leaves the destination");
     }
 
     return target;
@@ -328,12 +333,33 @@ class Unpacker {
   }
 }
 
-/** leaves is the lexical half of the link check: an absolute target, or a .. that climbs past dst from where the link sits. */
-function leaves(name: string, target: string): boolean {
-  if (path.posix.isAbsolute(target)) {
+/** hostile answers why a name under dst is path syntax to some host, or undefined; Windows also reads a backslash or a colon anywhere. */
+export function hostile(name: string, p: path.PlatformPath = path): string | undefined {
+  if (/^[\\/]/.test(name)) {
+    return "an absolute name";
+  }
+  if (/^[A-Za-z]:/.test(name)) {
+    return "a drive letter";
+  }
+  if (name.split(/[\\/]/).includes("..")) {
+    return "a .. component";
+  }
+  if (p.sep === "\\" && name.includes("\\")) {
+    return "a backslash, which Windows reads as a separator";
+  }
+  if (p.sep === "\\" && name.includes(":")) {
+    return "a colon, which Windows reads as a drive or a stream";
+  }
+
+  return undefined;
+}
+
+/** leaves is the lexical half of the link check: a root or a drive, a colon on Windows, or a .. that climbs past dst on either separator. */
+export function leaves(name: string, target: string, p: path.PlatformPath = path): boolean {
+  if (/^([\\/]|[A-Za-z]:)/.test(target) || (p.sep === "\\" && target.includes(":"))) {
     return true;
   }
-  const at = path.posix.join(path.posix.dirname(name), target);
+  const at = path.posix.join(path.posix.dirname(name), target.replaceAll("\\", "/"));
 
   return at === ".." || at.startsWith("../");
 }
@@ -382,10 +408,13 @@ async function linkOf(at: string): Promise<string | undefined> {
   }
 }
 
-function inside(root: string, at: string): boolean {
-  const rel = path.relative(root, at);
+/** inside says whether at resolves to root or under it, through a trailing separator and, on Windows, in either case. */
+export function inside(root: string, at: string, p: path.PlatformPath = path): boolean {
+  const fold = (s: string): string => (p.sep === "\\" ? s.toLowerCase() : s);
+  const base = fold(p.resolve(root));
+  const full = fold(p.resolve(at));
 
-  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  return full === base || full.startsWith(base.endsWith(p.sep) ? base : `${base}${p.sep}`);
 }
 
 async function lstatOf(at: string): Promise<Stats | undefined> {

@@ -6,6 +6,7 @@ import { ConfigurationError } from "./errors.js";
 export const remoteEnv = "SHARD_REMOTE";
 export const apiKeyEnv = "SHARD_API_KEY";
 export const caFileEnv = "SHARD_CA_FILE";
+export const defaultMaxResponseBytes = 64 * 1024 * 1024;
 
 /** plainWarning is the CLI's line for an http remote; Node prints the warning's name, Warning, before it. */
 export const plainWarning = "HTTP does not encrypt this connection. Use it only on localhost or through a trusted encrypted network.";
@@ -18,6 +19,8 @@ export interface ShardOptions {
   apiKey?: string;
   /** A PEM file of the CA that signed the server's certificate, for https only. The default is SHARD_CA_FILE, then the system's CAs. */
   caFile?: string;
+  /** The most bytes one answer read whole may hold, as files.read or files.list; 64 MiB by default. files.download streams a file of any size. */
+  maxResponseBytes?: number;
 }
 
 /** Settings are the resolved options. They hold the key, so nothing prints them. */
@@ -25,6 +28,7 @@ export interface Settings {
   baseUrl: string;
   apiKey: string;
   ca: Buffer | undefined;
+  maxResponseBytes: number;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -32,7 +36,18 @@ type Env = Readonly<Record<string, string | undefined>>;
 export function resolve(options: ShardOptions, env: Env = process.env): Settings {
   const remote = baseUrl(options.remote, env);
 
-  return { baseUrl: remote, apiKey: apiKey(options, env), ca: ca(options.caFile, env, remote) };
+  return { baseUrl: remote, apiKey: apiKey(options, env), ca: ca(options.caFile, env, remote), maxResponseBytes: maxResponseBytes(options.maxResponseBytes) };
+}
+
+function maxResponseBytes(value: number | undefined): number {
+  if (value === undefined) {
+    return defaultMaxResponseBytes;
+  }
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new ConfigurationError("maxResponseBytes must be a whole number of 1 or more");
+  }
+
+  return value;
 }
 
 const example = "as https://shard.example.com";

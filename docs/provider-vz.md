@@ -223,9 +223,19 @@ served port on the gateway pass. A TCP or UDP flow to any other address goes to 
 forwarders, where the daemon's judge rules on it with the same compiled chains that the Linux
 ruleset is built from (SHARD-246). The judge answers as the `egress` chain does. The private floor
 drops first. A sandbox without a policy reaches everything else, and a sandbox with one gets its
-rules in order and the default drop after them. The daemon dials an allowed flow and splices it to
+rules in order and the default drop after them. A name rule on a port other than 80 and 443 matches
+an address the guest resolved through the daemon's resolver, which keeps each answer per sandbox for
+its TTL held between a minute and an hour, as the host's named sets do on Linux. The daemon dials an allowed flow and splices it to
 the guest. It carries a TCP half-close across and ages out a UDP flow after thirty idle seconds. A
-refused flow gets no answer, as a netfilter drop gives none.
+refused flow gets no answer, as a netfilter drop gives none. Every apply of the chains (a policy
+attached, edited or detached, or a sandbox started) has the stack rule again on each flow of a guest
+whose chain changed, as it would rule on a new one, and close the ones now refused with a drop
+record. A guest whose chain stayed the same keeps its flows. A flow that a name rule on a raw port
+allowed through the guest's own lookup is ruled on with the names the guest holds now: once that
+answer has expired, the flow is ruled on by its address alone and cut unless an address rule allows
+it, as a new flow would be, and as the next packet after the Linux cut is. This is the
+conntrack cut of the Linux host. A flow still opening when the chains change is ruled on again as
+it is tracked.
 
 Every drop is written into the sandbox's egress log with the shape of a host drop. The `rule` field
 names the rule that refused a judged flow, and other drops carry a fixed value in it. `private`

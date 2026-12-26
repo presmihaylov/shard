@@ -156,7 +156,10 @@ Nothing outside can open a connection into a sandbox unless `shard port add` for
 A policy is an ordered list of rules. The first rule that matches decides, and the host drops any traffic that no rule allows.
 
 - **The host firewall judges addresses and ports.** That is netfilter on Linux, and the daemon's own network stack on a Mac.
-- **The proxy and the resolver judge names.** A name rule covers only TCP ports 80 and 443, where the proxy reads the name in each request. Many hosts can share one CDN address, and a name rule still opens only its own name.
+- **A policy change reaches open connections.** When a sandbox's rules change, because its policy is attached, edited or detached, the host judges every connection the sandbox already has open again and cuts off the ones the new rules refuse. Connections the new rules still allow carry on.
+- **The proxy and the resolver judge names.** On TCP ports 80 and 443 the proxy reads the name in each request. Many hosts can share one CDN address, and a name rule still opens only its own name.
+- **On any other TCP port, a name rule matches through the sandbox's own lookups.** When shard's resolver answers a sandbox, the host keeps each IPv4 address it returned against that name and that sandbox only, for the answer's TTL held between 1 minute and 1 hour. A new connection to the address is judged by the name, in the order of the rules. An address the sandbox never looked up is judged by address alone. TCP port 53 is refused in a name rule, because the host sends it to the resolver.
+- **A shared address opens only when every name on it is allowed.** If the sandbox resolved an address from two names, an allow by name needs both names to match it, and a deny by name needs only one. A name never opens a private range, an address the host itself refuses, or a range the daemon opened with [`--egress-allow-private`](#opening-a-private-range).
 - **A secret grant opens no host.** The policy must allow a granted host like any other. Under `deny any`, a granted host is denied, and the value never goes in. See [secrets](/docs/security/secrets/).
 
 ## DNS under a policy
@@ -181,6 +184,7 @@ The proxy listens on the bridge gateway, on port `30080` for HTTP and `30443` fo
 - **It refuses local addresses.** It refuses a host that resolves to one of the server's own addresses, to `0.0.0.0/8`, or to a multicast or broadcast address.
 - **It caps each sandbox.** A sandbox can have at most 1024 connections and 1024 requests open at once, and 32 MiB of buffered request data, so one sandbox cannot starve the others.
 - **It never logs a value.** The proxy writes one line to the daemon log for each request, and that line never holds a header value, a body or a secret.
+- **A policy change reaches what it already forwards.** When a sandbox's rules change, the proxy judges each request it still forwards again, a WebSocket or other upgraded connection included, against the address it reached. It closes the ones the new rules refuse and logs one denied decision for each. A connection the new rules allow carries on, and adds nothing to the log. A connection the proxy cannot judge again, because a sandbox record does not read back, also stays up, and the daemon log says so.
 
 ## Names resolve on the host
 
@@ -212,17 +216,22 @@ A sandbox gets one IPv4 address and no IPv6 route. The host drops every IPv6 pac
 
 ## Other firewalls on the host
 
-`ufw` and `firewalld` drop the bridge's traffic by default, so shard lets it through them, as Docker does. Every packet must pass each firewall on the host, so these accepts never weaken a policy: shard's own table still drops what a policy refuses.
+`ufw` and `firewalld` drop the bridge's traffic by default, so shard lets it through them. Every packet must pass each firewall on the host, so these accepts never weaken a policy: shard's own table still drops what a policy refuses. A drop you wrote yourself still applies to sandboxes.
 
 - **iptables, which `ufw` uses.** When `INPUT` or `FORWARD` in the `filter` table holds a rule, or has a policy other than `ACCEPT`, the daemon adds rules with the comment `managed-by-shard`.
 
-  In `INPUT` they accept only the resolver and the proxy ports on the bridge address. In `FORWARD` they accept the traffic out of the bridge and its replies. The daemon checks them every 5 seconds, so rules that a `ufw reload` flushed come back within 5 seconds.
+  In `INPUT` they accept only the resolver and the proxy ports on the bridge address. In `FORWARD` they accept the traffic out of the bridge and its replies. They go after every rule of your own in the chain, so a `DROP` or `REJECT` of yours, in `DOCKER-USER` or from `ufw route deny` for example, stops a sandbox too. The one exception is a rule with no match that drops or rejects every packet, such as `-A FORWARD -j REJECT`. That is the chain's default written as a rule, so shard's rules go just before it, as they go before a default policy of `DROP`.
+
+  The daemon checks them every 5 seconds. Rules that a `ufw reload` flushed come back within 5 seconds. When you append a rule after shard's, shard moves its own behind it within 5 seconds, and until then your rule does not apply to sandboxes; insert it with `iptables -I` to apply it at once. With `ufw` logging on, `ufw` logs a sandbox's new connections as `[UFW BLOCK]` before shard's rules accept them. `ufw route allow in on shard0` keeps routed traffic out of that log.
 - **`firewalld`.** The daemon puts the bridge in a zone named `shard` with the target `ACCEPT`. On `firewalld` 1.0 or later, it also adds a policy named `shard-forwarding` that accepts traffic from that zone to any zone. Both have the description `managed-by-shard` and are permanent, so they come back after a reload.
 
   If a zone `shard` or a policy `shard-forwarding` already exists without that description, the daemon refuses to start a sandbox and changes neither. Rename yours, or remove it if nothing uses it.
 - **No firewall.** When `INPUT` and `FORWARD` hold no rule and accept by default, and `firewalld` does not run, the daemon adds nothing.
+- **nftables.** A ruleset of your own in nftables, such as `/etc/nftables.conf`, judges every packet too, so a drop in it stops a sandbox. shard adds nothing to it.
 
-The daemon never removes these rules, so a daemon restart never cuts off a running sandbox. Uninstall removes them with the bridge, and removes only what carries `managed-by-shard`.
+  `nft flush ruleset`, which a restart of the `nftables` service runs, also deletes shard's tables `inet shard` and `bridge shard`. On a host whose iptables runs on nftables, it deletes the rules of `ufw`, Docker and shard in iptables too. The daemon checks its tables every 5 seconds, loads them again when one is gone or changed, and logs each time it does. If the load fails, it takes the bridge `shard0` down, so no sandbox has network until the tables are back, and it tries again every 5 seconds. For up to 5 seconds after a flush, before the check, sandbox traffic is not judged by shard's tables.
+
+A daemon restart keeps these rules, so it never cuts off a running sandbox. Uninstall removes them with the bridge, and removes only what carries `managed-by-shard`.
 
 ## On a Mac
 

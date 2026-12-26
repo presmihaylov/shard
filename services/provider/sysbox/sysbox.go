@@ -116,6 +116,7 @@ func (p *Provider) Create(ctx context.Context, spec models.SandboxSpec) error {
 		return errors.Join(err, existing.Unmount())
 	}
 
+	b.Userns = Userns
 	if err := b.Mount(spec.RootFS); err != nil {
 		return errors.Join(err, b.Unmount())
 	}
@@ -267,10 +268,12 @@ func (p *Provider) recreate(ctx context.Context, id, dir string, b bundle.Bundle
 	}
 
 	// A cgroup a killed container left behind would carry its counters into the new run.
-	if err := cgroup.Remove(cgroupDir(p.cgroupRoot, id)); err != nil {
+	if err := cgroup.RemoveTree(cgroupDir(p.cgroupRoot, id)); err != nil {
 		return fmt.Errorf("sweep the cgroup of sandbox %s: %w", id, err)
 	}
 
+	// The mount gives the layer its guest owners back, which sysbox-mgr never did if the host went down under the sandbox.
+	b.Userns = Userns
 	if err := b.Mount(rt.RootFS); err != nil {
 		return err
 	}
@@ -467,13 +470,19 @@ func (p *Provider) kill(ctx context.Context, id string) error {
 
 // Remove deletes sysbox-runc's own state. The record and the state directory belong to the repository.
 func (p *Provider) Remove(ctx context.Context, id string) error {
+	return p.ReleaseHost(ctx, id)
+}
+
+// ReleaseHost deletes the container, which has sysbox-mgr chown the upper layer back, and drops the cgroup and the mounts.
+// The layer stays in the image, so a host that goes down after it leaves nothing for the next start to repair.
+func (p *Provider) ReleaseHost(ctx context.Context, id string) error {
 	// --force, because a running sandbox holds the rootfs.
 	if err := p.runner.Delete(ctx, id, true); err != nil {
 		return err
 	}
 
 	// runc drops the cgroup of a sandbox it holds; a killed one leaves it, and its counters, behind.
-	if err := cgroup.Remove(cgroupDir(p.cgroupRoot, id)); err != nil {
+	if err := cgroup.RemoveTree(cgroupDir(p.cgroupRoot, id)); err != nil {
 		return fmt.Errorf("sweep the cgroup of sandbox %s: %w", id, err)
 	}
 
@@ -801,6 +810,19 @@ func (p *Provider) HeldLogs(id string) ([]string, error) {
 	}
 
 	return append([]string{filepath.Join(dir, logFile)}, logs...), nil
+}
+
+// TrimDisk gives the host back the blocks the guest freed on the sandbox's disk.
+func (p *Provider) TrimDisk(id string) error {
+	b, err := p.open(id)
+	if err != nil {
+		return err
+	}
+	if err := b.TrimDisk(); err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // Environment is the bundle: its config.json is the one record of what every process runs with.

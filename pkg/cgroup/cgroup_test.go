@@ -258,3 +258,23 @@ func TestPopulatedWithoutAnEventsFileIsIdle(t *testing.T) {
 		t.Fatalf("Populated with no events file = %v, %v, want false, nil", pop, err)
 	}
 }
+
+func TestRemoveTreeDropsTheEmptyChildCgroupsFirst(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sandbox")
+	if err := os.MkdirAll(filepath.Join(dir, "init.scope", "nested"), 0o750); err != nil {
+		t.Fatalf("make the child cgroups: %v", err)
+	}
+
+	if err := cgroup.RemoveTree(dir); err != nil {
+		t.Fatalf("RemoveTree: %v", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the cgroup is still there: %v", err)
+	}
+}
+
+func TestRemoveTreeOfAGoneCgroupIsDone(t *testing.T) {
+	if err := cgroup.RemoveTree(filepath.Join(t.TempDir(), "nothing")); err != nil {
+		t.Fatalf("RemoveTree on a missing cgroup = %v, want nil", err)
+	}
+}

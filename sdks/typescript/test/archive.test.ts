@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { maxBytes, pack, unpack } from "../src/archive.js";
+import { hostile, inside, leaves, maxBytes, pack, unpack } from "../src/archive.js";
 import { UnsafeArchiveError } from "../src/errors.js";
 import * as tar from "../src/tar.js";
 
@@ -219,6 +219,12 @@ const refusals: Array<[string, Entry[], string, string | RegExp]> = [
   ["an empty name", [{ name: "" }], "", "an empty name"],
   ["an absolute name", [{ name: "/etc/passwd" }], "/etc/passwd", "an absolute name"],
   ["a .. component", [{ name: "top/../../escape" }], "top/../../escape", "a .. component"],
+  ["a .. after a backslash", [{ name: "top/a/..\\..\\evil" }], "top/a/..\\..\\evil", "a .. component"],
+  ["a .. across mixed separators", [{ name: "top/a\\b/..\\..\\c" }], "top/a\\b/..\\..\\c", "a .. component"],
+  ["a drive letter", [{ name: "top/C:\\Windows\\evil" }], "top/C:\\Windows\\evil", "a drive letter"],
+  ["a drive-relative name", [{ name: "top/C:evil" }], "top/C:evil", "a drive letter"],
+  ["a UNC name", [{ name: "top/\\\\server\\share\\evil" }], "top/\\\\server\\share\\evil", "an absolute name"],
+  ["a name rooted by a backslash", [{ name: "top/\\evil" }], "top/\\evil", "an absolute name"],
   ["a name outside the top", [{ name: "other/f" }], "other/f", "it is not under top"],
   ["a name that only shares the top's prefix", [{ name: "topper/f" }], "topper/f", "it is not under top"],
   ["a file at the destination itself", [{ name: "top", data: "x" }], "top", "only a directory can land at the destination itself"],
@@ -228,9 +234,14 @@ const refusals: Array<[string, Entry[], string, string | RegExp]> = [
   ["an unknown type", [{ name: "top/odd", type: "7" }], "top/odd", "the type '7', which an unpack does not make"],
   ["an absolute symlink", [{ name: "top/l", type: tar.typeSymlink, linkname: "/etc" }], "top/l", 'a symlink to "/etc", which leaves the destination'],
   ["a symlink that climbs out", [{ name: "top/a/l", type: tar.typeSymlink, linkname: "../../x" }], "top/a/l", 'a symlink to "../../x", which leaves the destination'],
+  ["a symlink that climbs out by backslashes", [{ name: "top/l", type: tar.typeSymlink, linkname: "..\\..\\x" }], "top/l", /which leaves the destination$/],
+  ["a symlink that climbs out across mixed separators", [{ name: "top/a/l", type: tar.typeSymlink, linkname: "..\\../x" }], "top/a/l", /which leaves the destination$/],
+  ["a symlink to a drive", [{ name: "top/l", type: tar.typeSymlink, linkname: "C:\\Windows" }], "top/l", /which leaves the destination$/],
+  ["a symlink to a UNC share", [{ name: "top/l", type: tar.typeSymlink, linkname: "\\\\server\\share" }], "top/l", /which leaves the destination$/],
   ["a write under a symlink", [{ name: "top/l", type: tar.typeSymlink, linkname: "sub" }, { name: "top/l/f", data: "x" }], "top/l/f", "it sits under a symlink, which an unpack never writes through"],
   ["a hard link to no earlier file", [{ name: "top/h", type: tar.typeHardlink, linkname: "top/missing" }], "top/h", 'a hard link to "top/missing", which is not a file earlier in the archive'],
   ["a hard link outside the top", [{ name: "top/h", type: tar.typeHardlink, linkname: "/etc/passwd" }], "top/h", 'a hard link to "/etc/passwd", which is not a file earlier in the archive'],
+  ["a hard link that climbs by backslashes", [{ name: "top/h", type: tar.typeHardlink, linkname: "top/..\\..\\x" }], "top/h", 'a hard link to "top/..\\\\..\\\\x", which is not a file earlier in the archive'],
   [
     "a hard link to a symlink",
     [
@@ -310,4 +321,78 @@ test("a hard link refuses a name a case-folding filesystem gave to a later file"
     "top/h",
     'a hard link to "top/A", which no longer names the file the archive wrote',
   );
+});
+
+test("a refused Windows name makes nothing, inside the destination or out", async (t) => {
+  const dst = await refused(t, archive({ name: "top/a/b\\..\\..\\..\\evil/f", data: "x" }), "top/a/b\\..\\..\\..\\evil/f", "a .. component");
+  assert.deepEqual(await fs.readdir(dst), []);
+  assert.deepEqual(await fs.readdir(path.dirname(dst)), ["dst"]);
+});
+
+test("a nested folder still unpacks, colons and all where the host allows them", async (t) => {
+  const colon = process.platform === "win32" ? [] : [{ name: "top/a/b/at 10:00.log", data: "c" }];
+  const dst = await unpacked(t, archive({ name: "top/a/", type: tar.typeDir, mode: 0o755 }, { name: "top/a/b/c.txt", data: "deep" }, ...colon, { name: "top/a/l", type: tar.typeSymlink, linkname: "b/../b/c.txt" }));
+  const expected = ["a dir 755", "a/b dir 755", ...(colon.length ? ["a/b/at 10:00.log file 644 c"] : []), "a/b/c.txt file 644 deep", "a/l link b/../b/c.txt"];
+  assert.deepEqual(await tree(dst), expected);
+});
+
+test("Windows reads a backslash or a colon anywhere in a name as path syntax", () => {
+  const cases: Array<[string, string | undefined, string | undefined]> = [
+    ["a/b/c.txt", undefined, undefined],
+    ["a\\b", "a backslash, which Windows reads as a separator", undefined],
+    ["a/b:c", "a colon, which Windows reads as a drive or a stream", undefined],
+    ["a/C:\\x", "a backslash, which Windows reads as a separator", undefined],
+    ["C:x", "a drive letter", "a drive letter"],
+    ["\\\\server\\share", "an absolute name", "an absolute name"],
+    ["a/..\\b", "a .. component", "a .. component"],
+  ];
+  for (const [name, windows, posix] of cases) {
+    assert.equal(hostile(name, path.win32), windows, name);
+    assert.equal(hostile(name, path.posix), posix, name);
+  }
+});
+
+test("inside compares through a trailing separator, and in either case on Windows", () => {
+  const cases: Array<[string, string, boolean]> = [
+    ["C:\\dst", "C:\\dst", true],
+    ["C:\\dst", "C:\\dst\\a\\b", true],
+    ["C:\\dst", "c:\\DST\\a", true],
+    ["C:\\dst\\", "C:\\dst\\a", true],
+    ["C:\\", "C:\\a", true],
+    ["C:\\dst", "C:\\dst-evil\\x", false],
+    ["C:\\dst", "C:\\dst\\..\\evil", false],
+    ["C:\\dst", "C:\\dst\\a\\..\\..\\evil", false],
+    ["C:\\dst", "D:\\dst\\a", false],
+    ["C:\\dst", "\\\\server\\share\\dst\\a", false],
+  ];
+  for (const [root, at, want] of cases) {
+    assert.equal(inside(root, at, path.win32), want, `${root} ${at}`);
+  }
+  assert.equal(inside("/dst", "/dst/a", path.posix), true);
+  assert.equal(inside("/dst", "/DST/a", path.posix), false);
+  assert.equal(inside("/dst", "/dst-evil/a", path.posix), false);
+  assert.equal(inside("/", "/a", path.posix), true);
+});
+
+test("a Windows entry name that slipped the lexical check still resolves outside the destination", () => {
+  for (const name of ["..\\..\\evil", "C:\\evil", "\\\\server\\share\\evil", "a\\..\\..\\evil"]) {
+    assert.equal(inside("C:\\dst", path.win32.resolve("C:\\dst", name), path.win32), false, name);
+  }
+});
+
+test("a symlink target leaves by a backslash climb, a drive or a UNC share, and by a colon on Windows", () => {
+  const cases: Array<[string, string, boolean, boolean]> = [
+    ["a/l", "..\\b", false, false],
+    ["a/l", "..\\..\\x", true, true],
+    ["l", "C:\\Windows", true, true],
+    ["l", "c:x", true, true],
+    ["l", "\\\\server\\share", true, true],
+    ["l", "\\x", true, true],
+    ["l", "ab:c", true, false],
+    ["a/l", "b/c", false, false],
+  ];
+  for (const [name, target, windows, posix] of cases) {
+    assert.equal(leaves(name, target, path.win32), windows, `${name} -> ${target}`);
+    assert.equal(leaves(name, target, path.posix), posix, `${name} -> ${target}`);
+  }
 });

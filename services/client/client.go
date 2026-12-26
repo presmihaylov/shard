@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/term"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -31,7 +32,7 @@ const DefaultRoot = "/var/lib/shard"
 
 // Client talks to one daemon. It is safe for concurrent use.
 type Client struct {
-	// target is the socket path or the host url, which is what an error names.
+	// target is the socket path or the host url with its user info hidden, which is what an error names.
 	target string
 	// dialer is the whole of the transport switch: the unix socket, tcp to an http remote, or tls to an https one.
 	dialer func(ctx context.Context) (net.Conn, error)
@@ -152,11 +153,11 @@ func NewRemote(host, token string, ca []byte) (*Client, error) {
 	}
 
 	address := remoteAddress(parsed)
-	c := &Client{target: host, authority: parsed.Host, token: token, refused: refusedKey(host, "the API key", "check the key"), Timeout: DefaultTimeout}
+	c := &Client{target: Redacted(host), authority: parsed.Host, token: token, refused: refusedKey(host, "the API key", "check the key"), Timeout: DefaultTimeout}
 
 	if parsed.Scheme == "http" {
 		if len(ca) > 0 {
-			return nil, fmt.Errorf("%s applies only to an https remote, and %s is http; use https, or unset %s", CAFileEnv, host, CAFileEnv)
+			return nil, fmt.Errorf("%s applies only to an https remote, and %s is http; use https, or unset %s", CAFileEnv, Redacted(host), CAFileEnv)
 		}
 		c.plain = true
 		c.dialer = func(ctx context.Context) (net.Conn, error) {
@@ -187,10 +188,10 @@ func NewRemote(host, token string, ca []byte) (*Client, error) {
 func parseRemote(host string) (*url.URL, error) {
 	parsed, err := url.Parse(host)
 	if err != nil {
-		return nil, fmt.Errorf("parse the host %q: %w", host, err)
+		return nil, fmt.Errorf("parse the remote %q: %w", Redacted(host), unquoted(err))
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" {
-		return nil, fmt.Errorf("the remote must be an http or https URL, as https://shard.example.com, got %q", host)
+		return nil, fmt.Errorf("the remote must be an http or https URL, as https://shard.example.com, got %q", Redacted(host))
 	}
 
 	return parsed, nil
@@ -210,6 +211,22 @@ func remoteAddress(parsed *url.URL) string {
 
 // Plain says the client speaks http to a remote, so nothing encrypts what it sends.
 func (c *Client) Plain() bool { return c.plain }
+
+// Vet runs check on each connection the client opens, before any byte of a request, the token among them, goes out on it.
+func (c *Client) Vet(check func(ctx context.Context, conn net.Conn) error) {
+	dial := c.dialer
+	c.dialer = func(ctx context.Context) (net.Conn, error) {
+		conn, err := dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := check(ctx, conn); err != nil {
+			return nil, errors.Join(err, conn.Close())
+		}
+
+		return conn, nil
+	}
+}
 
 // Format prints the target alone, whatever the verb, so a client in a log line never shows its token.
 func (c Client) Format(f fmt.State, _ rune) {
@@ -236,12 +253,12 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	var untrusted *tls.CertificateVerificationError
 	if errors.As(err, &untrusted) {
 		hint := fmt.Sprintf("the server certificate is not trusted (%v); for a private certificate authority, set %s to its PEM file", untrusted.Err, CAFileEnv)
-		return nil, &ConnectError{Path: Redacted(c.target), Hint: hint, Err: err, Remote: true}
+		return nil, &ConnectError{Path: c.target, Hint: hint, Err: err, Remote: true}
 	}
 	// Only a remote carries a token.
 	if err != nil && c.token != "" {
 		hint := DialCause(err) + "; check the URL, and that shard serve or the proxy in front of it runs"
-		return nil, &ConnectError{Path: Redacted(c.target), Hint: hint, Err: err, Remote: true}
+		return nil, &ConnectError{Path: c.target, Hint: hint, Err: err, Remote: true}
 	}
 	if err != nil {
 		hint, hintErr := c.hint()
@@ -324,6 +341,19 @@ func (c *Client) Daemon(ctx context.Context) (api.Daemon, error) {
 	return out, nil
 }
 
+// ParkBound outwaits the daemon's whole park, which sandbox.DefaultParkBudget bounds.
+const ParkBound = sandbox.DefaultParkBudget + 20*time.Second
+
+// Park has the daemon stop every running sandbox for a host shutdown, and answers what it did to each.
+func (c *Client) Park(ctx context.Context) (sandbox.ParkResult, error) {
+	var out sandbox.ParkResult
+	if err := c.call(ctx, http.MethodPost, "/v0/daemon/park", nil, &out, ParkBound); err != nil {
+		return sandbox.ParkResult{}, err
+	}
+
+	return out, nil
+}
+
 // ListSandboxes answers the public records, and names the ones the daemon could not read.
 func (c *Client) ListSandboxes(ctx context.Context, all bool) (ListResult, error) {
 	path := "/v0/sandboxes"
@@ -400,9 +430,33 @@ func (c *Client) GrantSecret(ctx context.Context, ref, name string, req sandbox.
 	return c.grant(ctx, http.MethodPost, ref, name, req)
 }
 
-// UngrantSecret takes the placeholder back, and leaves the proxy CA the grant planted.
+// UngrantSecret takes a grant's placeholder back, or a secret the sandbox owns with its value, and leaves the proxy CA.
 func (c *Client) UngrantSecret(ctx context.Context, ref, name string) (Sandbox, error) {
 	return c.grant(ctx, http.MethodDelete, ref, name, nil)
+}
+
+// SetSandboxSecret sets or rotates a secret the sandbox owns; this and a create are the calls that carry its value, and the answer never does.
+func (c *Client) SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (SecretInfo, error) {
+	path := "/v0/sandboxes/" + url.PathEscape(ref) + "/secrets/" + url.PathEscape(name)
+
+	var out SecretInfo
+	if err := c.call(ctx, http.MethodPut, path, req, &out, c.Timeout); err != nil {
+		return SecretInfo{}, missing(ref, err)
+	}
+
+	return out, nil
+}
+
+// SandboxSecrets lists every secret a sandbox holds, its own and its grants, never with a value.
+func (c *Client) SandboxSecrets(ctx context.Context, ref string) ([]SecretInfo, error) {
+	var out struct {
+		Secrets []SecretInfo `json:"secrets"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/v0/sandboxes/"+url.PathEscape(ref)+"/secrets", nil, &out, c.Timeout); err != nil {
+		return nil, missing(ref, err)
+	}
+
+	return out.Secrets, nil
 }
 
 // AttachPolicy gives a created or stopped sandbox the policy the host enforces from its next start.
@@ -634,7 +688,7 @@ func (c *Client) decodeError(status int, body []byte) error {
 		return &APIError{Status: status, Code: models.CodeInternal, Message: fmt.Sprintf("the daemon answered %d: %q", status, body)}
 	}
 
-	return &APIError{Status: status, Code: answer.Error.Code, Message: answer.Error.Message, Holders: answer.Error.Holders, ExitCode: answer.Error.ExitCode}
+	return &APIError{Status: status, Code: answer.Error.Code, Message: term.Escape(answer.Error.Message), Holders: answer.Error.Holders, ExitCode: answer.Error.ExitCode}
 }
 
 // EgressLog prints one decision per line, oldest first, as the daemon merged the proxy's and the host's, and says on errOut when the daemon left older ones out.

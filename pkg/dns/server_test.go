@@ -29,16 +29,16 @@ type fakeDirector struct {
 	asked []Question
 }
 
-func (d *fakeDirector) Resolve(_ context.Context, q Question) (bool, error) {
+func (d *fakeDirector) Resolve(_ context.Context, q Question) (Ruling, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.asked = append(d.asked, q)
 	if d.err != nil {
-		return false, d.err
+		return Ruling{}, d.err
 	}
 
-	return slices.Contains(d.allowed, q.Name), nil
+	return Ruling{Allowed: slices.Contains(d.allowed, q.Name), Asker: "asker-" + q.Source.String()}, nil
 }
 
 func (d *fakeDirector) questions() []Question {
@@ -250,13 +250,22 @@ func serve(t *testing.T, director Director, upstreams ...netip.AddrPort) resolve
 func serveOn(t *testing.T, director Director, tcp net.Listener, upstreams ...netip.AddrPort) resolver {
 	t.Helper()
 
+	return serveConfig(t, Config{Upstreams: upstreams, Director: director}, tcp)
+}
+
+// serveConfig serves cfg on loopback, with the address and the log every test shares.
+func serveConfig(t *testing.T, cfg Config, tcp net.Listener) resolver {
+	t.Helper()
+
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	sink := &syncBuffer{}
-	server, err := New(Config{Address: netip.MustParseAddr("127.0.0.1"), Upstreams: upstreams, Director: director, Log: log.New(sink, "", 0)})
+	cfg.Address = netip.MustParseAddr("127.0.0.1")
+	cfg.Log = log.New(sink, "", 0)
+	server, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,16 +367,16 @@ type stallingDirector struct {
 	release chan struct{}
 }
 
-func (d *stallingDirector) Resolve(ctx context.Context, q Question) (bool, error) {
+func (d *stallingDirector) Resolve(ctx context.Context, q Question) (Ruling, error) {
 	if q.Source != d.stalled {
-		return true, nil
+		return Ruling{Allowed: true}, nil
 	}
 
 	select {
 	case <-d.release:
-		return true, nil
+		return Ruling{Allowed: true}, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return Ruling{}, ctx.Err()
 	}
 }
 
@@ -769,4 +778,195 @@ func TestNewRefusesAConfigWithAPieceMissing(t *testing.T) {
 			t.Errorf("%s: New accepted the config", name)
 		}
 	}
+}
+
+// fakeObserver keeps what it was told, and fails when told to.
+type fakeObserver struct {
+	mu     sync.Mutex
+	err    error
+	heard  []Question
+	askers []string
+	addrs  [][]Answer
+}
+
+func (o *fakeObserver) Answered(_ context.Context, asker string, q Question, answers []Answer) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.heard = append(o.heard, q)
+	o.askers = append(o.askers, asker)
+	o.addrs = append(o.addrs, answers)
+
+	return o.err
+}
+
+func serveObserved(t *testing.T, observer Observer, upstream netip.AddrPort) resolver {
+	t.Helper()
+
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return serveConfig(t, Config{Upstreams: []netip.AddrPort{upstream}, Director: &fakeDirector{allowed: []string{"api.example.com"}}, Observer: observer}, tcp)
+}
+
+// The observer hears the asker, the canonical name and each address with its TTL, and the guest still gets the upstream's answer.
+func TestAnObserverHearsEachAllowedAnswer(t *testing.T) {
+	upstream := newUpstream(t)
+	observer := &fakeObserver{}
+	r := serveObserved(t, observer, upstream.addr)
+
+	got := parse(t, askUDP(t, r.udp, question(t, 9, "API.example.com."), 2*time.Second))
+	if got.header.RCode != dnsmessage.RCodeSuccess || len(got.answers) != 1 {
+		t.Fatalf("answer = %+v", got)
+	}
+	parse(t, askUDP(t, r.udp, question(t, 10, "evil.example.net."), 2*time.Second))
+
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	want := []Question{{Source: netip.MustParseAddr("127.0.0.1"), Name: "api.example.com"}}
+	if !slices.Equal(observer.heard, want) {
+		t.Errorf("the observer heard %v, want only the allowed %v", observer.heard, want)
+	}
+	// The observer keys the answer on whom the director judged, not on whoever holds the source when the answer lands.
+	if !slices.Equal(observer.askers, []string{"asker-127.0.0.1"}) {
+		t.Errorf("the observer heard askers %v, want the director's", observer.askers)
+	}
+	if len(observer.addrs) != 1 || !slices.Equal(observer.addrs[0], []Answer{{Addr: netip.AddrFrom4(answerAddr), TTL: time.Minute}}) {
+		t.Errorf("the observer got %v", observer.addrs)
+	}
+}
+
+// An answer the observer could not keep is never handed on, so the guest never holds an address its rules cannot match yet.
+func TestAnObserverFaultIsAServerFailure(t *testing.T) {
+	upstream := newUpstream(t)
+	r := serveObserved(t, &fakeObserver{err: errors.New("nft is gone")}, upstream.addr)
+
+	got := parse(t, askUDP(t, r.udp, question(t, 11, "api.example.com."), 2*time.Second))
+	if got.header.RCode != dnsmessage.RCodeServerFailure || len(got.answers) != 0 {
+		t.Errorf("answer = %+v, want SERVFAIL and no address", got)
+	}
+	if logged := r.log.String(); !strings.Contains(logged, "nft is gone") || strings.Contains(logged, "api.example.com") {
+		t.Errorf("the log says %q", logged)
+	}
+}
+
+// The addresses of an answer are the A records of the name asked and of the CNAMEs it leads to, and nothing an upstream added beside them.
+func TestAnAnswersAddressesFollowItsCNAMEs(t *testing.T) {
+	name := dnsmessage.MustNewName("db.example.com.")
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{Response: true})
+	inet := func(owner string, ttl uint32, kind dnsmessage.Type) dnsmessage.ResourceHeader {
+		return dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Type: kind, Class: dnsmessage.ClassINET, TTL: ttl}
+	}
+	if err := errors.Join(
+		b.StartQuestions(),
+		b.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}),
+		b.StartAnswers(),
+		b.CNAMEResource(inet("DB.example.com.", 300, dnsmessage.TypeCNAME), dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("pool.example.net.")}),
+		b.CNAMEResource(inet("pool.example.net.", 300, dnsmessage.TypeCNAME), dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("edge.example.org.")}),
+		b.AResource(inet("edge.example.org.", 20, dnsmessage.TypeA), dnsmessage.AResource{A: [4]byte{203, 0, 113, 10}}),
+		b.AAAAResource(inet("edge.example.org.", 20, dnsmessage.TypeAAAA), dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 0x01, 0x0d, 0xb8}}),
+		b.AResource(inet("unrelated.example.com.", 20, dnsmessage.TypeA), dnsmessage.AResource{A: [4]byte{198, 51, 100, 1}}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := b.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := addresses(msg, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Answer{{Addr: netip.MustParseAddr("203.0.113.10"), TTL: 20 * time.Second}}; !slices.Equal(got, want) {
+		t.Errorf("addresses = %v, want %v", got, want)
+	}
+
+	failed := message(t, dnsmessage.Header{Response: true, RCode: dnsmessage.RCodeNameError}, "db.example.com.")
+	if got, err := addresses(failed, name); err != nil || got != nil {
+		t.Errorf("an NXDOMAIN gave %v, %v, want nothing", got, err)
+	}
+}
+
+// An address lives no longer than the shortest CNAME on its path, which is when the guest's cache asks again.
+func TestAnAnswersAddressesKeepTheShortestTTLOnTheirPath(t *testing.T) {
+	name := dnsmessage.MustNewName("db.example.com.")
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{Response: true})
+	inet := func(owner string, ttl uint32, kind dnsmessage.Type) dnsmessage.ResourceHeader {
+		return dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(owner), Type: kind, Class: dnsmessage.ClassINET, TTL: ttl}
+	}
+	if err := errors.Join(
+		b.StartQuestions(),
+		b.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}),
+		b.StartAnswers(),
+		b.CNAMEResource(inet("db.example.com.", 3600, dnsmessage.TypeCNAME), dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("pool.example.net.")}),
+		b.CNAMEResource(inet("pool.example.net.", 60, dnsmessage.TypeCNAME), dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("edge.example.org.")}),
+		b.AResource(inet("edge.example.org.", 3600, dnsmessage.TypeA), dnsmessage.AResource{A: [4]byte{203, 0, 113, 10}}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := b.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := addresses(msg, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []Answer{{Addr: netip.MustParseAddr("203.0.113.10"), TTL: time.Minute}}; !slices.Equal(got, want) {
+		t.Errorf("addresses = %v, want %v", got, want)
+	}
+}
+
+// Sources past the per-source bound still share one descriptor budget: past maxTCPConns idle connections, the next is closed at accept until one ends.
+func TestTCPConnectionsAreBoundedOverEverySource(t *testing.T) {
+	upstream := newUpstream(t)
+	ln := newPipeListener()
+	serveOn(t, &fakeDirector{allowed: []string{"api.example.com"}}, ln, upstream.addr)
+
+	var held []net.Conn
+	for source := range maxTCPConns / maxPerSource {
+		for range maxPerSource {
+			conn := ln.dial(t, netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 88, byte(source >> 8), byte(source)}), 4000).String())
+			defer conn.Close()
+			held = append(held, conn)
+		}
+	}
+
+	over := ln.dial(t, "10.89.0.2:4000")
+	defer over.Close()
+	if _, err := over.Write(framed(question(t, 500, "api.example.com."))); err == nil {
+		t.Fatalf("a connection past %d over every source was read, want it closed at accept", maxTCPConns)
+	}
+
+	if err := held[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		late := ln.dial(t, "10.89.0.3:4000")
+		answer, err := askErr(late, question(t, 501, "api.example.com."))
+		closeErr := late.Close()
+		if err == nil && closeErr == nil && parse(t, answer).header.RCode == dnsmessage.RCodeSuccess {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no connection was admitted after one of %d closed: %v", maxTCPConns, errors.Join(err, closeErr))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// askErr asks one framed question and answers what came back, or why nothing did.
+func askErr(conn net.Conn, q []byte) ([]byte, error) {
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(framed(q)); err != nil {
+		return nil, err
+	}
+
+	return readFramed(conn)
 }

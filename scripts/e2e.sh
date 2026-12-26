@@ -33,6 +33,8 @@ export PATH="${PATH}:/usr/sbin:/sbin"
 PREFIX=${PREFIX:-/usr/local/bin}
 SHARD_ROOT=${SHARD_ROOT:-/var/lib/shard-e2e}
 IMAGE=${IMAGE:-alpine:3.20}
+# FILL_MIB is what the trim steps write and delete; the playground proof runs it at 5120.
+FILL_MIB=${FILL_MIB:-256}
 PROVIDER=${PROVIDER:-gvisor}
 # Where the daemon pins each sandbox's user namespace on sysbox (pkg/netns.UsernsRunDir).
 USERNS_DIR=/var/run/shard/userns
@@ -280,6 +282,91 @@ basic_of() {
 # basic is the digest of the Basic header for the user api and one password, as the proxy re-encodes it.
 basic() { seen "Basic $(printf 'api:%s' "$1" | base64 | tr -d '\n')"; }
 
+# owned_auth prints the digest the echo saw for a Bearer header of what the guest expands from $2.
+owned_auth() {
+	local id="$1" token="$2" host="${3:-${ECHO_HOST}}" got line
+	got=$(shard exec "${id}" /bin/sh -c "wget -q -O - --header \"Authorization: Bearer ${token}\" https://${host}/") ||
+		fail "the request from ${id} to ${host} failed"
+	line=$(grep '^authorization=' <<<"${got}") || fail "the echo saw no authorization header: ${got}"
+	printf '%s' "${line#authorization=}"
+}
+
+# owned_spec is the --sandbox-secrets array of one secret E2E_OWNED, in $E2E_OWNED_KEY, with the value $1.
+owned_spec() {
+	printf '[{"name":"E2E_OWNED","value":"%s","destinations":["%s"],"placeholder":"%s","env":"E2E_OWNED_KEY"}]' "$1" "${ECHO_HOST}" "${OWN_PLACEHOLDER}"
+}
+
+# owned_steps proves the secrets a sandbox owns (SHARD-818) on every provider, and pause, resume and fork on gvisor.
+owned_steps() {
+	local a b id value_a value_b rotated live live_value fork code
+	step "two sandboxes own a secret of one name and one placeholder (SHARD-818)"
+	OWN_PLACEHOLDER="sys_shardph_e2e_owned"
+	value_a="e2e-owned-a-$$-$(date +%s)"
+	value_b="e2e-owned-b-$$-$(date +%s)"
+	a=$(owned_spec "${value_a}" | shard create --sandbox-secrets - "${IMAGE}")
+	b=$(owned_spec "${value_b}" | shard create --sandbox-secrets - "${IMAGE}")
+	for id in "${a}" "${b}"; do
+		expect_exec_in "${id}" "${OWN_PLACEHOLDER}" "sandbox ${id} holds the shared placeholder" /bin/sh -c 'echo "$E2E_OWNED_KEY"'
+	done
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${value_a}")" "the proxy puts sandbox A's own value in"
+	expect "$(owned_auth "${b}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${value_b}")" "the proxy puts sandbox B's own value in, never A's"
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY' "${OTHER_HOST}")" "$(seen "Bearer ${OWN_PLACEHOLDER}")" "a host off the destinations gets the placeholder"
+	grep -qF -- "${value_a}" <<<"$(shard exec "${a}" /bin/sh -c env)" && fail "the guest's environment holds the value"
+	say "the value is not in the guest's environment"
+	expect "$(stat -c '%a' "${SHARD_ROOT}/sandbox-secrets/${a}")" "600" "the sandbox's secret file is mode 0600"
+	absent "the value outside the sandbox's secret file" "$(grep -rlI --exclude-dir=sandbox-secrets -- "${value_a}" "${SHARD_ROOT}" "${DAEMON_LOG}" 2>/dev/null || true)"
+	holds '"owner": "sandbox"' shard secret list --sandbox "${a}" --format json || fail "secret list --sandbox does not list the owned secret"
+	holds "${value_a}" shard secret list --sandbox "${a}" --format json && fail "secret list --sandbox printed the value"
+	say "secret list --sandbox names the secret and holds no value"
+
+	step "rotate the value, and add and remove a no_env secret, on the running sandbox"
+	rotated="e2e-owned-rotated-$$-$(date +%s)"
+	printf '%s' "${rotated}" | shard secret set --sandbox "${a}" E2E_OWNED >/dev/null
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "the next request carries the rotated value, with no restart"
+	expect_exec_in "${a}" "${OWN_PLACEHOLDER}" "the rotation keeps the placeholder" /bin/sh -c 'echo "$E2E_OWNED_KEY"'
+	live="sys_shardph_e2e_live"
+	live_value="e2e-owned-live-$$-$(date +%s)"
+	printf '%s' "${live_value}" | shard secret set --sandbox "${a}" --dest "${ECHO_HOST}" --placeholder "${live}" --no-env E2E_LIVE >/dev/null
+	expect "$(owned_auth "${a}" "${live}")" "$(seen "Bearer ${live_value}")" "a no_env secret set on the running sandbox is swapped in at once"
+	code=0
+	printf '%s' "${live_value}" | shard secret set --sandbox "${a}" --dest "${ECHO_HOST}" E2E_LATE >/dev/null 2>&1 || code=$?
+	[ "${code}" != "0" ] || fail "a running sandbox took a new secret with a variable"
+	say "a new secret with a variable is refused on the running sandbox"
+	shard secret remove --sandbox "${a}" E2E_LIVE >/dev/null
+	expect "$(owned_auth "${a}" "${live}")" "$(seen "Bearer ${live}")" "a removed no_env secret is no longer swapped in"
+
+	step "the owned secret survives a stop and a start"
+	shard stop "${a}" >/dev/null
+	shard start "${a}" >/dev/null
+	expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "after a stop and a start the proxy puts the rotated value in"
+
+	case "${PROVIDER}" in
+	gvisor)
+		step "the owned secret survives a pause and a resume, and a fork copies it"
+		shard pause "${a}" >/dev/null
+		shard resume "${a}" >/dev/null
+		expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "after a pause and a resume the proxy puts the rotated value in"
+		fork=$(shard fork "${a}")
+		expect "$(owned_auth "${fork}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "the fork holds a copy of the secret"
+		shard remove --force "${fork}" >/dev/null
+
+		step "the owned secret survives the cold start a refused resume falls back to"
+		# A resume the host refuses says to stop the paused sandbox and start it, which boots it from its disk.
+		shard pause "${a}" >/dev/null
+		shard stop "${a}" >/dev/null
+		shard start "${a}" >/dev/null
+		expect "$(owned_auth "${a}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${rotated}")" "after the cold start the proxy puts the rotated value in"
+		;;
+	esac
+
+	step "the owned secret goes with its sandbox"
+	shard remove --force "${a}" >/dev/null
+	absent "the secret file of the removed sandbox" "$([ -e "${SHARD_ROOT}/sandbox-secrets/${a}" ] && echo "${SHARD_ROOT}/sandbox-secrets/${a}" || true)"
+	expect "$(owned_auth "${b}" '$E2E_OWNED_KEY')" "$(seen "Bearer ${value_b}")" "the other sandbox keeps its own value"
+	shard remove --force "${b}" >/dev/null
+	absent "an owned secret file" "$(ls -A "${SHARD_ROOT}/sandbox-secrets" 2>/dev/null || true)"
+}
+
 # expect_env_clean greps the guest's environment on the host: the value in an exec's argv would land in guest memory.
 expect_env_clean() {
 	local env
@@ -346,6 +433,40 @@ resume_it() { shard resume "${ID}" >/dev/null; }
 fork_it() { FORK_ID=$(shard fork --name e2e-fork "${ID}"); }
 snapshot_it() { SNAPSHOT_ID=$(shard snapshot create --name e2e-snapshot "${ID}" | tail -n 1); }
 seed_it() { SEEDED_IDS="${SEEDED_IDS} $(shard create --name "$1" --secret E2E_TOKEN --policy e2e-policy --snapshot "${SNAPSHOT_ID}")"; }
+
+# held_mib is what the host spends on a file in MiB: its allocated blocks, never its apparent size.
+held_mib() { echo $(($(stat -c '%b * %B' "$1") / 1048576)); }
+
+# disk_options prints the ext4 options of a sandbox's disk mount, the field after the source in mountinfo.
+disk_options() {
+	awk -v point="${SHARD_ROOT}/sandboxes/$1/disk" '$5 == point { for (i = 7; i <= NF; i++) if ($i == "-") { print $(i + 3); exit } }' /proc/self/mountinfo
+}
+
+# discarding answers whether a sandbox's disk is mounted with discard.
+discarding() { case ",$(disk_options "$1")," in *,discard,*) return 0 ;; *) return 1 ;; esac }
+
+# expect_trim writes FILL_MIB in the sandbox, deletes it, and proves the host file gives the blocks back (SHARD-816).
+expect_trim() {
+	local when="$1" image="${SHARD_ROOT}/sandboxes/${ID}/disk.img" before filled after
+
+	before=$(held_mib "${image}")
+	shard exec "${ID}" /bin/sh -c "dd if=/dev/urandom of=/root/fill bs=1M count=${FILL_MIB} 2>/dev/null && sync" ||
+		fail "the ${FILL_MIB} MiB write ${when} failed"
+	filled=$(held_mib "${image}")
+	[ "${filled}" -ge $((before + FILL_MIB * 3 / 4)) ] ||
+		fail "the host holds ${filled} MiB of the disk after a ${FILL_MIB} MiB write ${when}, from ${before} MiB: the write never reached it"
+
+	shard exec "${ID}" /bin/sh -c 'rm /root/fill && sync' || fail "the delete ${when} failed"
+	# ext4 discards what a transaction freed when it commits, every 5 s, so allow a few commits.
+	for _ in $(seq 1 30); do
+		after=$(held_mib "${image}")
+		[ "${after}" -le $((before + FILL_MIB / 4)) ] && break
+		sleep 1
+	done
+	[ "${after}" -le $((before + FILL_MIB / 4)) ] ||
+		fail "the host still holds ${after} MiB of the disk 30 s after the delete ${when}, from ${before} MiB before a ${FILL_MIB} MiB write"
+	say "${when}: the host held ${before} MiB of the disk, ${filled} MiB after a ${FILL_MIB} MiB write, ${after} MiB after the delete"
+}
 
 # rss_kib reads the resident set of a host process, which for a sandbox is the sentry and its guest memory.
 rss_kib() { ps -o rss= -p "$1" 2>/dev/null | tr -d ' ' || true; }
@@ -1114,8 +1235,8 @@ shard policy create --allow suffix:example.com --allow '*.example.com' e2e-web >
 shard policy remove e2e-web >/dev/null
 say "policy create accepts a suffix rule and a wildcard rule, which the proxy matches"
 CODE=0
-shard policy create --allow 'api.example.com tcp:22' e2e-bad >/dev/null 2>&1 || CODE=$?
-[ "${CODE}" != "0" ] || fail "policy create accepted a domain rule on a raw port"
+shard policy create --allow 'api.example.com udp:5432' e2e-bad >/dev/null 2>&1 || CODE=$?
+[ "${CODE}" != "0" ] || fail "policy create accepted a domain rule on udp"
 CODE=0
 shard policy create --allow 'api*.example.com' e2e-bad >/dev/null 2>&1 || CODE=$?
 [ "${CODE}" != "0" ] || fail "policy create accepted a wildcard inside a label"
@@ -1125,7 +1246,7 @@ shard policy create --allow 'domain:api.example.com' e2e-bad >/dev/null 2>&1 || 
 CODE=0
 shard policy create --allow private e2e-bad >/dev/null 2>&1 || CODE=$?
 [ "${CODE}" != "0" ] || fail "policy create accepted a rule naming the private ranges"
-say "policy create refuses a raw-port name rule, an in-label wildcard, the old spelling and private"
+say "policy create refuses a name rule on udp, an in-label wildcard, the old spelling and private"
 
 step "create a sandbox and run a process in it"
 ID=$(shard create --secret E2E_TOKEN --secret E2E_SHAPED --policy e2e-policy "${IMAGE}")
@@ -1172,7 +1293,18 @@ say "an exec runs /bin/sleep 313 in the guest"
 stop_daemon || fail "the socket ${SOCKET} outlived the daemon"
 kill -0 "${SANDBOX_PID}" 2>/dev/null || fail "the sandbox process ${SANDBOX_PID} died with the daemon"
 say "the daemon is down and the sandbox process ${SANDBOX_PID} is still up"
+# An older daemon mounted the disk without discard, and the next one turns it on while the sandbox runs (SHARD-816).
+mount -o remount,nodiscard "${SHARD_ROOT}/sandboxes/${ID}/disk" || fail "the disk of ${ID} did not remount without discard"
+discarding "${ID}" && fail "the disk of ${ID} still carries discard after the remount: $(disk_options "${ID}")"
+say "the disk is mounted without discard, as a daemon before SHARD-816 left it"
 start_daemon || fail "the daemon did not come up"
+for _ in $(seq 1 100); do
+	discarding "${ID}" && break
+	sleep 0.1
+done
+discarding "${ID}" || fail "the daemon start left the disk of ${ID} without discard: $(disk_options "${ID}")"
+kill -0 "${SANDBOX_PID}" 2>/dev/null || fail "the sandbox process ${SANDBOX_PID} died while the daemon turned discard on"
+say "the daemon start turned discard back on, and the sandbox process ${SANDBOX_PID} kept running"
 [ "$(listed_state "${ID}")" = "running" ] || fail "shard list does not list ${ID} running after the daemon restart"
 # The guest still runs the process, so the daemon start leaves it be and its restarts stay 0.
 expect "$(ps_of "${ID}" e2e)" "running 0 - unless-stopped" "the process outlived the daemon restart, and nothing started it again"
@@ -1683,6 +1815,9 @@ say "curl -N on egress-log?follow=true prints one JSON record per line as it lan
 step "write a file into the writable layer"
 expect_exec "kept" "the file is in the image layer, which a start after a stop must keep" \
 	/bin/sh -c 'echo kept > /root/kept; cat /root/kept'
+
+step "give the host back what the sandbox deletes"
+expect_trim "on the first boot"
 
 step "prove the cgroup sits under the shard parent"
 [ -d "/sys/fs/cgroup/shard/${ID}" ] || fail "there is no cgroup at /sys/fs/cgroup/shard/${ID}"
@@ -2523,6 +2658,7 @@ done
 say "the process ran again from the beginning"
 
 expect_exec "kept" "the file written before the stop is there after the start" /bin/cat /root/kept
+expect_trim "after the start"
 [ -d "/sys/fs/cgroup/shard/${ID}" ] || fail "the started sandbox has no cgroup under the shard parent"
 # gVisor took the address at the first create, so this proves the start built the netns again.
 expect_network "after the start"
@@ -2567,6 +2703,8 @@ holds '"E2E_TOKEN"' shard inspect "${GRANT_ID}" && fail "inspect still names the
 shard start "${GRANT_ID}" >/dev/null
 expect_exec_in "${GRANT_ID}" "" "the guest holds no placeholder after the ungrant" /bin/sh -c 'echo "$E2E_TOKEN"'
 say "ungrant took the grant and the placeholder back"
+
+owned_steps
 
 step "attach a policy to a sandbox that was created without one"
 # The sandbox holds neither a policy nor a secret here, so nothing fronts it and the attach is what does.
@@ -2700,4 +2838,4 @@ gvisor) CHECKPOINT_STEPS="pause, fork, resume" ;;
 sysbox) CHECKPOINT_STEPS="refused pause, resume and fork, docker build inside" ;;
 runc) CHECKPOINT_STEPS="refused pause, resume and fork" ;;
 esac
-echo "e2e PASSED on ${PROVIDER}: install, daemon up, version, what the host picks, create, run, ps, daemon restart, autostart, logs, proxy, exec, exec again, the tcp front, the disk bound, ${CHECKPOINT_STEPS}, stop, inspect, start, grant, ungrant, remove, attach, detach, prune, daemon down, and a clean host"
+echo "e2e PASSED on ${PROVIDER}: install, daemon up, version, what the host picks, create, run, ps, daemon restart, autostart, logs, proxy, exec, exec again, the tcp front, the disk bound, ${CHECKPOINT_STEPS}, stop, inspect, start, grant, ungrant, sandbox-owned secrets, remove, attach, detach, prune, daemon down, and a clean host"

@@ -179,7 +179,33 @@ Clients on the same tailnet use `https://<host>.<tailnet>.ts.net`.
 	</TabItem>
 </Tabs>
 
-`shard serve` sees every client as one source: the proxy. It holds at most 32 connections from one source that have not yet shown a valid token, so all clients share this limit. Rate-limit floods at the proxy.
+`shard serve` holds at most 32 connections from one client that have not yet sent a valid token. Behind a proxy, every client has the proxy's address, so all clients share those 32. To give each client its own limit, make the proxy send a PROXY protocol header, and name the address it connects from with `--trusted-proxy`. In Caddy 2.9 or later:
+
+```text
+shard.example.com {
+	reverse_proxy 127.0.0.1:7850 {
+		flush_interval -1
+		transport http {
+			proxy_protocol v2
+			local_address 127.0.0.2
+		}
+	}
+}
+```
+
+Then run `sudo systemctl edit shard-serve`, add these lines, and run `sudo systemctl restart shard-serve`:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/shard --root /var/lib/shard serve --signing-key-file /etc/shard/serve.secret --listen 127.0.0.1:7850 --trusted-proxy 127.0.0.2
+```
+
+- **Every connection from a trusted address must open with a PROXY header,** and a direct request from that address gets `400`. Caddy connects from `127.0.0.2`, so `curl`, an SSH tunnel and the API check of `shard setup` still connect directly from `127.0.0.1`.
+- **Behind Cloudflare,** Caddy puts the address of Cloudflare's edge in the header unless it trusts Cloudflare's ranges and reads `CF-Connecting-IP`. Set `trusted_proxies` and `client_ip_headers CF-Connecting-IP` in Caddy's global `servers` options.
+- **The Cloudflare Tunnel and Tailscale Serve setups above send no PROXY header.** They pass a request on only once its head is whole, so an idle connection holds none of the 32, but a flood of requests still can. Rate-limit floods at the proxy.
+
+A connection with a valid token leaves that limit, since a `logs -f` or an exec holds one open for long. One token holds at most 1024 open connections, and all tokens together at most 4096, fewer when the file descriptor limit is low. A connection past either cap gets `429 connection_limit`. Set `--max-connections-per-token` and `--max-connections` on `shard serve` to change them.
 
 ## 4. Mint a token
 

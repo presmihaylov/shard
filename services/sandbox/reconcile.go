@@ -257,6 +257,10 @@ func (s *Service) failDropped(ctx context.Context, sb models.Sandbox, status mod
 			return fmt.Errorf("tear down sandbox %s, a fork the daemon dropped: %w", sb.ID, err)
 		}
 	}
+	// The teardown that drops the values never ran, and no live copy is left to send their placeholders.
+	if err := s.cfg.Owned.Drop(sb.ID); err != nil {
+		return fmt.Errorf("drop the secrets of sandbox %s, %s: %w", sb.ID, dropped, err)
+	}
 
 	err := s.cfg.Repo.Update(sb.ID, func(rec *models.Sandbox) error {
 		rec.State = models.StateFailed

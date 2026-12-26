@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -110,6 +111,17 @@ func runChild(spec string) int {
 		return atoi(arg)
 	case "say":
 		fmt.Println(arg)
+		return 0
+	case "dial":
+		// A caller that connects to the unix socket ARG and exits at once, leaving PID 1 a peer that is gone.
+		conn, err := net.Dial("unix", arg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "dial:", err)
+			return 2
+		}
+		if err := conn.Close(); err != nil {
+			return 2
+		}
 		return 0
 	case "pwd":
 		dir, err := os.Getwd()

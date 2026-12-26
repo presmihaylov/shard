@@ -40,6 +40,29 @@ func (b Bundle) lockDisk() func() {
 
 	lock.Lock()
 
+	return b.unlockDisk(lock)
+}
+
+// tryLockDisk is lockDisk for work that can wait for its next pass: it answers false at once while another holder has the disk.
+func (b Bundle) tryLockDisk() (func(), bool) {
+	diskLocks.Lock()
+	defer diskLocks.Unlock()
+
+	lock, ok := diskLocks.byImage[b.Image]
+	if !ok {
+		lock = &diskLock{}
+		diskLocks.byImage[b.Image] = lock
+	}
+	if !lock.TryLock() {
+		return nil, false
+	}
+	lock.users++
+
+	return b.unlockDisk(lock), true
+}
+
+// unlockDisk is the release of a held lock: the entry leaves the table with its last holder or waiter.
+func (b Bundle) unlockDisk(lock *diskLock) func() {
 	return func() {
 		lock.Unlock()
 		diskLocks.Lock()

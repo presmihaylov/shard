@@ -5,14 +5,14 @@ from ._async._files import AsyncFiles
 from ._async._follow import AsyncFollow
 from ._async._process import AsyncProcess, AsyncProcesses
 from ._async._sandbox import AsyncCommands, AsyncPorts, AsyncSandbox
-from ._async._shard import AsyncPolicies, AsyncSecrets, AsyncShard, AsyncSnapshots
+from ._async._shard import AsyncPolicies, AsyncSandboxSecrets, AsyncSecrets, AsyncShard, AsyncSnapshots
 from ._capture import DEFAULT_OUTPUT_LIMIT
 from ._sync._command import Command
 from ._sync._files import Files
 from ._sync._follow import Follow
 from ._sync._process import Process, Processes
 from ._sync._sandbox import Commands, Ports, Sandbox
-from ._sync._shard import Policies, Secrets, Shard, Snapshots
+from ._sync._shard import Policies, SandboxSecrets, Secrets, Shard, Snapshots
 from ._types import (
     Capabilities,
     CommandInfo,
@@ -37,6 +37,8 @@ from ._types import (
     RestartPolicy,
     SandboxInfo,
     SandboxList,
+    SandboxSecret,
+    SandboxSecretInfo,
     SecretInfo,
     SecretList,
     Signal,
@@ -57,6 +59,7 @@ from .errors import (
     NotFoundError,
     PermissionDeniedError,
     ProtocolError,
+    ResponseTooLargeError,
     ServerError,
     ShardConnectionError,
     ShardError,
@@ -77,6 +80,7 @@ __all__ = [
     "AsyncProcess",
     "AsyncProcesses",
     "AsyncSandbox",
+    "AsyncSandboxSecrets",
     "AsyncSecrets",
     "AsyncShard",
     "AsyncSnapshots",
@@ -117,11 +121,15 @@ __all__ = [
     "Processes",
     "ProtocolError",
     "Resources",
+    "ResponseTooLargeError",
     "Restart",
     "RestartPolicy",
     "Sandbox",
     "SandboxInfo",
     "SandboxList",
+    "SandboxSecret",
+    "SandboxSecretInfo",
+    "SandboxSecrets",
     "SecretInfo",
     "SecretList",
     "Secrets",

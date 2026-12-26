@@ -105,10 +105,14 @@ func (s *Service) DecideName(sb models.Sandbox, name string) (Decision, error) {
 		return Decision{Action: models.ActionDeny, ID: network.RuleMissing, Reason: "policy " + sb.Policy + " does not exist"}, nil
 	}
 
+	rules := make([]models.Rule, 0, len(effective.Rules))
 	for _, rule := range effective.Rules {
-		if matchesName(rule.Rule, name) {
-			return Decision{Action: rule.Action, Rule: rule, ID: rule.ID, Reason: "the first matching rule of policy " + sb.Policy}, nil
-		}
+		rules = append(rules, rule.Rule)
+	}
+	if i, _ := decideName(rules, name); i >= 0 {
+		rule := effective.Rules[i]
+
+		return Decision{Action: rule.Action, Rule: rule, ID: rule.ID, Reason: "the first matching rule of policy " + sb.Policy}, nil
 	}
 
 	return Decision{Action: models.ActionDeny, ID: network.RuleDefault, Reason: "no rule of policy " + sb.Policy + " matches " + name}, nil
@@ -155,13 +159,9 @@ func anyLeavesDNS(rule models.Rule) bool {
 
 // resolves is DecideName's walk over the stored rules: the implied rules are addresses, which never match a name.
 func resolves(rules []models.Rule, name string) bool {
-	for _, rule := range rules {
-		if matchesName(rule, name) {
-			return rule.Action == models.ActionAllow
-		}
-	}
+	_, allowed := decideName(rules, name)
 
-	return false
+	return allowed
 }
 
 // samples are names a rule matches, built on a label no rule spells, so only a deny as wide as the rule shadows them all.
@@ -187,15 +187,60 @@ func freshLabel(rules []models.Rule) string {
 	return label
 }
 
-// matchesName says whether a rule speaks for a name alone: an address rule cannot, and only a deny that closes both web ports refuses a lookup.
-func matchesName(rule models.Rule, name string) bool {
-	if rule.Action == models.ActionDeny && !closesName(rule) {
+// decideName settles a lookup port by port, each by its first deciding rule, and allows it when any port the name is used on is allowed; the index is the rule it reports, or -1 for the default.
+func decideName(rules []models.Rule, name string) (int, bool) {
+	allow, deny := -1, -1
+	for _, port := range namePorts(rules, name) {
+		i := slices.IndexFunc(rules, func(rule models.Rule) bool { return decidesName(rule, name, port) })
+		if i < 0 {
+			continue
+		}
+		if rules[i].Action == models.ActionAllow {
+			allow = earliest(allow, i)
+
+			continue
+		}
+		deny = earliest(deny, i)
+	}
+	if allow >= 0 {
+		return allow, true
+	}
+
+	return deny, false
+}
+
+func earliest(held, i int) int {
+	if held < 0 {
+		return i
+	}
+
+	return min(held, i)
+}
+
+// decidesName says whether a rule settles a name on one port; an address rule cannot, a deny any closes the ports it covers, and a group that lets the guest resolve around the resolver allows every port.
+func decidesName(rule models.Rule, name string, port int) bool {
+	if rule.Destination.Kind == models.DestinationGroup {
+		if rule.Action == models.ActionDeny {
+			return rule.Destination.Value == GroupAny && covers(rule, port)
+		}
+
+		return rule.Destination.Value == GroupDNS || anyLeavesDNS(rule)
+	}
+
+	return covers(rule, port) && namesHost(rule, name)
+}
+
+// covers says a rule's protocol and ports take in a tcp port, the only protocol a name rule carries.
+func covers(rule models.Rule, port int) bool {
+	if rule.Protocol != "" && rule.Protocol != "tcp" {
 		return false
 	}
 
+	return len(rule.Ports) == 0 || slices.Contains(rule.Ports, port)
+}
+
+func namesHost(rule models.Rule, name string) bool {
 	switch rule.Destination.Kind {
-	case models.DestinationGroup:
-		return rule.Destination.Value == GroupDNS || anyLeavesDNS(rule)
 	case models.DestinationDomain:
 		return MatchHost(rule.Destination.Value, name)
 	case models.DestinationDomainSuffix:
@@ -205,22 +250,28 @@ func matchesName(rule models.Rule, name string) bool {
 	return false
 }
 
-// closesName is a deny no name rule survives: a name rule is tcp on the web ports, so a deny that leaves one open leaves the name in use.
-func closesName(rule models.Rule) bool {
-	if rule.Protocol != "" && rule.Protocol != "tcp" {
-		return false
-	}
-	if len(rule.Ports) == 0 {
-		return true
-	}
+// NamesRawPorts says whether a name rule names a port off the web, which only the sandbox's own lookups can match.
+func (e Effective) NamesRawPorts() bool {
+	return slices.ContainsFunc(e.Rules, func(rule EffectiveRule) bool {
+		return named(rule.Destination.Kind) && slices.ContainsFunc(rule.Ports, func(port int) bool { return !slices.Contains(network.WebPorts, port) })
+	})
+}
 
-	for _, port := range webPorts {
-		if !slices.Contains(rule.Ports, port) {
-			return false
+// namePorts is every port a name is used on: the web ports, and each raw port an allow rule naming it opens.
+func namePorts(rules []models.Rule, name string) []int {
+	ports := slices.Clone(network.WebPorts)
+	for _, rule := range rules {
+		if rule.Action != models.ActionAllow || !namesHost(rule, name) {
+			continue
+		}
+		for _, port := range rule.Ports {
+			if !slices.Contains(ports, port) {
+				ports = append(ports, port)
+			}
 		}
 	}
 
-	return true
+	return ports
 }
 
 // nameDecidesHTTP settles an http request by name and port alone: a named host, or the any group; never the dns group or a bare address, which need resolving.
@@ -292,37 +343,9 @@ func matches(rule models.Rule, host string, port int, addr netip.Addr) bool {
 	return false
 }
 
-// MatchHost says whether host is what pattern names: a leading *. is any depth under the apex and never
-// the apex, any other * is exactly one label, and * alone is every host.
+// MatchHost says whether host is what pattern names, the way the host chains match a name rule.
 func MatchHost(pattern, host string) bool {
-	if pattern == "*" {
-		return true
-	}
-	if !strings.Contains(pattern, "*") {
-		return pattern == host
-	}
-
-	want := strings.Split(pattern, ".")
-	got := strings.Split(host, ".")
-
-	if want[0] == "*" {
-		want = want[1:]
-		if len(got) <= len(want) {
-			return false
-		}
-		got = got[len(got)-len(want):]
-	}
-
-	if len(want) != len(got) {
-		return false
-	}
-	for i := range want {
-		if want[i] != "*" && want[i] != got[i] {
-			return false
-		}
-	}
-
-	return true
+	return network.MatchHost(pattern, host)
 }
 
 // Lookup resolves host the way the host chains do, so the proxy judges and dials the address the policy saw.

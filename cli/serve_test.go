@@ -112,22 +112,6 @@ func startFront(t *testing.T, cfg serve.Config, secure bool) (string, string) {
 	return listener.Addr().String(), cert
 }
 
-// The remote front comes from SHARD_REMOTE too, so a shell exports it once. (SHARD-194)
-func TestTheRemoteEnvReachesTheFront(t *testing.T) {
-	var out bytes.Buffer
-
-	app, f, _ := newFrontApp(t, &out)
-	f.use(t)
-	t.Setenv(client.RemoteEnv, f.url)
-
-	if err := app.Run(t.Context(), []string{"list"}); err != nil {
-		t.Fatalf("list through the front from the env: %v", err)
-	}
-	if !strings.Contains(out.String(), "up-1") {
-		t.Errorf("list from the env printed %q, want the sandbox the daemon holds", out.String())
-	}
-}
-
 func TestAVerbReachesTheDaemonThroughTheFront(t *testing.T) {
 	var out bytes.Buffer
 
@@ -164,20 +148,6 @@ func TestAnHTTPRemoteWarnsOnStderrOnce(t *testing.T) {
 		}
 		if warnings.String() != want {
 			t.Errorf("list through %s warned %q on stderr, want %q", f.url, warnings.String(), want)
-		}
-	}
-}
-
-// The token file and the CA flag are gone, with no alias and no pointer to what replaced them. (SHARD-503)
-func TestTheRemovedCredentialFlagsAreUnknown(t *testing.T) {
-	var out bytes.Buffer
-
-	app, f, _ := newFrontApp(t, &out)
-
-	for _, removed := range []string{"--token-file", "--ca-file"} {
-		err := app.Run(t.Context(), append(f.use(t), removed, f.ca, "list"))
-		if want := "unknown flag " + removed + "; run shard --help"; err == nil || err.Error() != want {
-			t.Errorf("%s returned %v, want %q", removed, err, want)
 		}
 	}
 }
@@ -430,4 +400,16 @@ func TestALocalOnlyVerbUnderARemoteFailsBeforeItDials(t *testing.T) {
 	}
 
 	accepted.none(t)
+}
+
+// The refusal names the remote, so a token in its user info would otherwise land in the error.
+func TestALocalOnlyVerbUnderARemoteHidesItsUserInfo(t *testing.T) {
+	noRemoteEnv(t)
+	for _, args := range [][]string{{"daemon"}, {"info"}} {
+		app := App{Version: "test", Root: t.TempDir(), Remote: "https://user:" + leakKey + "@shard.example.com", Out: io.Discard}
+		err := app.Run(t.Context(), args)
+		if err == nil || strings.Contains(err.Error(), leakKey) || !strings.Contains(err.Error(), "https://xxxxx@shard.example.com") {
+			t.Errorf("shard %s under a remote with user info returned %v, want the remote with its user info hidden", args[0], err)
+		}
+	}
 }

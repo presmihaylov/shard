@@ -12,6 +12,10 @@ func (a App) serve(ctx context.Context, args []string) error {
 	flags := newFlags("serve")
 	listen := flags.String("listen", serve.DefaultListen, "")
 	signingKeyFile := flags.String("signing-key-file", "", "")
+	var trustedProxies []string
+	flags.Var((*commaList)(&trustedProxies), "trusted-proxy", "")
+	maxConnections := flags.Int("max-connections", serve.DefaultConnections, "")
+	maxPerToken := flags.Int("max-connections-per-token", serve.DefaultConnectionsPerToken, "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -24,9 +28,12 @@ func (a App) serve(ctx context.Context, args []string) error {
 	}
 
 	return serve.Run(ctx, serve.Config{
-		Listen:         *listen,
-		SigningKeyFile: *signingKeyFile,
-		Root:           a.Root,
-		Out:            a.Out,
+		Listen:                 *listen,
+		SigningKeyFile:         *signingKeyFile,
+		Root:                   a.Root,
+		TrustedProxies:         trustedProxies,
+		Out:                    a.Out,
+		MaxConnections:         *maxConnections,
+		MaxConnectionsPerToken: *maxPerToken,
 	})
 }

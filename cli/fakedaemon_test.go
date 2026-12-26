@@ -72,8 +72,11 @@ type fakeDaemon struct {
 	providerSvc  models.Provider
 	substrateSvc substrate
 	secretSvc    *secret.Store
+	ownedSvc     *secret.Owned
 	policySvc    *egress.Store
 	snapshotSvc  *sandboxstate.Snapshots
+	// envSvc replaces the bundle opener, for a sandbox the test gives no bundle.
+	envSvc sandbox.Environments
 	// egressLog is what shard policy logs prints, canned: the real one reads the kernel ring.
 	egressLog []egress.Record
 	// proxyCA is what a grant plants in the guest, and nil is a shard that fronts nothing.
@@ -87,19 +90,37 @@ type fakeDaemon struct {
 	life   api.Lifecycle
 }
 
+func (f *fakeDaemon) environments() sandbox.Environments {
+	if f.envSvc != nil {
+		return f.envSvc
+	}
+
+	// A verb test without a repo never grants, so the opener asks the repo only when called.
+	return bundle.Opener(func(id string) (string, error) { return f.repoSvc.Dir(id) })
+}
+
+// diskOnly is a guest environment that answers only its disk bound, the one thing a snapshot reads.
+type diskOnly struct{ models.Environment }
+
+func (diskOnly) DiskBound() (int64, error) { return 10240, nil }
+
+type diskOnlyEnvs struct{}
+
+func (diskOnlyEnvs) Environment(string) (models.Environment, error) { return diskOnly{}, nil }
+
 func (f *fakeDaemon) build() {
 	f.once.Do(func() {
 		f.svc = sandbox.New(sandbox.Config{
-			Repo:      f.repoSvc,
-			Images:    f.imageSvc,
-			Network:   f.netSvc,
-			Provider:  f.providerSvc,
-			Secrets:   f.secretSvc,
-			Policies:  f.policySvc,
-			Substrate: f.substrateSvc,
-			Snapshots: f.snapshotSvc,
-			// A verb test without a repo never grants, so the opener asks the repo only when called.
-			Environments: bundle.Opener(func(id string) (string, error) { return f.repoSvc.Dir(id) }),
+			Repo:         f.repoSvc,
+			Images:       f.imageSvc,
+			Network:      f.netSvc,
+			Provider:     f.providerSvc,
+			Secrets:      f.secretSvc,
+			Owned:        f.ownedSvc,
+			Policies:     f.policySvc,
+			Substrate:    f.substrateSvc,
+			Snapshots:    f.snapshotSvc,
+			Environments: f.environments(),
 			ProxyCA: func() ([]byte, error) {
 				if f.proxyCA == nil {
 					return nil, errors.New("this server needs a proxy certificate authority for policies and secrets; ask its administrator to configure one")
@@ -187,6 +208,13 @@ func serveDaemon(t *testing.T, f *fakeDaemon) {
 			t.Fatalf("NewSnapshots: %v", err)
 		}
 		f.snapshotSvc = snaps
+	}
+	if f.ownedSvc == nil {
+		owned, err := secret.NewOwned(filepath.Join(f.app.Root, "sandbox-secrets"))
+		if err != nil {
+			t.Fatalf("NewOwned: %v", err)
+		}
+		f.ownedSvc = owned
 	}
 
 	listener, err := net.Listen("unix", filepath.Join(f.app.Root, api.SocketFile))

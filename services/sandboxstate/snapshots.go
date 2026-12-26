@@ -65,7 +65,7 @@ func (s *Snapshots) Files(id string) (string, error) {
 }
 
 // Create claims an id, lets fill copy into its files directory, writes the record and claims the name last.
-func (s *Snapshots) Create(snap models.Snapshot, fill func(files string) error) (models.Snapshot, error) {
+func (s *Snapshots) Create(snap models.Snapshot, fill func(id, files string) error) (models.Snapshot, error) {
 	if snap.ID != "" {
 		return models.Snapshot{}, fmt.Errorf("the snapshot carries the id %q, which the repository generates", snap.ID)
 	}
@@ -95,7 +95,7 @@ func (s *Snapshots) Create(snap models.Snapshot, fill func(files string) error) 
 		return models.Snapshot{}, errors.Join(fmt.Errorf("create %s: %w", files, err), s.abandon(id))
 	}
 
-	if err := fill(files); err != nil {
+	if err := fill(id, files); err != nil {
 		return models.Snapshot{}, errors.Join(err, s.abandon(id))
 	}
 

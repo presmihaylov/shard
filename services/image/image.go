@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,9 @@ type Service struct {
 	// erofs builds one read-only EROFS image per digest, for a provider that boots a microVM over an overlay.
 	erofs    bool
 	registry []registry.Option
+	limits   Limits
+	// allowed is the registries a guarded create may name, as registry.NormalRegistry writes them; empty allows every one.
+	allowed []string
 
 	// write serializes the writers of the tree. reclaim sweeps it by reachability, so without it one
 	// pull's rollback deletes the blobs another pull has written but not yet indexed.
@@ -82,6 +86,15 @@ func WithRegistry(opts ...registry.Option) Option {
 	return func(s *Service) { s.registry = append(s.registry, opts...) }
 }
 
+// WithAllowedRegistries limits a guarded create to images on these registries; none leaves every registry open.
+func WithAllowedRegistries(hosts ...string) Option {
+	return func(s *Service) {
+		for _, host := range hosts {
+			s.allowed = append(s.allowed, registry.NormalRegistry(host))
+		}
+	}
+}
+
 // WithDisks makes every pull also build the ext4 image a VM provider boots from.
 func WithDisks() Option {
 	return func(s *Service) { s.disks = true }
@@ -92,14 +105,19 @@ func WithErofs() Option {
 	return func(s *Service) { s.erofs = true }
 }
 
+// WithLimits replaces the caps of every pull it sets; a zero field keeps its DefaultLimits value.
+func WithLimits(l Limits) Option {
+	return func(s *Service) { s.limits = l.or(s.limits) }
+}
+
 // New prepares the image tree under root, which is /var/lib/shard/images on the box.
 func New(root string, opts ...Option) (*Service, error) {
-	s := &Service{root: root, write: make(chan struct{}, 1)}
+	s := &Service{root: root, write: make(chan struct{}, 1), limits: DefaultLimits()}
 	for _, opt := range opts {
 		opt(s)
 	}
 
-	store, err := registry.Open(filepath.Join(root, "layout"), s.registry...)
+	store, err := registry.Open(filepath.Join(root, "layout"), append(s.registry, registry.WithLimits(s.limits.registry()))...)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +249,7 @@ func (s *Service) Load(ctx context.Context, src io.Reader, tag string) (images [
 		return nil, fmt.Errorf("receive the image archive: %w", err)
 	}
 
-	loaded, err := s.store.Load(spool.Name(), tag, nil)
+	loaded, err := s.store.Load(spool.Name(), tag, nil, s.withinLimits)
 	if err != nil {
 		return nil, errors.Join(err, s.reclaim())
 	}
@@ -301,6 +319,35 @@ func (s *Service) Cached(ref string) (bool, error) {
 
 	return found, err
 }
+
+// Admit refuses a guarded create of an image on a registry the allow list leaves out, cached or not; an unguarded one may name any.
+func (s *Service) Admit(ctx context.Context, ref string) error {
+	if len(s.allowed) == 0 || !registry.Guarded(ctx) {
+		return nil
+	}
+
+	host, err := registry.RegistryHost(ref)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(s.allowed, host) {
+		return nil
+	}
+
+	return &RegistryNotAllowedError{Ref: ref, Registry: host}
+}
+
+// RegistryNotAllowedError is a remote create of an image on a registry the daemon does not allow.
+type RegistryNotAllowedError struct {
+	Ref      string
+	Registry string
+}
+
+func (e *RegistryNotAllowedError) Error() string {
+	return fmt.Sprintf("refusing %s: a remote create may not pull from %s: start shard daemon with --allowed-registry %s to allow it", e.Ref, e.Registry, e.Registry)
+}
+
+func (e *RegistryNotAllowedError) Public() string { return e.Error() }
 
 // reclaim drops the blobs a failed pull left behind, which nothing else reaches once the index misses them.
 func (s *Service) reclaim() error {
@@ -561,8 +608,9 @@ func (s *Service) unpackDir(ctx context.Context, img registry.Image, layers []v1
 
 	progress := ProgressFrom(ctx)
 	progress.Add(Event{Status: StatusUnpacking, Reference: img.Reference, Digest: img.Digest, Layers: len(layers)})
+	spent := &budget{limits: s.limits, ref: img.Reference}
 	for i, layer := range layers {
-		if err := applyLayer(ctx, tmp, layer); err != nil {
+		if err := applyLayer(ctx, tmp, layer, spent); err != nil {
 			return fmt.Errorf("apply layer %d of %s: %w", i, img.Reference, err)
 		}
 
@@ -658,7 +706,7 @@ func syncFile(path string) error {
 	return f.Close()
 }
 
-func applyLayer(ctx context.Context, dir string, layer v1.Layer) (err error) {
+func applyLayer(ctx context.Context, dir string, layer v1.Layer, spent *budget) (err error) {
 	rc, err := layer.Uncompressed()
 	if err != nil {
 		return fmt.Errorf("open the layer: %w", err)
@@ -670,7 +718,7 @@ func applyLayer(ctx context.Context, dir string, layer v1.Layer) (err error) {
 		}
 	}()
 
-	_, err = archive.Apply(ctx, dir, rc, applyOpts()...)
+	_, err = archive.Apply(ctx, dir, rc, append(applyOpts(), archive.WithFilter(spent.admit))...)
 
 	return err
 }

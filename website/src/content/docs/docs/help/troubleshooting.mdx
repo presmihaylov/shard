@@ -330,13 +330,15 @@ The host or a crash ended the sandbox. `shard start <name>` brings it back.
 <details>
 <summary>Why does an outgoing request from a sandbox time out?</summary>
 
-A firewall rule of your own on the host can drop the request before shard sees it. shard lets the bridge `shard0` through `ufw` and `firewalld` itself, so look for another rule that drops traffic on `shard0`:
+A firewall rule of your own on the host can drop the request before shard sees it. shard lets the bridge `shard0` through `ufw` and `firewalld` itself, after your own rules, so look for a rule of yours that drops traffic on `shard0`:
 
 ```sh
 # Prints the host's iptables rules, then its nftables rules.
 iptables -S
 nft list ruleset
 ```
+
+If every sandbox lost its network at once, look in the daemon log for `the bridge shard0 carries nothing until they load`. A reload of the host firewall deleted shard's nft tables, and shard could not load them again; the line says why.
 
 </details>
 

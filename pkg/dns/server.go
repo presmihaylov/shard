@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -31,6 +32,8 @@ const (
 	maxInflight = 256
 	// maxPerSource bounds one sandbox's share of them, so no single guest can fill the pool for its siblings.
 	maxPerSource = 16
+	// maxTCPConns bounds the tcp connections held at once over every source, counted from accept, before any question arrives.
+	maxTCPConns = 512
 
 	// upstreamTimeout is each upstream's budget alone, so the two the daemon names both fit in the 5 s a guest's stub waits.
 	upstreamTimeout = 2 * time.Second
@@ -46,17 +49,37 @@ type Question struct {
 
 // Director says whether a question may be resolved; the resolver itself knows no policy.
 type Director interface {
-	Resolve(ctx context.Context, q Question) (bool, error)
+	Resolve(ctx context.Context, q Question) (Ruling, error)
+}
+
+// Ruling is a Director's answer to one question.
+type Ruling struct {
+	Allowed bool
+	// Asker is who the Director judged the question for, which the Observer is told so an address that changes hands mid-lookup is caught.
+	Asker string
+}
+
+// Answer is one IPv4 address an upstream answered a question with, and how long the answer holds.
+type Answer struct {
+	Addr netip.Addr
+	TTL  time.Duration
+}
+
+// Observer hears the addresses of each answer before the guest does, so whatever keys on them is ready when the guest connects.
+type Observer interface {
+	Answered(ctx context.Context, asker string, q Question, answers []Answer) error
 }
 
 // Config is what a Server is built from.
 type Config struct {
-	// Address is the gateway address both listeners bind, so only the bridge reaches them.
+	// Address is the gateway address both listeners bind; the host drops a sandbox source that arrives off the bridge, so a question's source is who sent it.
 	Address netip.Addr
 	// Upstreams are asked in turn for an allowed question, and the first that answers wins.
 	Upstreams []netip.AddrPort
 	Director  Director
-	Log       *log.Logger
+	// Observer is told every answered question's addresses; nil tells no one.
+	Observer Observer
+	Log      *log.Logger
 }
 
 // Server answers udp and tcp questions from sandboxes with what the director allows.
@@ -65,6 +88,7 @@ type Server struct {
 	// log bounds each source's fault lines, since a guest can send a packet that does not parse as fast as its link runs (SHARD-347).
 	log      *lograte.Log
 	inflight chan struct{}
+	tcpConns chan struct{}
 	timeout  time.Duration
 
 	mu sync.Mutex
@@ -83,7 +107,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("the resolver needs an upstream to forward to")
 	}
 
-	return &Server{cfg: cfg, log: lograte.New(cfg.Log, "dns"), inflight: make(chan struct{}, maxInflight), timeout: upstreamTimeout, sources: map[netip.Addr]int{}}, nil
+	return &Server{cfg: cfg, log: lograte.New(cfg.Log, "dns"), inflight: make(chan struct{}, maxInflight), tcpConns: make(chan struct{}, maxTCPConns), timeout: upstreamTimeout, sources: map[netip.Addr]int{}}, nil
 }
 
 // Run listens on the port at the address, over udp and tcp, and serves until ctx ends.
@@ -188,14 +212,23 @@ func (s *Server) serveTCP(ctx context.Context, wg *sync.WaitGroup, ln net.Listen
 
 			continue
 		}
-		// A connection past the source's bound is closed at accept, so a guest cannot hold the resolver open on its siblings.
+		// A connection past the source's bound, or past every source's, is closed at accept, so many sources cannot spend the daemon's descriptors.
 		if !s.admit(source) {
+			s.close(source, conn)
+
+			continue
+		}
+		select {
+		case s.tcpConns <- struct{}{}:
+		default:
+			s.leave(source)
 			s.close(source, conn)
 
 			continue
 		}
 
 		wg.Go(func() {
+			defer func() { <-s.tcpConns }()
 			defer s.leave(source)
 			s.serveConn(ctx, source, conn)
 		})
@@ -327,11 +360,12 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 		return reply(header, &q, dnsmessage.RCodeFormatError)
 	}
 
-	allowed, err := s.cfg.Director.Resolve(ctx, Question{Source: source, Name: canonical(q.Name.String())})
+	question := Question{Source: source, Name: canonical(q.Name.String())}
+	ruling, err := s.cfg.Director.Resolve(ctx, question)
 	if err != nil {
 		return servfail(header, &q, fmt.Errorf("judge a question: %w", err))
 	}
-	if !allowed {
+	if !ruling.Allowed {
 		return reply(header, &q, dnsmessage.RCodeNameError)
 	}
 
@@ -339,8 +373,83 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 	if err != nil {
 		return servfail(header, &q, fmt.Errorf("forward a question: %w", err))
 	}
+	if s.cfg.Observer == nil {
+		return answer, nil
+	}
+
+	// An answer the observer cannot keep fails, so the guest never holds an address its rules cannot match yet.
+	addrs, err := addresses(answer, q.Name)
+	if err != nil {
+		return servfail(header, &q, fmt.Errorf("read the answer's addresses: %w", err))
+	}
+	if err := s.cfg.Observer.Answered(ctx, ruling.Asker, question, addrs); err != nil {
+		return servfail(header, &q, fmt.Errorf("keep the answer: %w", err))
+	}
 
 	return answer, nil
+}
+
+// maxChain bounds the CNAMEs followed from the question, as a resolver bounds its own chase.
+const maxChain = 16
+
+// addresses is the A records an answer holds for the name asked, followed through its CNAMEs.
+func addresses(answer []byte, name dnsmessage.Name) ([]Answer, error) {
+	var p dnsmessage.Parser
+	header, err := p.Start(answer)
+	if err != nil {
+		return nil, err
+	}
+	if header.RCode != dnsmessage.RCodeSuccess {
+		return nil, nil
+	}
+	if err := p.SkipAllQuestions(); err != nil {
+		return nil, err
+	}
+	resources, err := p.AllAnswers()
+	if err != nil {
+		return nil, err
+	}
+
+	// An owner maps to the shortest TTL on its path from the question, since the guest's cache drops the address when any link expires.
+	owners := map[string]uint32{canonical(name.String()): math.MaxUint32}
+	for range maxChain {
+		grew := false
+		for _, r := range resources {
+			cname, ok := r.Body.(*dnsmessage.CNAMEResource)
+			if !ok || r.Header.Class != dnsmessage.ClassINET {
+				continue
+			}
+			path, found := owners[canonical(r.Header.Name.String())]
+			if !found {
+				continue
+			}
+			target := canonical(cname.CNAME.String())
+			ttl := min(path, r.Header.TTL)
+			if held, found := owners[target]; found && held <= ttl {
+				continue
+			}
+			owners[target] = ttl
+			grew = true
+		}
+		if !grew {
+			break
+		}
+	}
+
+	var out []Answer
+	for _, r := range resources {
+		a, ok := r.Body.(*dnsmessage.AResource)
+		if !ok || r.Header.Class != dnsmessage.ClassINET {
+			continue
+		}
+		path, found := owners[canonical(r.Header.Name.String())]
+		if !found {
+			continue
+		}
+		out = append(out, Answer{Addr: netip.AddrFrom4(a.A), TTL: time.Duration(min(path, r.Header.TTL)) * time.Second})
+	}
+
+	return out, nil
 }
 
 // servfail pairs a fault with the reply that admits it, so the caller logs one and sends the other.

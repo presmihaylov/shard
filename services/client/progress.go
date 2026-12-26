@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 
+	"github.com/presmihaylov/shard/pkg/term"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -110,7 +111,7 @@ func progress[L, T any](ctx context.Context, c *Client, path string, in any, rep
 
 		// The answer is already a 2xx, so a failure after the first event has a code and no status.
 		if failure != nil {
-			return zero, &APIError{Code: failure.Code, Message: failure.Message, Holders: failure.Holders, ExitCode: failure.ExitCode}
+			return zero, &APIError{Code: failure.Code, Message: term.Escape(failure.Message), Holders: failure.Holders, ExitCode: failure.ExitCode}
 		}
 
 		if result == nil {

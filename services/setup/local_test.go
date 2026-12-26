@@ -51,7 +51,8 @@ type localHost struct {
 func newLocalHost(t *testing.T) *localHost {
 	t.Helper()
 	swap(t, &rootUID, os.Getuid())
-	l := &localHost{t: t, root: t.TempDir(), rs: newReleaseServer(t), env: map[string]string{}, fail: map[string]string{}, answer: map[string]string{}, arch: "amd64"}
+	servedByServe(t)
+	l := &localHost{t: t, root: t.TempDir(), rs: newReleaseServer(t), env: map[string]string{}, fail: map[string]string{}, answer: map[string]string{"id -u ": serveUID + "\n"}, arch: "amd64"}
 	l.rs.add("v0.1.0", false, false, true, map[string]string{"shard-init-linux-amd64": "shard-init v0.1.0", "shard-init-linux-arm64": "shard-init arm64 v0.1.0"})
 	for _, tool := range []string{"/usr/sbin/ip", "/usr/sbin/nft", "/usr/sbin/mkfs.ext4", "/usr/local/bin/runsc", "/usr/bin/systemctl", "/usr/bin/systemd-analyze", "/usr/bin/apt-get", "/usr/bin/sudo"} {
 		l.write(tool, "#!/bin/sh\n")
@@ -593,11 +594,12 @@ func TestAFailedStepSaysWhatStays(t *testing.T) {
 // The templates are copies of the packaged files, so a change to one must reach the other.
 func TestServiceTemplatesMatchPackaging(t *testing.T) {
 	for file, template := range map[string]string{
-		"../../packaging/systemd/shard.service":        systemdUnitTemplate,
-		"../../packaging/launchd/shard.daemon.plist":   launchdPlistTemplate,
-		"../../packaging/launchd/shard.newsyslog.conf": newsyslogTemplate,
-		"../../packaging/systemd/shard-serve.service":  serveUnitTemplate,
-		"../../packaging/launchd/shard.serve.plist":    servePlistTemplate,
+		"../../packaging/systemd/shard.service":          systemdUnitTemplate,
+		"../../packaging/systemd/shard-shutdown.service": shutdownUnitTemplate,
+		"../../packaging/launchd/shard.daemon.plist":     launchdPlistTemplate,
+		"../../packaging/launchd/shard.newsyslog.conf":   newsyslogTemplate,
+		"../../packaging/systemd/shard-serve.service":    serveUnitTemplate,
+		"../../packaging/launchd/shard.serve.plist":      servePlistTemplate,
 	} {
 		packaged, err := os.ReadFile(file)
 		if err != nil {
@@ -914,5 +916,68 @@ func TestRepairSaysItIsDone(t *testing.T) {
 				t.Fatalf("repair ends on %q, want %q", last, c.want)
 			}
 		})
+	}
+}
+
+// macInstalled is a Mac set up by u with a launchd service, and its manifest.
+func macInstalled(t *testing.T) (*localHost, Host, Manifest) {
+	t.Helper()
+	l := newLocalHost(t)
+	h := l.mac()
+	swap(t, &kernelURL, func(string) (string, error) { return l.rs.URL + "/download/v0.1.0/shard-init-linux-amd64", nil })
+	if err := (&Setup{Host: h, UI: newLocalUI("true", true, VZ)}).local(t.Context(), stay); err != nil {
+		t.Fatalf("local = %v", err)
+	}
+	m, _, err := LoadManifest(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return l, h, m
+}
+
+// A full repair by another admin stops before any change: its steps would check and serve the daemon as that admin, who cannot reach the installed account's socket.
+func TestAFullMacRepairByAnotherAccountChangesNothing(t *testing.T) {
+	l, h, m := macInstalled(t)
+	plist, rotation := launchdPlistText("alice"), strings.ReplaceAll(oldNewsyslogTemplate, "__USER__", "alice")
+	l.write(launchdPlist, plist)
+	l.write(newsyslog, rotation)
+	l.env["USER"] = "bob"
+	l.calls = nil
+	ui := newLocalUI("true", true)
+
+	err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceInactive, "")
+	var p *Problem
+	if !errors.As(err, &p) || !strings.Contains(p.Error(), "set up for alice, and setup now runs for bob") {
+		t.Fatalf("repair = %v, want a refusal that names both accounts", err)
+	}
+	// Repair's one command before the refusal only lists which runtime files are missing.
+	changed := slices.ContainsFunc(l.calls, func(c string) bool { return !strings.HasPrefix(c, "sh -c for f in") })
+	if l.read(launchdPlist) != plist || l.read(newsyslog) != rotation || changed {
+		t.Fatalf("a refused repair changed the host: calls %q", l.calls)
+	}
+}
+
+// A repair that puts back a missing plist copies an edited rotation file aside before it replaces it.
+func TestAMacRepairWithoutThePlistKeepsAnEditedRotationFile(t *testing.T) {
+	l, h, m := macInstalled(t)
+	l.remove(launchdPlist)
+	edited := newsyslogText("u") + "/var/log/other.log  root:wheel 644 3 100 * -\n"
+	l.write(newsyslog, edited)
+	ui := newLocalUI("true", true)
+
+	if err := (&Setup{Host: h, UI: ui}).repair(t.Context(), m, ServiceActive, ""); err != nil {
+		t.Fatalf("repair = %v; printed %q", err, ui.printed)
+	}
+	said(t, ui.fakeUI, launchdPlist+" is missing.", "setup keeps a copy at "+newsyslog+".bak-")
+	if got := l.read(newsyslog); got != newsyslogText("u") {
+		t.Errorf("%s holds %q, want the current file", newsyslog, got)
+	}
+	copies, err := filepath.Glob(filepath.Join(l.root, newsyslog+".bak-*"))
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("copies = %v, %v; want one", copies, err)
+	}
+	if got, _ := os.ReadFile(copies[0]); string(got) != edited {
+		t.Errorf("the copy holds %q, want the edited file", got)
 	}
 }

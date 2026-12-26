@@ -1,5 +1,36 @@
 # useshards-python
 
+## 0.1.10
+
+### Patch Changes
+
+- c6fb27f: `shard serve` caps the connections one API key holds open at once, 1024 by default, and all keys together, 4096 by default. A request past either cap raises an `APIError` with status 429 and code `connection_limit`. Close a stream you no longer need, such as a finished log follow, and try again.
+
+## 0.1.9
+
+### Patch Changes
+
+- c96da9e: An answer the SDK reads into memory, such as `files.read` or `files.list`, stops at `maxResponseBytes` (Python `max_response_bytes`), 64 MiB by default, and raises `ResponseTooLargeError`. Downloads still stream at any size. Command output capture, WebSocket messages in many fragments, and tar extended headers are bounded too, so a hostile sandbox cannot exhaust the SDK's memory.
+- ffd293c: `downloadDir` (`download_dir` in Python) refuses an entry name or symlink target that a Windows host would read as path syntax: a `..` behind a backslash, a drive letter, a UNC or backslash root, and on Windows any backslash or colon. It checks that each path stays under the target before it makes any directory, so a malicious sandbox can no longer write outside the target on Windows.
+
+## 0.1.8
+
+### Patch Changes
+
+- b39bac4: `sandboxSecrets` (`sandbox_secrets` in Python) sets, lists and removes secrets one sandbox owns: another sandbox may use the same name and placeholder, a new value or destinations take effect at once in any state, and each goes with its sandbox. `create()` takes `sandboxSecrets` (`sandbox_secrets`, a list of `SandboxSecret`), and a `SandboxInfo` gains `sandboxSecrets` (`sandbox_secrets`).
+
+## 0.1.7
+
+### Patch Changes
+
+- af999bd: `resume()` raises `CheckpointIncompatibleError`, a subclass of `ConflictError`, when the daemon refuses with `checkpoint_incompatible`: the runtime or the host changed since the pause, so the saved memory cannot be loaded. Stop the sandbox and start it again to boot it from its disk.
+- 18d1259: `fork()` on `vz` raises `CheckpointLockedSessionError` when the Mac's login session is locked, as `resume()` does, instead of a `ServerError`. The source runs on untouched and no fork is made. Unlock the Mac and fork again.
+- f647bf4: `resume()` raises `CheckpointLockedSessionError`, a subclass of `ConflictError`, when the daemon refuses with `checkpoint_locked_session`: on `vz`, macOS will not restore the saved memory while the Mac's login session is locked. Unlock the Mac and resume again, or stop the sandbox and start it to boot it from its disk.
+- a69a659: A sandbox gains `resize()`, which changes the memory, vCPU, disk or swap bounds of a stopped sandbox, as memoryMiB, vcpus, diskMiB and swapMiB in TypeScript and memory_mib, vcpus, disk_mib and swap_mib in Python. A bound left out keeps the sandbox's own. The disk only grows. `capabilities()` gains `resize`, true on every provider, and `diskGrow` (`disk_grow` in Python), true where a resize can grow the disk.
+- ca0a033: `secrets.set()` takes `destinations: ["*"]` to send the value to every HTTPS host the sandbox's policy lets it reach. `*` must be the only destination; the daemon refuses it beside another host.
+- 819447d: `secrets.grant()` takes `env` to put the placeholder in another variable, and `noEnv` (`no_env` in Python) to set no variable, which also reaches a running or paused sandbox already behind the proxy. `create()` takes `secretEnv` (`secret_env`), and a `SandboxInfo` gains `secretEnv` (`secret_env`).
+- ba7eff4: A sandbox's stop takes the grace each process gets after SIGTERM before the kill, from 0 to 900 seconds, as `stop({ graceSeconds })` in TypeScript and `stop(grace_seconds=...)` in Python; left out, the sandbox's own grace applies. A create sets that grace for every stop, forced remove and kill of the sandbox, as `stopGraceSeconds` in TypeScript and `stop_grace_seconds` in Python; left out, 30 seconds. The sandbox info gains `stopGraceSeconds` (`stop_grace_seconds` in Python).
+
 ## 0.1.6
 
 ### Patch Changes

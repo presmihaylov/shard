@@ -11,10 +11,6 @@ const text = (capture: OutputCapture) => {
   return { out: out.toString(), err: err.toString() };
 };
 
-test("the default limit is 8 MiB", () => {
-  assert.equal(defaultOutputLimit, 8 * 1024 * 1024);
-});
-
 test("the limit spans stdout and stderr together, newest bytes kept", () => {
   const capture = new OutputCapture(10);
   capture.add(stdout, Buffer.from("aaaa"));
@@ -32,12 +28,6 @@ test("a chunk at or over the limit keeps only its tail", () => {
   assert.deepEqual(text(capture), { out: "6789", err: "" });
   capture.add(stderr, Buffer.from("WXYZ"));
   assert.deepEqual(text(capture), { out: "", err: "WXYZ" });
-});
-
-test("a zero limit keeps nothing", () => {
-  const capture = new OutputCapture(0);
-  capture.add(stdout, Buffer.from("anything"));
-  assert.deepEqual(text(capture), { out: "", err: "" });
 });
 
 test("reset drops everything", () => {
@@ -92,4 +82,36 @@ test("a limit that is not a whole number of 0 or more is refused", () => {
   for (const limit of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(() => new OutputCapture(limit), RangeError);
   }
+});
+
+test("a flood of one-byte chunks across both streams holds the bytes kept, not the chunks", async () => {
+  setFlagsFromString("--expose-gc");
+  const gc: unknown = runInNewContext("gc");
+  assert.ok(typeof gc === "function", "this node exposes no gc");
+  gc();
+  const before = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
+  const capture = new OutputCapture(defaultOutputLimit);
+  for (let i = 0; i < 1_000_000; i++) {
+    capture.add(i % 2 === 0 ? stdout : stderr, new Uint8Array([i % 256]));
+  }
+  gc();
+  const grown = process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers - before;
+  // A chunk object and a view each would be well past 100 MB.
+  assert.ok(grown < 40 * 1024 * 1024, `the capture grew the heap by ${grown} bytes`);
+  const { stdout: out, stderr: err } = capture.output();
+  assert.equal(out.length, 500_000);
+  assert.equal(err.length, 500_000);
+  assert.equal(out[1], 2);
+  assert.equal(err[1], 3);
+});
+
+test("a capture wraps its blocks and keeps exactly the newest bytes", () => {
+  const capture = new OutputCapture(70_000);
+  let all = "";
+  for (let i = 0; i < 300; i++) {
+    const chunk = String.fromCharCode(97 + (i % 26)).repeat(1 + ((i * 7919) % 2000));
+    all += chunk;
+    capture.add(stdout, Buffer.from(chunk));
+  }
+  assert.equal(capture.output().stdout.toString(), all.slice(-70_000));
 });

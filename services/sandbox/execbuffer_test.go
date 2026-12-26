@@ -281,7 +281,7 @@ func waitWaiting(t *testing.T, b *execBuffer) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, waiting := b.waited(); waiting {
+		if b.moved().waiting {
 			return
 		}
 		time.Sleep(time.Millisecond)
@@ -304,4 +304,65 @@ func streamAll(ctx context.Context, b *execBuffer, written <-chan struct{}, got 
 	b.close()
 
 	return <-streamed
+}
+
+// A replay of an exited command has no write to wait on the client, so a client that wedges on one chunk is detached by the bound on that chunk.
+func TestAReplayToAWedgedClientEndsAtTheStallBound(t *testing.T) {
+	b := newExecBuffer(false)
+	b.stall = testStall
+	b.release()
+	<-write(b, 2, 1<<10)
+	b.close()
+
+	detached := make(chan struct{})
+	streamed := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		streamed <- b.stream(t.Context(), func() { close(detached) }, func(chunk) error {
+			<-detached
+
+			return errors.New("the socket closed under the write")
+		})
+	}()
+
+	select {
+	case err := <-streamed:
+		if !errors.Is(err, errStalled) {
+			t.Fatalf("stream returned %v, want the stall", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a replay to a wedged client never ended")
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the replay waited %s on a wedged client, want about the %s bound", took, testStall)
+	}
+}
+
+func TestADrainNoCopierFinishesEndsAtTheBudget(t *testing.T) {
+	start := time.Now()
+	err, ended := drain(make(chan error), newExecBuffer(false))
+	took := time.Since(start)
+
+	if err != nil || ended {
+		t.Fatalf("drain = %v, %v; want nil, false once the budget runs out", err, ended)
+	}
+	if took < drainBudget || took > 2*drainBudget {
+		t.Fatalf("drain took %v, want about %v", took, drainBudget)
+	}
+}
+
+func TestADrainWaitsWhileOutputKeepsMoving(t *testing.T) {
+	b := newExecBuffer(false)
+	drained := make(chan error, 1)
+	moving := drainBudget + drainBudget/2
+	go func() {
+		for end := time.Now().Add(moving); time.Now().Before(end); time.Sleep(drainBudget / 4) {
+			b.append([]byte("line\n"), false)
+		}
+		drained <- nil
+	}()
+
+	if _, ended := drain(drained, b); !ended {
+		t.Fatal("drain gave up while a line still arrived every quarter budget")
+	}
 }

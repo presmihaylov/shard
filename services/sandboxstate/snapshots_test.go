@@ -38,8 +38,8 @@ func newSnapshot(name string) models.Snapshot {
 }
 
 // fillWith writes one file of n bytes, the way a provider copies the layer it keeps.
-func fillWith(n int) func(string) error {
-	return func(files string) error {
+func fillWith(n int) func(string, string) error {
+	return func(_, files string) error {
 		return os.WriteFile(filepath.Join(files, "upper"), make([]byte, n), 0o640)
 	}
 }
@@ -80,7 +80,7 @@ func TestSnapshotCreateKeepsTheFilesAndTheName(t *testing.T) {
 func TestSnapshotCreateThatFailsToFillLeavesNothing(t *testing.T) {
 	s, root := snapshots(t)
 
-	_, err := s.Create(newSnapshot("base"), func(string) error { return errors.New("no space left on device") })
+	_, err := s.Create(newSnapshot("base"), func(_, _ string) error { return errors.New("no space left on device") })
 	if err == nil || !strings.Contains(err.Error(), "no space") {
 		t.Fatalf("Create failed with %v, want the fill error", err)
 	}
@@ -106,7 +106,7 @@ func TestSnapshotCreateRefusesATakenNameBeforeTheCopy(t *testing.T) {
 	}
 
 	filled := false
-	_, err = s.Create(newSnapshot("base"), func(string) error { filled = true; return nil })
+	_, err = s.Create(newSnapshot("base"), func(_, _ string) error { filled = true; return nil })
 
 	var taken *sandboxstate.NameTakenError
 	if !errors.As(err, &taken) || !strings.Contains(err.Error(), "taken by snapshot "+held.ID) {
@@ -210,7 +210,7 @@ func TestSnapshotSweepRemovesWhatACutCreateLeft(t *testing.T) {
 func TestSnapshotSizeCountsAHardLinkOnce(t *testing.T) {
 	s, _ := snapshots(t)
 
-	snap, err := s.Create(newSnapshot(""), func(files string) error {
+	snap, err := s.Create(newSnapshot(""), func(_, files string) error {
 		path := filepath.Join(files, "upper")
 		if err := os.WriteFile(path, make([]byte, 1<<20), 0o640); err != nil {
 			return err

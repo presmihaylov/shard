@@ -40,6 +40,7 @@ class Inspection:
     policy: str | Unset = UNSET
     ports: list[PortForward] | Unset = UNSET
     processes: list[Process] | Unset = UNSET
+    sandbox_secrets: list[str] | Unset = UNSET
     secret_env: InspectionSecretEnv | Unset = UNSET
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
@@ -101,6 +102,10 @@ class Inspection:
                 processes_item = processes_item_data.to_dict()
                 processes.append(processes_item)
 
+        sandbox_secrets: list[str] | Unset = UNSET
+        if not isinstance(self.sandbox_secrets, Unset):
+            sandbox_secrets = self.sandbox_secrets
+
         secret_env: dict[str, Any] | Unset = UNSET
         if not isinstance(self.secret_env, Unset):
             secret_env = self.secret_env.to_dict()
@@ -151,6 +156,8 @@ class Inspection:
             field_dict["ports"] = ports
         if processes is not UNSET:
             field_dict["processes"] = processes
+        if sandbox_secrets is not UNSET:
+            field_dict["sandbox_secrets"] = sandbox_secrets
         if secret_env is not UNSET:
             field_dict["secret_env"] = secret_env
         if secrets is not UNSET:
@@ -232,6 +239,8 @@ class Inspection:
 
                 processes.append(processes_item)
 
+        sandbox_secrets = cast(list[str], d.pop("sandbox_secrets", UNSET))
+
         _secret_env = d.pop("secret_env", UNSET)
         secret_env: InspectionSecretEnv | Unset
         if isinstance(_secret_env, Unset):
@@ -271,6 +280,7 @@ class Inspection:
             policy=policy,
             ports=ports,
             processes=processes,
+            sandbox_secrets=sandbox_secrets,
             secret_env=secret_env,
             secrets=secrets,
             snapshot=snapshot,

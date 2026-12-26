@@ -58,7 +58,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 `POST /v0/sandboxes` · scope `sandbox:write`
 
-A create that names secrets also needs the secret:\* scope, one that names a policy needs policy:\*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.
+A create that names secrets or sets sandbox\_secrets also needs the secret:\* scope, one that names a policy needs policy:\*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.
 
 **Parameters**
 
@@ -225,6 +225,22 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | --- | --- | --- | --- |
 | `Shard-Egress-Cut` | 200 | integer | The older decisions the read left out; absent when it left out none. |
 
+## List the secrets of a sandbox, never their values
+
+`GET /v0/sandboxes/{id}/secrets` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SandboxSecretsResponse](#sandboxsecretsresponse) as `application/json` |
+
 ## Grant a secret to a sandbox
 
 `POST /v0/sandboxes/{id}/secrets/{name}` · scope `secret:*`
@@ -246,9 +262,34 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | --- | --- |
 | 200 | [Sandbox](#sandbox) as `application/json` |
 
-## Ungrant a secret from a sandbox
+## Set or rotate a secret the sandbox owns
+
+`PUT /v0/sandboxes/{id}/secrets/{name}` · scope `secret:*`
+
+The sandbox owns the secret: its value lives on the host, never in the guest, and goes when the sandbox is removed. Another sandbox may use the same name and placeholder. A new value or destinations take effect on the next request in any state. A new secret with no\_env goes into a running or paused sandbox the proxy already fronts; a new secret with a variable, or a new placeholder or variable, takes a created or stopped sandbox, and is otherwise 409 sandbox\_live.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+| `name` | path | string | yes |  |
+
+**Request body**
+
+[SandboxSecretRequest](#sandboxsecretrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SecretInfo](#secretinfo) as `application/json` |
+
+## Take a secret off a sandbox
 
 `DELETE /v0/sandboxes/{id}/secrets/{name}` · scope `secret:*`
+
+Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. A sandbox still pending refuses it with 409, since its create has not stored the secret yet.
 
 **Parameters**
 
@@ -325,6 +366,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `policy` | string | no |  |
 | `ports` | array of [PortForward](#portforward) | no |  |
 | `resources` | [ResourceRequest](#resourcerequest) | no |  |
+| `sandbox_secrets` | array of [SandboxSecretSpec](#sandboxsecretspec) | no | Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy. |
 | `secret_env` | object | no | The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no | The snapshot id or name to create from. A create names exactly one of image and snapshot. |
@@ -416,6 +458,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `processes` | array of [Process](#process) | no |  |
 | `provider` | string | yes |  |
 | `resources` | [Resources](#resources) | yes |  |
+| `sandbox_secrets` | array of string | no | The secrets the sandbox owns, by name; GET /v0/sandboxes/\{id\}/secrets has their placeholders and destinations. |
 | `secret_env` | object | no | The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no |  |
@@ -527,6 +570,7 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `processes` | array of [Process](#process) | no |  |
 | `provider` | string | yes |  |
 | `resources` | [Resources](#resources) | yes |  |
+| `sandbox_secrets` | array of string | no | The secrets the sandbox owns, by name; GET /v0/sandboxes/\{id\}/secrets has their placeholders and destinations. |
 | `secret_env` | object | no | The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no |  |
@@ -535,6 +579,33 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. One stop may name its own grace\_seconds. A daemon from before it leaves it out, and gives 30. |
 | `stopped_reason` | string | no |  |
 
+### SandboxSecretRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `destinations` | array of string | no | The hosts the value may go to: exact names, a \*.domain wildcard over a registrable domain, or \* alone for every host. A new secret needs at least one. |
+| `env` | string | no | The variable the placeholder goes in. Absent on a new secret, the secret's name. |
+| `no_env` | boolean | no | Set no variable; the sandbox's secret list still names the placeholder. Only such a secret goes in or out of a running or paused sandbox, and only one the proxy already fronts. |
+| `placeholder` | string | no | What the guest holds in place of the value: at least 8 letters, digits, \_, - or ., never inside the value. Absent on a new secret, mock-NAME. |
+| `value` | string | yes | The value. The sandbox never sees it: the proxy puts it in place of the placeholder in a TLS request to a destination. At least 1 character. |
+
+### SandboxSecretSpec
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `destinations` | array of string | no | The hosts the value may go to: exact names, a \*.domain wildcard over a registrable domain, or \* alone for every host. A new secret needs at least one. |
+| `env` | string | no | The variable the placeholder goes in. Absent on a new secret, the secret's name. |
+| `name` | string | yes | The secret's name: uppercase letters, digits and \_, not starting with a digit, and unique in the sandbox across its grants too. |
+| `no_env` | boolean | no | Set no variable; the sandbox's secret list still names the placeholder. Only such a secret goes in or out of a running or paused sandbox, and only one the proxy already fronts. |
+| `placeholder` | string | no | What the guest holds in place of the value: at least 8 letters, digits, \_, - or ., never inside the value. Absent on a new secret, mock-NAME. |
+| `value` | string | yes | The value. The sandbox never sees it: the proxy puts it in place of the placeholder in a TLS request to a destination. At least 1 character. |
+
+### SandboxSecretsResponse
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `secrets` | array of [SecretInfo](#secretinfo) | yes |
+
 ### SandboxesResponse
 
 | Field | Type | Required |
@@ -542,6 +613,18 @@ A create that names secrets also needs the secret:\* scope, one that names a pol
 | `next` | string or null | yes |
 | `sandboxes` | array of [Sandbox](#sandbox) | yes |
 | `warnings` | array of string | no |
+
+### SecretInfo
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `destinations` | array of string | yes |  |
+| `env` | string | no | The variable the placeholder is in; absent with no\_env. |
+| `name` | string | yes |  |
+| `no_env` | boolean | no | The secret puts its placeholder in no variable. |
+| `owner` | string | yes | sandbox: the sandbox owns the secret, whose value was set on it and goes with it. host: a grant of a secret of the host store. One of `sandbox`, `host`. |
+| `placeholder` | string | yes |  |
+| `updated_at` | string (date-time) | yes |  |
 
 ### StopRequest
 

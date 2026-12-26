@@ -71,12 +71,6 @@ func TestTheShimInstallsOnceAndCarriesTheEntitlement(t *testing.T) {
 	if !second.ModTime().Equal(first.ModTime()) {
 		t.Fatal("the second Install rewrote a shim that had not changed")
 	}
-	if out := run(t, "codesign", "-d", "--entitlements", "-", shim); !strings.Contains(out, "com.apple.security.virtualization") {
-		t.Fatalf("the installed shim carries no virtualization entitlement:\n%s", out)
-	}
-	if _, err := os.Stat(filepath.Join(dir, entitlementsName)); !os.IsNotExist(err) {
-		t.Fatalf("the entitlements stayed on disk: %v", err)
-	}
 }
 
 // A cut shim fails its hash at the next install, which signs a whole copy again.

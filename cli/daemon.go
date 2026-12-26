@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -17,13 +19,36 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	logPath := flags.String("log", "", "")
 	provider := flags.String("provider", "", "")
 	timeout := flags.Duration("timeout", DefaultTimeout, "")
-	var insecure []string
+	var insecure, private, allowed []string
 	flags.Var((*hostList)(&insecure), "insecure-registry", "")
+	flags.Var((*hostList)(&private), "private-registry", "")
+	flags.Var((*hostList)(&allowed), "allowed-registry", "")
 	var storage *int64
 	flags.Var(optionalMiB{&storage}, "storage-size", "")
 	var allowPrivate, nameservers []string
 	flags.Var((*commaList)(&allowPrivate), "egress-allow-private", "")
 	flags.Var((*commaList)(&nameservers), "nameserver", "")
+	var limits daemon.ImageLimits
+	flags.Var(capBytes{&limits.Manifest}, "image-max-manifest-size", "")
+	flags.Var(capBytes{&limits.Config}, "image-max-config-size", "")
+	flags.Var(capBytes{&limits.Download}, "image-max-download-size", "")
+	flags.Var(capBytes{&limits.Unpacked}, "image-max-unpacked-size", "")
+	flags.Var(capBytes{&limits.File}, "image-max-file-size", "")
+	flags.Var(capCount{&limits.Files}, "image-max-file-count", "")
+	var forwardConns, forwardConnsPerPort int64
+	flags.Var(capCount{&forwardConns}, "max-forward-conns", "")
+	flags.Var(capCount{&forwardConnsPerPort}, "max-forward-conns-per-port", "")
+	forwardIdle := flags.Duration("forward-idle-timeout", 0, "")
+	var execLimits daemon.ExecLimits
+	flags.Var(capCount{&execLimits.Execs}, "max-execs", "")
+	flags.Var(capCount{&execLimits.ExecsPerSandbox}, "max-execs-per-sandbox", "")
+	flags.Var(capBytes{&execLimits.ExecOutput}, "exec-output-budget", "")
+	flags.Var(capCount{&execLimits.Followers}, "max-log-followers", "")
+	flags.Var(capCount{&execLimits.FollowersPerSandbox}, "max-log-followers-per-sandbox", "")
+	var snapshotBudget int64
+	flags.Var(capBytes{&snapshotBudget}, "snapshot-max-total-size", "")
+	var autostartWorkers int64
+	flags.Var(capCount{&autostartWorkers}, "autostart-workers", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return err
@@ -34,19 +59,29 @@ func (a App) daemon(ctx context.Context, args []string) error {
 	if err := a.noRemote("daemon"); err != nil {
 		return err
 	}
+	if *forwardIdle < 0 {
+		return fmt.Errorf("--forward-idle-timeout must not be negative, got %s", *forwardIdle)
+	}
 
 	return daemon.Run(ctx, daemon.Config{
-		Version:      a.Version,
-		Root:         a.Root,
-		Out:          a.Out,
-		Insecure:     insecure,
-		PullTimeout:  *timeout,
-		InitPath:     a.InitPath,
-		Provider:     *provider,
-		LogPath:      *logPath,
-		StorageMiB:   storage,
-		AllowPrivate: allowPrivate,
-		Nameservers:  nameservers,
+		Version:           a.Version,
+		Root:              a.Root,
+		Out:               a.Out,
+		Insecure:          insecure,
+		PrivateRegistries: private,
+		AllowedRegistries: allowed,
+		PullTimeout:       *timeout,
+		InitPath:          a.InitPath,
+		Provider:          *provider,
+		LogPath:           *logPath,
+		StorageMiB:        storage,
+		AllowPrivate:      allowPrivate,
+		Nameservers:       nameservers,
+		ImageLimits:       limits,
+		ForwardLimits:     daemon.ForwardLimits{MaxConns: int(forwardConns), MaxConnsPerPort: int(forwardConnsPerPort), IdleTimeout: *forwardIdle},
+		ExecLimits:        execLimits,
+		SnapshotBudget:    snapshotBudget,
+		AutostartWorkers:  autostartWorkers,
 	})
 }
 
@@ -140,4 +175,67 @@ func backoffError(backoff []string) error {
 	}
 
 	return fmt.Errorf("tasks in backoff: %s", strings.Join(backoff, ", "))
+}
+
+// shutdownTargets are the units systemd starts for a host going down. A park outside one would stop sandboxes for nothing.
+var shutdownTargets = []string{"reboot.target", "poweroff.target", "halt.target", "kexec.target"}
+
+// queuedJobs lists the jobs systemd has queued; a test replaces it.
+var queuedJobs = func(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "systemctl", "list-jobs", "--no-legend", "--no-pager").Output()
+	if err != nil {
+		return "", fmt.Errorf("systemctl list-jobs: %w", err)
+	}
+
+	return string(out), nil
+}
+
+// hostGoingDown says jobs, systemctl list-jobs lines of id, unit, type and state, hold the start of a shutdown target.
+func hostGoingDown(jobs string) bool {
+	for line := range strings.Lines(jobs) {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && slices.Contains(shutdownTargets, fields[1]) && fields[2] == "start" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// daemonPark is shard-shutdown.service's ExecStop. It parks the sandboxes only when the host is going down, so a stop
+// of the unit alone, or a restart of shard, leaves them running.
+func (a App) daemonPark(ctx context.Context, args []string) error {
+	flags := newFlags("daemon park")
+	if err := parseVerb(flags, args); err != nil {
+		return err
+	}
+	if rest := flags.Args(); len(rest) != 0 {
+		return fmt.Errorf("daemon park takes no arguments, got %s", gotArgs(rest))
+	}
+
+	jobs, err := queuedJobs(ctx)
+	if err != nil {
+		return err
+	}
+	if !hostGoingDown(jobs) {
+		fmt.Fprintln(a.Out, "no reboot, poweroff, halt or kexec is queued, so the sandboxes keep running")
+
+		return nil
+	}
+
+	c, err := a.localClient("daemon park")
+	if err != nil {
+		return err
+	}
+	parked, err := c.Park(ctx)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(a.Out, "parked %d, stuck %d, skipped %d\n", parked.Parked, parked.Stuck, parked.Skipped)
+	if parked.Stuck > 0 {
+		return fmt.Errorf("%d sandboxes did not park in time; the daemon log names them, and their next start repairs what the reboot cuts", parked.Stuck)
+	}
+
+	return nil
 }

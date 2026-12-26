@@ -71,6 +71,12 @@ type Provider interface {
 	DialPort(ctx context.Context, id string, port uint16) (net.Conn, error)
 }
 
+// HostReleaser is a provider whose stopped sandbox still holds host state a reboot would cut: the runtime's own record,
+// the cgroup and the mounts. ReleaseHost lets go of them and keeps the files, so the next Start builds the sandbox again.
+type HostReleaser interface {
+	ReleaseHost(ctx context.Context, id string) error
+}
+
 // Capabilities is one boolean per optional verb. Never pretend providers are equal.
 type Capabilities struct {
 	Pause  bool `json:"pause"`
@@ -248,4 +254,6 @@ type Environment interface {
 	TrustProxy(proxyCA []byte) error
 	// Resize sets the bounds the next start runs under, and grows the disk to its new bound; it never shrinks one.
 	Resize(res Resources) error
+	// DiskBound is the disk bound in MiB the substrate holds, which a resize sets before the sandbox record.
+	DiskBound() (int64, error)
 }

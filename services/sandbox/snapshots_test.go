@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/size"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/sandboxstate"
 )
@@ -30,7 +31,7 @@ func snapshotSource() models.Sandbox {
 func storedSnapshot(t *testing.T, l layers, snap models.Snapshot) models.Snapshot {
 	t.Helper()
 
-	made, err := l.snapshots.Create(snap, func(files string) error {
+	made, err := l.snapshots.Create(snap, func(_, files string) error {
 		return os.WriteFile(filepath.Join(files, "upper"), []byte("kept"), 0o600)
 	})
 	if err != nil {
@@ -46,7 +47,7 @@ func baseSnapshot() models.Snapshot {
 
 func TestCreateSnapshotCopiesAStoppedSandbox(t *testing.T) {
 	r := &recorder{}
-	svc, l := newService(t, r, snapshotSource())
+	svc, l := newService(t, r, snapshotSource(), onDisk(2048))
 
 	snap, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web", Name: "base"})
 	if err != nil {
@@ -132,7 +133,7 @@ func TestCreateSnapshotRefusesATagThatMovedSinceTheSourceRan(t *testing.T) {
 }
 
 func TestCreateSnapshotRefusesANameAnotherSnapshotHolds(t *testing.T) {
-	svc, l := newService(t, &recorder{}, snapshotSource())
+	svc, l := newService(t, &recorder{}, snapshotSource(), onDisk(2048))
 	held := storedSnapshot(t, l, baseSnapshot())
 
 	_, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web", Name: "base"})
@@ -289,7 +290,7 @@ func TestCreateFromASnapshotOnAMicroVMOnlyGrowsTheDisk(t *testing.T) {
 func TestCreateFromASnapshotRefusesADiskSmallerThanItsFiles(t *testing.T) {
 	r := &recorder{}
 	svc, l := newService(t, r, models.Sandbox{})
-	snap, err := l.snapshots.Create(baseSnapshot(), func(files string) error {
+	snap, err := l.snapshots.Create(baseSnapshot(), func(_, files string) error {
 		return os.WriteFile(filepath.Join(files, "upper"), make([]byte, 3<<20), 0o600)
 	})
 	if err != nil {
@@ -351,5 +352,100 @@ func TestRemoveSnapshotLeavesNothingToInspect(t *testing.T) {
 	}
 	if err := svc.RemoveSnapshot(t.Context(), snap.ID); !errors.Is(err, sandboxstate.ErrSnapshotNotFound) {
 		t.Errorf("a second remove returned %v, want the snapshot not found", err)
+	}
+}
+
+// A snapshot whose disk bound could pass the budget is refused before the copy, and every snapshot already taken stays.
+func TestCreateSnapshotPastTheBudgetIsRefusedAndKeepsEverySnapshot(t *testing.T) {
+	r := &recorder{}
+	// The source's 2048 MiB bound fills the budget alone, so the snapshot already held tips it over.
+	svc, l := newService(t, r, snapshotSource(), onDisk(2048), func(c *sandbox.Config) { c.SnapshotBudget = 2048 * size.MiB })
+	kept := storedSnapshot(t, l, baseSnapshot())
+
+	_, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web", Name: "next"})
+
+	var refused *sandbox.RequestError
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "--snapshot-max-total-size") {
+		t.Fatalf("a snapshot past the budget returned %v, want a request error naming the flag", err)
+	}
+	if slices.Contains(r.calls, "provider.Snapshot") {
+		t.Error("a snapshot past the budget reached the provider")
+	}
+	if all, err := l.snapshots.List(); err != nil || len(all) != 1 || all[0].ID != kept.ID {
+		t.Errorf("after the refusal the store holds %+v and %v, want only %s", all, err, kept.ID)
+	}
+}
+
+// A copy still running holds its disk bound, so two copies never pass the budget together, and its hold ends with it.
+func TestARunningSnapshotCopyHoldsItsBoundUntilItEnds(t *testing.T) {
+	r := &recorder{}
+	svc, _ := newService(t, r, snapshotSource(), onDisk(2048), func(c *sandbox.Config) { c.SnapshotBudget = 3000 * size.MiB })
+
+	release, err := svc.ReserveSnapshot("other", 2048*size.MiB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web"}); err == nil {
+		t.Fatal("a snapshot beside a running copy that leaves too little room was taken")
+	}
+
+	release()
+	if _, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web"}); err != nil {
+		t.Fatalf("a snapshot once the other copy ended: %v", err)
+	}
+	// The finished copy holds only what it took, far below its bound, so another fits.
+	if _, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web"}); err != nil {
+		t.Fatalf("a second snapshot after the first ended: %v", err)
+	}
+}
+
+// diskEnv is a substrate that holds a disk bound of mib, whatever the sandbox record says.
+type diskEnv struct {
+	models.Environment
+
+	mib int64
+}
+
+func (e diskEnv) DiskBound() (int64, error) { return e.mib, nil }
+
+type diskEnvs struct{ mib int64 }
+
+func (d diskEnvs) Environment(string) (models.Environment, error) { return diskEnv{mib: d.mib}, nil }
+
+// onDisk gives every sandbox a substrate disk bound of mib.
+func onDisk(mib int64) func(*sandbox.Config) {
+	return func(c *sandbox.Config) { c.Environments = diskEnvs{mib} }
+}
+
+// Between a copy's record going visible and its create returning, the record counts once, at the copy's hold.
+func TestASnapshotWhoseCopyStillHoldsItsBoundCountsOnce(t *testing.T) {
+	r := &recorder{}
+	svc, l := newService(t, r, snapshotSource(), onDisk(2048), func(c *sandbox.Config) { c.SnapshotBudget = 4096 * size.MiB })
+	// The first copy's record is stored while its 2048 MiB hold, tied to that record, is still held.
+	first := storedSnapshot(t, l, baseSnapshot())
+	release := svc.HoldSnapshot(first.ID, 2048*size.MiB)
+	defer release()
+
+	if _, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web"}); err != nil {
+		t.Fatalf("a second 2048 MiB snapshot beside one 2048 MiB copy under a 4096 MiB budget: %v", err)
+	}
+}
+
+// A resize grows the substrate before the record, so a record update that failed leaves the record short; the budget
+// and the snapshot both go by the disk the substrate holds.
+func TestASnapshotCountsTheDiskTheSubstrateHoldsNotAShortRecord(t *testing.T) {
+	// The record says 2048 MiB, which fits the budget; the grown disk is 4096 MiB, which does not.
+	svc, _ := newService(t, &recorder{}, snapshotSource(), onDisk(4096), func(c *sandbox.Config) { c.SnapshotBudget = 3000 * size.MiB })
+	if _, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web"}); err == nil {
+		t.Fatal("a snapshot of a 4096 MiB disk was taken under a 3000 MiB budget because the record said 2048 MiB")
+	}
+
+	svc, _ = newService(t, &recorder{}, snapshotSource(), onDisk(4096))
+	snap, err := svc.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.DiskMiB != 4096 {
+		t.Errorf("the snapshot records a %d MiB disk, want the 4096 MiB the substrate holds", snap.DiskMiB)
 	}
 }

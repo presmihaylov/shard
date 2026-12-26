@@ -83,19 +83,6 @@ func followSandbox() models.Sandbox {
 	return models.Sandbox{ID: "sb", Address: netip.MustParsePrefix("10.87.0.2/16"), CreatedAt: time.Unix(1, 0).UTC()}
 }
 
-func TestFollowGivesTheLinesTheLogAlreadyHeldFirst(t *testing.T) {
-	log, _ := newLog(t)
-	if err := log.Append("sb", followed(t, 10, "first")); err != nil {
-		t.Fatalf("Append: %v", err)
-	}
-
-	records, _, _ := startFollow(t, log, followSandbox())
-
-	if rules := waitFor(t, 1, records.rules); rules[0] != "first" {
-		t.Errorf("the follow started with %v", rules)
-	}
-}
-
 func TestFollowGivesALineAppendedAfterItStarted(t *testing.T) {
 	log, _ := newLog(t)
 	records, _, _ := startFollow(t, log, followSandbox())

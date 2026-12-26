@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -64,7 +65,7 @@ func TestTheFrontClosesAConnectionPastTheCapOfItsSource(t *testing.T) {
 	up := fakeDaemon(t)
 	env := newTokenEnv(t)
 	address := frontWith(t, up.root, env.secret, func(s *Server, listener net.Listener) net.Listener {
-		s.preAuth = newPreAuth(8, 2)
+		s.preAuth = newPreAuth(8, 8, 2)
 
 		return listener
 	})
@@ -85,7 +86,7 @@ func TestAnAuthorizedConnectionLeavesTheCap(t *testing.T) {
 	up := fakeDaemon(t)
 	env := newTokenEnv(t)
 	address := frontWith(t, up.root, env.secret, func(s *Server, listener net.Listener) net.Listener {
-		s.preAuth = newPreAuth(8, 2)
+		s.preAuth = newPreAuth(8, 8, 2)
 
 		return listener
 	})
@@ -140,27 +141,126 @@ func TestTheFrontClosesAConnectionThatSendsNoHead(t *testing.T) {
 }
 
 func TestThePreAuthCapCountsInTotalAndPerSource(t *testing.T) {
-	gate := newPreAuth(3, 2)
+	gate := newPreAuth(3, 3, 2)
 	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
 
+	var first *slot
 	for i := range 2 {
-		if !gate.enter(a) {
+		held, ok := gate.enter(a)
+		if !ok {
 			t.Fatalf("connection %d from one source did not fit a per-source cap of 2", i+1)
 		}
+		first = cmp.Or(first, held)
 	}
-	if gate.enter(a) {
+	if _, ok := gate.enter(a); ok {
 		t.Fatal("a third connection from one source passed a per-source cap of 2")
 	}
-	if !gate.enter(b) {
+	if _, ok := gate.enter(b); !ok {
 		t.Fatal("a connection from a second source did not fit")
 	}
-	if gate.enter(b) {
+	if _, ok := gate.enter(b); ok {
 		t.Fatal("a fourth connection passed a total cap of 3")
 	}
 
-	gate.leave(a)
-	if !gate.enter(b) {
+	first.free()
+	first.free()
+	if _, ok := gate.enter(b); !ok {
 		t.Error("the slot a connection left was not given to the next one")
+	}
+	if _, ok := gate.enter(b); ok {
+		t.Error("a second free of one slot gave back a slot it did not hold")
+	}
+}
+
+// Remote clients cannot fill the slots of loopback peers, and loopback peers cannot fill theirs.
+func TestLoopbackPeersHaveACapOfTheirOwn(t *testing.T) {
+	gate := newPreAuth(2, 2, 2)
+
+	for _, remote := range []string{"192.0.2.1", "192.0.2.2"} {
+		if _, ok := gate.enter(netip.MustParseAddr(remote)); !ok {
+			t.Fatalf("remote %s did not fit an empty remote pool of 2", remote)
+		}
+	}
+	if _, ok := gate.enter(netip.MustParseAddr("192.0.2.3")); ok {
+		t.Fatal("a third remote client passed a remote pool of 2")
+	}
+	if _, ok := gate.enterPending(); ok {
+		t.Fatal("a trusted proxy's connection passed a full remote pool")
+	}
+
+	for _, local := range []string{"127.0.0.1", "::1"} {
+		if _, ok := gate.enter(netip.MustParseAddr(local)); !ok {
+			t.Errorf("loopback peer %s was refused while only the remote pool was full", local)
+		}
+	}
+	if _, ok := gate.enter(netip.MustParseAddr("127.0.0.2")); ok {
+		t.Error("a third loopback peer passed a loopback pool of 2")
+	}
+}
+
+func TestAnIPv6ClientCountsByItsSlash64(t *testing.T) {
+	gate := newPreAuth(8, 8, 2)
+
+	for _, addr := range []string{"2001:db8::1", "2001:db8::2"} {
+		if _, ok := gate.enter(netip.MustParseAddr(addr)); !ok {
+			t.Fatalf("%s did not fit an empty /64", addr)
+		}
+	}
+	if _, ok := gate.enter(netip.MustParseAddr("2001:db8::ffff:1")); ok {
+		t.Error("a third address in one /64 passed a per-source cap of 2")
+	}
+	if _, ok := gate.enter(netip.MustParseAddr("2001:db8:0:1::1")); !ok {
+		t.Error("an address in the next /64 was refused")
+	}
+}
+
+// A trusted proxy's connection holds a remote place until its header names the client, then counts as that client.
+func TestAPendingSlotSettlesOnTheClientItsHeaderNames(t *testing.T) {
+	gate := newPreAuth(2, 1, 1)
+	a, b := netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("198.51.100.2")
+
+	settle := func(client netip.Addr) (*slot, bool) {
+		t.Helper()
+		held, ok := gate.enterPending()
+		if !ok {
+			t.Fatalf("a trusted proxy's connection did not fit before it named %s", client)
+		}
+
+		return held, held.settle(client)
+	}
+
+	if _, ok := settle(a); !ok {
+		t.Fatal("the first connection of client a was refused")
+	}
+	if _, ok := settle(a); ok {
+		t.Fatal("a second connection of client a passed a per-source cap of 1")
+	}
+	second, ok := settle(b)
+	if !ok {
+		t.Fatal("client b was refused")
+	}
+
+	second.free()
+	if _, ok := settle(netip.MustParseAddr("127.0.0.1")); !ok {
+		t.Fatal("a loopback client named through the proxy was refused")
+	}
+	if _, ok := gate.enterPending(); !ok {
+		t.Error("the loopback client kept a remote place after it moved to the loopback pool")
+	}
+}
+
+func TestThePoolsSplitTheTotal(t *testing.T) {
+	for _, c := range []struct {
+		total, remote, local int
+	}{
+		{total: 32, remote: 16, local: 16},
+		{total: 128, remote: 64, local: 64},
+		{total: 262111, remote: 262047, local: 64},
+	} {
+		remote, local := preAuthPools(c.total)
+		if remote != c.remote || local != c.local {
+			t.Errorf("a total of %d split into %d remote and %d loopback, want %d and %d", c.total, remote, local, c.remote, c.local)
+		}
 	}
 }
 

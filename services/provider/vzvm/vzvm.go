@@ -287,7 +287,7 @@ func writeJSON(path string, value any) error {
 	return nil
 }
 
-// HeldLogs is the console log: the vmm holds it, while the daemon itself writes each process log and rotates it as it writes.
+// HeldLogs is the console log, which the shim bounds as it writes, and which a shim an older shard started writes unbounded.
 func (p *Provider) HeldLogs(id string) ([]string, error) {
 	dir, err := p.dir(id)
 	if err != nil {

@@ -59,7 +59,7 @@ type Images interface {
 
 // Snapshots is the part of sandboxstate.Snapshots the snapshot verbs drive.
 type Snapshots interface {
-	Create(snap models.Snapshot, fill func(files string) error) (models.Snapshot, error)
+	Create(snap models.Snapshot, fill func(id, files string) error) (models.Snapshot, error)
 	Resolve(ref string) (string, error)
 	Get(id string) (models.Snapshot, error)
 	List() ([]models.Snapshot, error)
@@ -105,6 +105,7 @@ type Config struct {
 	Network      Network
 	Provider     models.Provider
 	Secrets      Secrets
+	Owned        OwnedSecrets
 	Policies     Policies
 	Substrate    Substrate
 	Environments Environments
@@ -112,6 +113,8 @@ type Config struct {
 	ProxyCA func() ([]byte, error)
 	// PullTimeout bounds one pull; zero is no bound.
 	PullTimeout time.Duration
+	// SnapshotBudget bounds the host bytes all snapshots take together; zero takes DefaultSnapshotBudget.
+	SnapshotBudget int64
 	// HostMemoryMiB is the most memory a create may ask for, the host's total; zero is no bound, which only a test sets.
 	HostMemoryMiB int64
 	// HostCPUs is the most CPUs a create may ask for, the ones the daemon may run on; zero is no bound, which only a test sets.
@@ -136,23 +139,45 @@ type Config struct {
 	Redact func(string) string
 	// Ports puts up the forwards of the running sandboxes; nil puts up none, which only a test does.
 	Ports Ports
+	// MaxExecs and MaxExecsPerSandbox bound the execs that run at once, files execs included; zero is the default.
+	MaxExecs           int
+	MaxExecsPerSandbox int
+	// ExecOutputBudget bounds the output the exited execs of every sandbox keep, in bytes; zero is DefaultExecOutputBudget.
+	ExecOutputBudget int64
+	// AutostartWorkers is how many sandboxes a daemon start brings back at once; zero is one per CPU, at most DefaultAutostartWorkers.
+	AutostartWorkers int
+	// AutostartBudget and AutostartStopGrace override DefaultAutostartBudget and DefaultAutostartStopGrace, which only a test does.
+	AutostartBudget    time.Duration
+	AutostartStopGrace time.Duration
+	// ParkWorkers and ParkBudget override DefaultParkWorkers and DefaultParkBudget, which only a test does.
+	ParkWorkers int
+	ParkBudget  time.Duration
 }
 
 // Service owns create, start, stop and rm, and serializes them per sandbox in memory: one process holds it.
 type Service struct {
 	cfg Config
 
+	// up admits each bring-up of a runtime; a host shutdown's park closes it until the daemon restarts.
+	up upGate
+
 	mu    sync.Mutex
 	locks map[string]*sandboxLock
 	// pulls ends the pull of each create still in Complete, so rm and stop need not wait for the download.
 	pulls map[string]context.CancelCauseFunc
 
+	// snapHolds is each running snapshot copy's claim on the budget; under snapMu.
+	snapMu    sync.Mutex
+	snapHolds map[*snapshotHold]struct{}
+
 	// execs holds every exec from its create to its end, so an attach and a resize find it by id.
 	execMu sync.Mutex
 	execs  map[string]*execSession
-	// running counts each sandbox's admitted execs until their commands end, and runningAll their sum; both under execMu.
-	running    map[string]int
-	runningAll int
+	// execSlots counts the admitted execs until their commands end, fileSlots the file operations; both under execMu.
+	execSlots slots
+	fileSlots slots
+	// handoff is execHandoff, a field so a test can shorten it before any exec.
+	handoff time.Duration
 
 	// portsMu makes the check that no other sandbox forwards a host port one step with the write that claims it.
 	portsMu sync.Mutex
@@ -163,7 +188,7 @@ func New(cfg Config) *Service {
 		cfg.Ports = noPorts{}
 	}
 
-	return &Service{cfg: cfg, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, running: map[string]int{}}
+	return &Service{cfg: cfg, handoff: execHandoff, snapHolds: map[*snapshotHold]struct{}{}, locks: map[string]*sandboxLock{}, pulls: map[string]context.CancelCauseFunc{}, execs: map[string]*execSession{}, execSlots: newSlots(), fileSlots: newSlots()}
 }
 
 // CreateRequest is what a create names. It is the JSON body of POST /v0/sandboxes.
@@ -177,6 +202,8 @@ type CreateRequest struct {
 	// Secrets is what the guest gets a placeholder for, each under its own name unless SecretEnv names another.
 	Secrets   []string          `json:"secrets,omitempty"`
 	SecretEnv map[string]string `json:"secret_env,omitempty" doc:"The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable."`
+	// SandboxSecrets are secrets the sandbox owns: their values are set here, never in the host store, and go with the sandbox.
+	SandboxSecrets []SandboxSecretSpec `json:"sandbox_secrets,omitempty" maxItems:"256" doc:"Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy."`
 	// Policy is what the host enforces for the sandbox.
 	Policy    string          `json:"policy,omitempty"`
 	Resources ResourceRequest `json:"resources" required:"false"`
@@ -234,7 +261,9 @@ func (r ResourceRequest) bounds() models.Resources {
 }
 
 // fronted says the sandbox's web traffic goes through the proxy, which a policy and a grant both need.
-func (r CreateRequest) fronted() bool { return r.Policy != "" || len(r.Secrets) != 0 }
+func (r CreateRequest) fronted() bool {
+	return r.Policy != "" || len(r.Secrets) != 0 || len(r.SandboxSecrets) != 0
+}
 
 // RequestError is a request refused before anything was claimed, and never the state of a sandbox.
 type RequestError struct {
@@ -562,6 +591,10 @@ func (s *Service) status(ctx context.Context, id, op string) (models.Status, err
 // Prepare writes the pending record and answers at once. The pull and the start run later, in Complete,
 // so a create returns before the download and the sandbox reaches running or failed in the background.
 func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbox, error) {
+	// A parked daemon would only fail the record at Complete's admit, so it makes none.
+	if err := s.refuseParked(); err != nil {
+		return models.Sandbox{}, err
+	}
 	if err := validate(req); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -645,8 +678,10 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 			Resources: res,
 			Secrets:   req.Secrets,
 			SecretEnv: secretEnv(req),
-			Policy:    req.Policy,
-			Ports:     byHostPort(req.Ports),
+			// The values go in at Complete, which holds the request; the record names the secrets only.
+			SandboxSecrets: ownedNames(req.SandboxSecrets),
+			Policy:         req.Policy,
+			Ports:          byHostPort(req.Ports),
 			// Recorded, never resolved to 30 here, so a record says whether create named a grace.
 			StopGraceSeconds: clonePtr(req.StopGraceSeconds),
 			CreatedAt:        time.Now().UTC(),
@@ -810,6 +845,10 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	// Past the commit point the sandbox is live, so a later error names it and never marks it failed.
 	committed := false
 
+	// Registered before the fail and the teardown, so the gate holds this create until both are done.
+	leave := func(error) {}
+	defer func() { leave(err) }()
+
 	// A shutdown cancels the work rather than fails the create: the next daemon reconciles the pending
 	// record against the substrate, so an interrupted start that took is found running, not lost.
 	defer func() {
@@ -848,12 +887,26 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 		}
 	}()
 
+	// Runs before the teardown drops the sandbox's file, which is the only copy of these values the redactor reads.
+	defer func() { err = s.redactOwned(err, req.SandboxSecrets) }()
+
+	if err := s.ownSecrets(&td, id, req.SandboxSecrets); err != nil {
+		return err
+	}
+
 	img := seed.img
 	if sb.Snapshot == "" {
 		// Only the pull can be cancelled: the teardown and the fail below run under ctx, which rm never ends.
 		if img, err = s.pull(pullCtx, req); err != nil {
 			return err
 		}
+	}
+
+	// After the pull, so a park never waits on a download; before the network, so a refused create builds nothing.
+	if leave, err = s.admit(id); err != nil {
+		leave = func(error) {}
+
+		return err
 	}
 
 	dir, err := s.cfg.Repo.Dir(id)
@@ -1103,6 +1156,20 @@ func secretVariables(req CreateRequest) ([]string, error) {
 		variables = append(variables, variable)
 	}
 
+	owned, err := ownedVariables(req)
+	if err != nil {
+		return nil, err
+	}
+	for _, variable := range owned {
+		if slices.Contains(bundle.TrustEnv, variable) {
+			return nil, &RequestError{Err: fmt.Errorf("a sandbox secret cannot go in $%s: the proxy sets $%s to its trust store; use another variable", variable, variable)}
+		}
+		if slices.Contains(variables, variable) {
+			return nil, &RequestError{Err: fmt.Errorf("two secrets go in $%s: give each its own variable", variable)}
+		}
+		variables = append(variables, variable)
+	}
+
 	return variables, nil
 }
 
@@ -1119,6 +1186,8 @@ func (s *Service) frozenFor(names []string, fn func() error) error {
 // an environment variable. The value never comes near this: the proxy substitutes it on the way out.
 func (s *Service) grantSecrets(req CreateRequest) ([]string, error) {
 	env := slices.Clone(req.Env)
+	// The proxy finds a secret by its placeholder, so no two the sandbox holds may share one.
+	placeholders := map[string]string{}
 
 	for i, name := range req.Secrets {
 		sec, err := s.cfg.Secrets.Get(name)
@@ -1133,9 +1202,39 @@ func (s *Service) grantSecrets(req CreateRequest) ([]string, error) {
 		}
 
 		env = append(env, SecretVariable(req.SecretEnv, name)+"="+sec.Placeholder)
+		placeholders[sec.Placeholder] = name
+	}
+
+	for _, spec := range req.SandboxSecrets {
+		settledSecret, err := secret.CheckOwning(spec.owning(spec.Name, secret.SandboxSecret{}, false))
+		if err != nil {
+			return nil, ownedRefused(err)
+		}
+		if other, taken := placeholders[settledSecret.Placeholder]; taken {
+			return nil, &RequestError{Err: fmt.Errorf("secrets %s and %s share a placeholder, and the proxy finds a secret by its placeholder: give each its own", other, spec.Name)}
+		}
+		placeholders[settledSecret.Placeholder] = spec.Name
+		if settledSecret.Variable != "" {
+			env = append(env, settledSecret.Variable+"="+settledSecret.Placeholder)
+		}
 	}
 
 	return env, nil
+}
+
+// ownedNames is the sorted names of the secrets a create gives the sandbox, which its record keeps.
+func ownedNames(specs []SandboxSecretSpec) []string {
+	if len(specs) == 0 {
+		return nil
+	}
+
+	names := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	slices.Sort(names)
+
+	return names
 }
 
 // The pending record prevents prune from removing the rootfs during the pull.
@@ -1244,7 +1343,13 @@ func (s *Service) start(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *Service) startWithin(ctx context.Context, id string) error {
+func (s *Service) startWithin(ctx context.Context, id string) (err error) {
+	done, err := s.admit(id)
+	if err != nil {
+		return err
+	}
+	defer func() { done(err) }()
+
 	// The lease survived the stop, so this hands back the same address over a namespace built again.
 	if _, err := s.cfg.Network.Allocate(ctx, id); err != nil {
 		return err
@@ -1335,6 +1440,11 @@ func (s *Service) Stop(ctx context.Context, ref string, req StopRequest) (models
 
 // stop ends the sandbox, giving each process grace after SIGTERM; a paused one has nothing running to give it to.
 func (s *Service) stop(ctx context.Context, id string, force bool, grace time.Duration) error {
+	return s.stopAs(ctx, id, force, grace, byOperator)
+}
+
+// stopAs is stop with mark saying who stopped it: an operator, or a host shutdown that leaves it owed a start.
+func (s *Service) stopAs(ctx context.Context, id string, force bool, grace time.Duration, mark func(*models.Sandbox) error) error {
 	sb, err := s.cfg.Repo.Get(id)
 	if err != nil {
 		return err
@@ -1370,7 +1480,7 @@ func (s *Service) stop(ctx context.Context, id string, force bool, grace time.Du
 			return s.dropCheckpoint(id)
 		case sb.State == models.StateStopped && !status.Alive():
 			// A second stop changes nothing but the mark and the checkpoint, which an earlier stop's failed drop leaves behind (SHARD-592).
-			if err := s.cfg.Repo.Update(id, byOperator); err != nil {
+			if err := s.cfg.Repo.Update(id, mark); err != nil {
 				return err
 			}
 
@@ -1409,7 +1519,7 @@ func (s *Service) stop(ctx context.Context, id string, force bool, grace time.Du
 			supervisorFailed(sb, status.SupervisorFailed)
 		}
 
-		return byOperator(sb)
+		return mark(sb)
 	})
 	if err != nil {
 		return err
@@ -1582,6 +1692,7 @@ func (s *Service) free(ctx context.Context, id string) error {
 		{"forwarded host ports", func() error { return s.closePorts(id) }},
 		{heldRuntime, func() error { return s.cfg.Provider.Remove(ctx, id) }},
 		{heldNetwork, func() error { return s.cfg.Network.Release(ctx, id) }},
+		{heldSandboxSecrets, func() error { return s.cfg.Owned.Drop(id) }},
 		{heldRecord, func() error { return s.cfg.Repo.Delete(id) }},
 		// The ruleset is rendered from the records and the leases, so it is right only once this sandbox is in neither.
 		{"host rules", func() error { return s.cfg.Network.ReapplyAll(ctx) }},

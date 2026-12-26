@@ -24,6 +24,8 @@ _ACCEPT_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _CONTROL_LIMIT = 125
 # The daemon sends a stream id and at most 1 MiB, so four times that is a broken peer, not a message.
 MESSAGE_LIMIT = 4 * 1024 * 1024
+# The daemon sends each message as one frame, so a message in more pieces than this is a broken peer.
+FRAGMENT_LIMIT = 1024
 
 
 def handshake_key() -> str:
@@ -80,6 +82,7 @@ class MessageReader:
         self._opcode: int | None = None
         self._fragments: list[bytes] = []
         self._fragmented = 0
+        self._pieces = 0
 
     def feed(self, data: bytes) -> list[Message]:
         self._buffer += data
@@ -141,7 +144,11 @@ class MessageReader:
         self._fragmented += len(payload)
         if self._fragmented > MESSAGE_LIMIT:
             raise ProtocolError(f"the daemon sent a WebSocket message over {MESSAGE_LIMIT} bytes")
-        self._fragments.append(payload)
+        self._pieces += 1
+        if self._pieces > FRAGMENT_LIMIT:
+            raise ProtocolError(f"the daemon sent a WebSocket message in more than {FRAGMENT_LIMIT} fragments")
+        if payload:
+            self._fragments.append(payload)
         if not fin:
             self._opcode = kind
             return None
@@ -149,4 +156,5 @@ class MessageReader:
         self._opcode = None
         self._fragments = []
         self._fragmented = 0
+        self._pieces = 0
         return message

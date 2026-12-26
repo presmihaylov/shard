@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -634,5 +635,45 @@ func TestTailLogsAnUnreadableRecordOnceOverLiveDrops(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "cannot be listed") {
 		t.Errorf("a partial list logged the whole-failure line: %q", out.String())
+	}
+}
+
+// fakeNames answers every sandbox's lookups from one table.
+type fakeNames map[string][]string
+
+func (f fakeNames) Names(id string, addr netip.Addr) []string { return f[id+"/"+addr.String()] }
+
+// A raw port a name rule opened is logged as an allow that names what the sandbox resolved, and a drop by a name rule names it too.
+func TestTailNamesTheNameARawPortWasJudgedBy(t *testing.T) {
+	sb := sandbox(t)
+	allow := EffectiveRule{ID: "3", Rule: models.Rule{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomainSuffix, Value: "supabase.co"}, Protocol: "tcp", Ports: []int{5432}}}
+	deny := EffectiveRule{ID: "2", Rule: models.Rule{Action: models.ActionDeny, Destination: models.Destination{Kind: models.DestinationCIDR, Value: "203.0.113.0/24"}, Protocol: "tcp", Ports: []int{25}}}
+	root := t.TempDir()
+	decisions := NewLog(fakeDirs{root: root})
+	tailer := NewTailer(root, decisions, &fakeSandboxes{sandboxes: []models.Sandbox{sb}}, fakeRules{rules: []EffectiveRule{deny, allow}}, nil, log.New(io.Discard, "", 0)).
+		WithNames(fakeNames{"sb/203.0.113.7": {"db.supabase.co"}})
+
+	ring := &fakeRing{records: []kmsg.Record{
+		drops(7, 110, "3 sum="+RuleSum(allow.Rule)+" verdict=allow"),
+		// An address rule's drop carries no name, even to an address the sandbox resolved.
+		drops(8, 120, "2 sum="+RuleSum(deny.Rule)),
+	}}
+	if err := tailer.Run(t.Context(), ring); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	records, _, err := decisions.Tail(sb.ID)
+	if err != nil {
+		t.Fatalf("Tail: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("the log holds %+v", records)
+	}
+	if got := records[0]; got.Verdict != string(models.ActionAllow) || got.Host != "db.supabase.co" || got.Address != "203.0.113.7" || got.RuleText != FormatRule(allow.Rule) ||
+		got.Reason != "the host chains allowed a tcp connection to an address the sandbox resolved from a name" {
+		t.Errorf("the allow became %+v", got)
+	}
+	if got := records[1]; got.Verdict != string(models.ActionDeny) || got.Host != "" {
+		t.Errorf("the address drop became %+v", got)
 	}
 }

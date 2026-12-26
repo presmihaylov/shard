@@ -41,8 +41,8 @@ func TestEveryLinuxArchHasItsOwnPins(t *testing.T) {
 		{GVisor, "arm64", "/aarch64/gvisor.tar.zstd", []string{"runsc", "gvisor-bin/gvisor_sentry"}},
 		{Firecracker, "amd64", "/firecracker-v1.17.0-x86_64.tgz", []string{"release-v1.17.0-x86_64/firecracker-v1.17.0-x86_64", "release-v1.17.0-x86_64/jailer-v1.17.0-x86_64"}},
 		{Firecracker, "arm64", "/firecracker-v1.17.0-aarch64.tgz", []string{"release-v1.17.0-aarch64/firecracker-v1.17.0-aarch64", "release-v1.17.0-aarch64/jailer-v1.17.0-aarch64"}},
-		{Sysbox, "amd64", "/sysbox-ce_0.7.1.linux_amd64.deb", nil},
-		{Sysbox, "arm64", "/sysbox-ce_0.7.1.linux_arm64.deb", nil},
+		{Sysbox, "amd64", "/sysbox-ce_0.7.2.linux_amd64.deb", nil},
+		{Sysbox, "arm64", "/sysbox-ce_0.7.2.linux_arm64.deb", nil},
 	}
 	for _, c := range cases {
 		h := Host{Root: t.TempDir(), OS: "linux", Arch: c.arch}

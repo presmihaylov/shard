@@ -55,19 +55,21 @@ func hostDrop(message string) (drop, bool) {
 
 	port, _ := strconv.Atoi(fields["DPT"])
 
-	return drop{
-		Record: Record{
-			Source:  SourceHost,
-			Verdict: string(models.ActionDeny),
-			Port:    port,
-			Address: fields["DST"],
-			Rule:    rule,
-			Reason:  reason(rule, protocol(fields["PROTO"])),
-		},
-		source: fields["SRC"],
-		iface:  fields["IN"],
-		sum:    fields["sum"],
-	}, true
+	record := Record{
+		Source:  SourceHost,
+		Verdict: string(models.ActionDeny),
+		Port:    port,
+		Address: fields["DST"],
+		Rule:    rule,
+		Reason:  reason(rule, protocol(fields["PROTO"])),
+	}
+	// Only a name rule logs what it lets through, so the log can say which name opened a raw port.
+	if fields["verdict"] == string(models.ActionAllow) {
+		record.Verdict = string(models.ActionAllow)
+		record.Reason = "the host chains allowed a " + protocol(fields["PROTO"]) + " connection to an address the sandbox resolved from a name"
+	}
+
+	return drop{Record: record, source: fields["SRC"], iface: fields["IN"], sum: fields["sum"]}, true
 }
 
 // reason says what the chain that logged the line was doing, because neither a local drop nor an IPv6

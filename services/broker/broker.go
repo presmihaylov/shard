@@ -30,6 +30,11 @@ type Records interface {
 	Generation() uint64
 }
 
+// Owned is the part of the sandbox secret store the broker reads: one sandbox's own values, read per request.
+type Owned interface {
+	Redeem(id string) ([]secret.Redeemed, error)
+}
+
 // Secrets is the part of the secret store the broker reads. A value is read per request and held for that request only.
 type Secrets interface {
 	Redeem(name string) (secret.Secret, string, error)
@@ -40,20 +45,34 @@ type Log interface {
 	Append(id string, record egress.Record) error
 }
 
+// Names keeps what a sandbox's lookups answered, so a name rule can match the address on a raw port.
+type Names interface {
+	Resolved(ctx context.Context, id, name string, answers []dns.Answer) error
+}
+
 // Broker implements proxy.Director over the stores.
 type Broker struct {
 	records Records
 	egress  *egress.Service
 	secrets Secrets
+	owned   Owned
 	log     Log
+	names   Names
 
 	mu        sync.Mutex
 	cachedGen uint64
 	byAddr    map[netip.Addr]models.Sandbox
 }
 
-func New(records Records, egress *egress.Service, secrets Secrets, log Log) *Broker {
-	return &Broker{records: records, egress: egress, secrets: secrets, log: log}
+func New(records Records, egress *egress.Service, secrets Secrets, owned Owned, log Log) *Broker {
+	return &Broker{records: records, egress: egress, secrets: secrets, owned: owned, log: log}
+}
+
+// WithNames hands every allowed lookup's addresses to names, for the sandboxes whose policy matches a raw port by name.
+func (b *Broker) WithNames(names Names) *Broker {
+	b.names = names
+
+	return b
 }
 
 // Decide names the sandbox by its address, judges the host by name first so a host the policy never allows is
@@ -127,15 +146,15 @@ func (b *Broker) denied(id string, req proxy.Request, decision egress.Decision) 
 }
 
 // Resolve judges one DNS question by its name alone, before any resolver is asked, and logs it under source dns.
-func (b *Broker) Resolve(_ context.Context, q dns.Question) (bool, error) {
+func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) {
 	sb, err := b.sandbox(q.Source)
 	if err != nil {
-		return false, err
+		return dns.Ruling{}, err
 	}
 
 	decision, err := b.egress.DecideName(sb, q.Name)
 	if err != nil {
-		return false, err
+		return dns.Ruling{}, err
 	}
 
 	rule := ""
@@ -153,10 +172,34 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (bool, error) {
 		Reason:   decision.Reason,
 	}
 	if err := b.log.Append(sb.ID, record); err != nil {
-		return false, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
+		return dns.Ruling{}, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
 	}
 
-	return decision.Action == models.ActionAllow, nil
+	return dns.Ruling{Allowed: decision.Action == models.ActionAllow, Asker: sb.ID}, nil
+}
+
+// Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port reads them, so any other sandbox keeps none.
+func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, answers []dns.Answer) error {
+	if b.names == nil || len(answers) == 0 {
+		return nil
+	}
+	sb, err := b.sandbox(q.Source)
+	if err != nil {
+		return err
+	}
+	// A lease that changed hands while the upstream answered would key the asker's lookup on the new holder.
+	if sb.ID != asker {
+		return fmt.Errorf("%s passed from sandbox %s to %s while its lookup ran", q.Source, asker, sb.ID)
+	}
+	effective, err := b.egress.Effective(sb)
+	if err != nil {
+		return fmt.Errorf("read the rules of sandbox %s: %w", sb.ID, err)
+	}
+	if !effective.NamesRawPorts() {
+		return nil
+	}
+
+	return b.names.Resolved(ctx, sb.ID, q.Name, answers)
 }
 
 // record fills in what every line shares and appends it. Its error is returned, never swallowed: an
@@ -185,6 +228,39 @@ func (b *Broker) Untrusted(_ context.Context, req proxy.Request, upstream netip.
 	return b.record(sb.ID, req, models.ActionDeny, egress.Record{Address: upstream.Addr().String(), Rule: network.RuleCertificate, Reason: reason})
 }
 
+// Recheck judges a request already forwarding again under the rules now, against the address it reached, and records the refusal alone, so a request still allowed adds no line.
+func (b *Broker) Recheck(_ context.Context, req proxy.Request, upstream netip.AddrPort) (proxy.Decision, error) {
+	sb, err := b.sandbox(req.Source)
+	if err != nil {
+		return proxy.Decision{}, err
+	}
+	decision, final, err := b.egress.Unresolved(sb, req.Host, req.Port)
+	if err != nil {
+		return proxy.Decision{}, err
+	}
+	if !final {
+		if decision, err = b.egress.Decide(sb, req.Host, req.Port, upstream.Addr()); err != nil {
+			return proxy.Decision{}, err
+		}
+	}
+
+	rule := ""
+	if decision.Rule.Destination.Kind != "" {
+		rule = egress.FormatRule(decision.Rule.Rule)
+	}
+	out := proxy.Decision{Allowed: decision.Action == models.ActionAllow, Upstream: upstream, Rule: cmp.Or(rule, decision.ID), Reason: decision.Reason}
+	if out.Allowed {
+		return out, nil
+	}
+
+	// The refusal stands without its record: the proxy cuts on it and says apart that the log missed it.
+	if err := b.record(sb.ID, req, models.ActionDeny, egress.Record{Address: upstream.Addr().String(), Rule: decision.ID, RuleText: rule, Reason: decision.Reason}); err != nil {
+		return out, fmt.Errorf("%w: %w", proxy.ErrUnlogged, err)
+	}
+
+	return out, nil
+}
+
 // Rewrite puts the value of every secret granted to the host where the guest wrote its placeholder in a request header, on TLS only.
 func (b *Broker) Rewrite(_ context.Context, req proxy.Request, out *http.Request, body []byte, reserve proxy.Reserve) ([]byte, error) {
 	sb, err := b.sandbox(req.Source)
@@ -209,13 +285,30 @@ func (b *Broker) Rewrite(_ context.Context, req proxy.Request, out *http.Request
 			return nil, err
 		}
 		// Plain HTTP crosses the network in cleartext, so a value goes in on TLS alone.
-		if !req.TLS || !granted(sec, req.Host) {
+		if !req.TLS || !granted(sec.Destinations, req.Host) {
 			swaps = append(swaps, swap{sec.Placeholder, sec.Placeholder})
 
 			continue
 		}
 
 		swaps = append(swaps, swap{sec.Placeholder, value})
+	}
+
+	// The record names what the sandbox owns, so one that owns nothing costs no read of the store.
+	if len(sb.SandboxSecrets) != 0 {
+		owned, err := b.owned.Redeem(sb.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range owned {
+			if !req.TLS || !granted(o.Destinations, req.Host) {
+				swaps = append(swaps, swap{o.Placeholder, o.Placeholder})
+
+				continue
+			}
+
+			swaps = append(swaps, swap{o.Placeholder, o.Value})
+		}
 	}
 
 	// mock-TOKEN sits inside mock-TOKEN_B, so the longest placeholder goes first or a shorter one eats it.
@@ -288,8 +381,8 @@ func (b *Broker) addresses() (map[netip.Addr]models.Sandbox, error) {
 	return byAddr, nil
 }
 
-func granted(sec secret.Secret, host string) bool {
-	for _, dest := range sec.Destinations {
+func granted(destinations []string, host string) bool {
+	for _, dest := range destinations {
 		if egress.MatchHost(dest, host) {
 			return true
 		}

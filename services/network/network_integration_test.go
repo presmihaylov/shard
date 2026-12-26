@@ -11,11 +11,13 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/netns"
 	"github.com/presmihaylov/shard/services/network"
 )
@@ -52,6 +54,87 @@ func TestEnsureBuildsTheBridgeTheForwardingAndTheTable(t *testing.T) {
 	if !table {
 		t.Error("Ensure did not apply the inet shard table")
 	}
+}
+
+// A reload of the host's nftables takes shard's tables; the upkeep loads them again, and while a load fails
+// the bridge carries nothing, so no sandbox packet crosses it unjudged.
+func TestKeepTablesLoadsTheTablesAReloadTookAndHoldsTheBridgeWhileItCannot(t *testing.T) {
+	requireNetworkTools(t)
+	dir := t.TempDir()
+	refuse := dir + "/refuse"
+	nft := dir + "/nft"
+	script := "#!/bin/sh\nif [ -e " + refuse + " ] && [ \"$1\" = -f ]; then echo 'Error: Operation not permitted' >&2; exit 1; fi\nexec nft \"$@\"\n"
+	if err := os.WriteFile(nft, []byte(script), 0o755); err != nil {
+		t.Fatalf("write the nft wrapper: %v", err)
+	}
+	m, err := netns.New(netns.WithNFT(nft))
+	if err != nil {
+		t.Fatalf("open the netns manager: %v", err)
+	}
+	s := newServiceOver(t, network.Config{}, m)
+
+	if err := s.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if !adminUp(t, testBridge) {
+		t.Fatal("Ensure left the bridge down")
+	}
+
+	for _, family := range []string{"inet", "bridge"} {
+		run(t, "nft", "delete", "table", family, "shard")
+	}
+	lost, err := s.KeepTables(t.Context())
+	if err != nil {
+		t.Fatalf("KeepTables: %v", err)
+	}
+	if want := []string{"the nft table inet shard was gone", "the nft table bridge shard was gone"}; !slices.Equal(lost, want) {
+		t.Errorf("lost %q, want %q", lost, want)
+	}
+	requireTables(t, m)
+
+	run(t, "nft", "delete", "table", "inet", "shard")
+	if err := os.WriteFile(refuse, nil, 0o644); err != nil {
+		t.Fatalf("refuse loads: %v", err)
+	}
+	if _, err := s.KeepTables(t.Context()); err == nil {
+		t.Fatal("KeepTables hid a load that failed")
+	}
+	if adminUp(t, testBridge) {
+		t.Fatal("the bridge is up without its inet table")
+	}
+
+	if err := os.Remove(refuse); err != nil {
+		t.Fatalf("allow loads: %v", err)
+	}
+	if _, err := s.KeepTables(t.Context()); err != nil {
+		t.Fatalf("KeepTables once loads work: %v", err)
+	}
+	requireTables(t, m)
+	if !adminUp(t, testBridge) {
+		t.Error("the bridge stayed down after its tables loaded")
+	}
+}
+
+func requireTables(t *testing.T, m *netns.Manager) {
+	t.Helper()
+
+	for _, family := range []string{"inet", "bridge"} {
+		if _, found, err := m.ListTable(t.Context(), family, "shard"); err != nil || !found {
+			t.Errorf("the %s shard table: found %v, %v", family, found, err)
+		}
+	}
+}
+
+// adminUp is whether the link is set up, which a bridge with no port is even while it has no carrier.
+func adminUp(t *testing.T, link string) bool {
+	t.Helper()
+
+	flags, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimSpace(readFile(t, "/sys/class/net/"+link+"/flags")), "0x"), 16, 32)
+	if err != nil {
+		t.Fatalf("read the flags of %s: %v", link, err)
+	}
+
+	return flags&1 == 1
 }
 
 // Every Allocate calls Ensure, so a second one must not fail on what the first built.
@@ -361,6 +444,61 @@ func (l *lapsing) Chains(context.Context) ([]network.Chain, error) {
 	return nil, nil
 }
 
+// fixed hands Ensure the chains a test set, as the policy store would after a compile.
+type fixed struct{ chains []network.Chain }
+
+func (f *fixed) Chains(context.Context) ([]network.Chain, error) { return f.chains, nil }
+
+// A name rule on a raw port loads an empty set, and a lookup the sandbox made puts its answer in that set alone.
+func TestALookupFillsTheSetOfANameRule(t *testing.T) {
+	egress := &fixed{}
+	s, _ := newServiceWith(t, network.Config{Egress: egress})
+	spec := allocate(t, s, "quiet-wren")
+
+	egress.chains = []network.Chain{{ID: "quiet-wren", Address: spec.Address.Addr(), Policy: true, Rules: []network.Compiled{
+		{ID: "1", Sum: "0", Action: models.ActionAllow, Protocol: "tcp", Ports: []int{443, 5432}, Host: "supabase.co", Suffix: true},
+	}}}
+	if err := s.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	set := "names_" + spec.HostInterface + "_1"
+	if got := run(t, "nft", "list", "set", "inet", "shard", set); strings.Contains(got, "203.0.113.7") {
+		t.Fatalf("the set holds an address before any lookup:\n%s", got)
+	}
+	shared := "shared_" + spec.HostInterface + "_1"
+	if got := run(t, "nft", "list", "chain", "inet", "shard", "egress_"+spec.HostInterface); !strings.Contains(got, "ip daddr @"+set) || !strings.Contains(got, "ip daddr != @"+shared) || !strings.Contains(got, "dport 5432") {
+		t.Errorf("the policy chain does not match the set on 5432:\n%s", got)
+	}
+
+	answers := []dns.Answer{{Addr: netip.MustParseAddr("203.0.113.7"), TTL: 5 * time.Minute}}
+	if err := s.Resolved(t.Context(), "quiet-wren", "db.supabase.co", answers); err != nil {
+		t.Fatalf("Resolved: %v", err)
+	}
+	if err := s.Resolved(t.Context(), "quiet-wren", "example.org", []dns.Answer{{Addr: netip.MustParseAddr("198.51.100.9"), TTL: time.Minute}}); err != nil {
+		t.Fatalf("Resolved: %v", err)
+	}
+	got := run(t, "nft", "list", "set", "inet", "shard", set)
+	if !strings.Contains(got, "203.0.113.7") || strings.Contains(got, "198.51.100.9") {
+		t.Errorf("the set holds the wrong addresses after the lookups:\n%s", got)
+	}
+
+	// A name the allow does not match on the same address closes it through the shared set.
+	if err := s.Resolved(t.Context(), "quiet-wren", "evil.example", answers); err != nil {
+		t.Fatalf("Resolved: %v", err)
+	}
+	if got := run(t, "nft", "list", "set", "inet", "shard", shared); !strings.Contains(got, "203.0.113.7") {
+		t.Errorf("the shared set does not hold the address a second name holds:\n%s", got)
+	}
+
+	// A second Ensure rewrites the table, and the set keeps what the sandbox resolved.
+	if err := s.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if got := run(t, "nft", "list", "set", "inet", "shard", set); !strings.Contains(got, "203.0.113.7") {
+		t.Errorf("the set lost its lookup to a second Ensure:\n%s", got)
+	}
+}
+
 // The mapping Sysbox CE hands every container; the test only needs one that is not the host's.
 var testOwner = netns.IDMapping{HostID: 165536, Size: 65536}
 
@@ -536,6 +674,13 @@ func newServiceWith(t *testing.T, cfg network.Config) (*network.Service, *netns.
 		t.Fatalf("open the netns manager: %v", err)
 	}
 
+	return newServiceOver(t, cfg, m), m
+}
+
+// newServiceOver is newServiceWith over a manager the test built.
+func newServiceOver(t *testing.T, cfg network.Config, m *netns.Manager) *network.Service {
+	t.Helper()
+
 	cfg.Root = t.TempDir()
 	cfg.Bridge = testBridge
 	cfg.Subnet = netip.MustParsePrefix(testSubnet)
@@ -557,7 +702,7 @@ func newServiceWith(t *testing.T, cfg network.Config) (*network.Service, *netns.
 		}
 	})
 
-	return s, m
+	return s
 }
 
 func allocate(t *testing.T, s *network.Service, id string) models.NetworkSpec {

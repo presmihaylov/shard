@@ -52,6 +52,7 @@ shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
 | Command | Description |
 | --- | --- |
 | [`shard daemon status`](#shard-daemon-status) | show daemon status |
+| [`shard daemon park`](#shard-daemon-park) | stop every sandbox for a host shutdown |
 
 **Options**
 
@@ -60,14 +61,40 @@ shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2
 | `--provider <name>` | sandbox provider: gvisor, sysbox, runc, vz or firecracker |  |
 | `--timeout <duration>` | image download timeout | `30m` |
 | `--insecure-registry <host>` | allow HTTP for a registry; repeatable |  |
+| `--private-registry <host>` | let remote creates pull from a registry on a private address; repeatable |  |
+| `--allowed-registry <host>` | limit remote creates to images on a registry; repeatable |  |
 | `--log <path>` | daemon log file (macOS only) |  |
 | `--storage-size <size>` | size of a new Firecracker data image |  |
 | `--egress-allow-private <cidr>[,...]` | open a private range to policy rules that name it; repeatable |  |
 | `--nameserver <ip>[,...]` | resolver for sandboxes and policy domains; repeatable | `1.1.1.1, 8.8.8.8` |
+| `--image-max-manifest-size <size>` | largest manifest or index a pull reads | `4MiB` |
+| `--image-max-config-size <size>` | largest image config a pull reads | `8MiB` |
+| `--image-max-download-size <size>` | most compressed bytes one image downloads | `16GiB` |
+| `--image-max-unpacked-size <size>` | most bytes one image unpacks to | `32GiB` |
+| `--image-max-file-size <size>` | largest file in an image | `8GiB` |
+| `--image-max-file-count <n>` | most files, directories and links in an image | `1000000` |
+| `--max-forward-conns <n>` | connections all port forwards hold at once | `4096` |
+| `--max-forward-conns-per-port <n>` | connections one forwarded host port holds at once | `512` |
+| `--forward-idle-timeout <duration>` | close a forwarded connection that carries no byte for this long | `off` |
+| `--max-execs <n>` | execs run at once across all sandboxes; file operations have a pool of the same size | `512` |
+| `--max-execs-per-sandbox <n>` | execs one sandbox runs at once; file operations have a pool of the same size | `32` |
+| `--exec-output-budget <size>` | output that exited execs keep, across all sandboxes | `1GiB` |
+| `--max-log-followers <n>` | log follows open at once, across all sandboxes | `1024` |
+| `--max-log-followers-per-sandbox <n>` | log follows one sandbox has open at once | `64` |
+| `--snapshot-max-total-size <size>` | most host disk all snapshots take together | `100GiB` |
+| `--autostart-workers <n>` | sandboxes a daemon start brings back at once; 1 starts them one by one | `one per CPU, at most 8` |
 
-The daemon manages local sandboxes and stays active until stopped. An existing data directory must use its original provider. Use `shard info` to see the default provider for this host. A new Firecracker data image takes half the free space, at most 100GiB, unless `--storage-size` sets it. An existing one keeps its size, and the daemon refuses any other `--storage-size`.
+The daemon manages local sandboxes and stays active until stopped. An existing data directory must use its original provider. Use `shard info` to see the default provider for this host. A new Firecracker data image takes half the free space, at most 100GiB, unless `--storage-size` sets it. An existing one keeps its size, and the daemon refuses any other `--storage-size`. A snapshot create counts its source's disk bound against `--snapshot-max-total-size` and is refused if that could pass it; shard never removes a snapshot to make room.
+
+A forwarded connection past `--max-forward-conns` or `--max-forward-conns-per-port` is closed as it arrives; open ones are untouched. Forwarded connections that sit quiet stay open unless `--forward-idle-timeout` is set.
 
 Sandboxes never reach private ranges by default. `--egress-allow-private` opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and \* never open it. Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked. With a private `--nameserver`, sandboxes resolve through the daemon.
+
+A pull stops at the first `--image-max` cap the image passes, and leaves nothing of it on disk. The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file. The file count also caps the length of every path together, at 256 bytes a file.
+
+A create through shard serve never pulls from a private address: loopback, RFC 1918, link-local, 100.64.0.0/10, unique-local or multicast. The check runs on every connection the pull makes, including token servers and redirects. `--private-registry` opens one host to it, a host:port only that port; an `--insecure-registry` host is open too. `--allowed-registry` limits those creates to images on the registries it names, and docker.io covers index.docker.io and registry-1.docker.io. A create on the daemon host itself pulls from any registry.
+
+An exec or a log follow past its cap answers 429 and names the flag that sets it; nothing running is ended to make room. Once exited execs keep more output than `--exec-output-budget`, the oldest is dropped as if deleted; one created to be attached keeps its output for a minute or until that attach. Output a process the command left behind keeps open is cut 2s after the last byte moved, and stderr says so.
 
 Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
 
@@ -93,6 +120,30 @@ shard daemon status --format json
 | `--format <format>` | output format: json or table | `table` |
 
 Shows the version, provider, process details and background tasks.
+
+Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
+
+### shard daemon park
+
+Stop every sandbox for a host shutdown.
+
+```text
+shard daemon park
+```
+
+**Example**
+
+```sh
+shard daemon park
+```
+
+shard-shutdown.service runs this as the host goes down. Outside a queued reboot, poweroff, halt or kexec it does nothing.
+
+Each running sandbox gets 5 seconds after SIGTERM, then SIGKILL, and lets go of its runtime, cgroup and mounts. Its files stay.
+
+The daemon start after the reboot brings back each sandbox with a process under `--restart` always, or unless-stopped that no kill ended. A sandbox with no such process stays stopped: start it with shard start.
+
+Once parked, the daemon refuses every start, create, resume and fork until it restarts. After a cancelled shutdown, systemctl restart shard shard-shutdown brings the same sandboxes back and arms the unit again.
 
 Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
 
@@ -141,10 +192,17 @@ shard serve
 | --- | --- | --- |
 | `--listen <address>` | listen address | `127.0.0.1:7850` |
 | `--signing-key-file <path>` | token signing key | `<root>/auth/signing-key` |
+| `--trusted-proxy <ip\|cidr>[,...]` | proxy that sends a PROXY protocol header; repeatable |  |
+| `--max-connections <n>` | authorized connections held open at once, across all tokens | `4096` |
+| `--max-connections-per-token <n>` | authorized connections one token holds open at once | `1024` |
 
 The local daemon must be active. Use `shard tokens mint` to create API keys.
 
+A connection past either cap gets 429 connection\_limit. Both caps stay under half of what the file descriptor limit carries.
+
 Use an HTTPS proxy or tunnel for public access. HTTP is suitable for local access or an encrypted VPN.
+
+Each client may hold 32 connections that have not yet sent a valid token. Behind a proxy, every client is the proxy's address unless the proxy sends a PROXY protocol header, v1 or v2, and `--trusted-proxy` names it. Every connection from a trusted address must open with that header, so a direct request from it gets 400.
 
 The default signing key is created automatically on first use. A custom signing key file must already exist.
 

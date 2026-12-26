@@ -2,8 +2,10 @@
 import { ProtocolError } from "./errors.js";
 
 export const blockSize = 512;
-// A PAX or GNU long-name record past this is no header a sandbox writes, as Go's reader caps it.
+// A PAX or GNU long-name record past this is no header a sandbox writes, as Go's reader caps it; one entry's records together stay under it too.
 const specialLimit = 1 << 20;
+// The PAX keys an entry reads; the rest are dropped, so a tar cannot park bytes in keys no one uses.
+const paxKeys = new Set(["path", "linkpath", "size", "uid", "gid", "mtime"]);
 
 export const typeFile = "0";
 export const typeHardlink = "1";
@@ -134,6 +136,7 @@ export class TarReader {
     this.remaining = 0;
     this.pad = 0;
     const extended = new Map<string, string>();
+    let special = 0;
     for (;;) {
       const block = await this.exactly(blockSize, "a header");
       if (block === undefined) {
@@ -143,7 +146,12 @@ export class TarReader {
         return this.closing();
       }
       const header = parse(block);
-      if (await this.extend(header, extended)) {
+      if (isSpecial(header)) {
+        special += header.size;
+        if (special > specialLimit) {
+          throw new ProtocolError(`the tar holds more than ${specialLimit} bytes of extended headers for one entry`);
+        }
+        await this.extend(header, extended);
         continue;
       }
 
@@ -185,22 +193,19 @@ export class TarReader {
     return { ...header, name, linkname, size, uid, gid, mtime, type };
   }
 
-  /** extend merges a PAX or GNU long name header into the fields of the entry after it, and answers false for any other header. */
-  private async extend(header: Header, extended: Map<string, string>): Promise<boolean> {
-    if (header.type !== typePax && header.type !== typeLongName && header.type !== typeLongLink) {
-      return false;
-    }
+  /** extend merges a PAX or GNU long name header into the fields of the entry after it. */
+  private async extend(header: Header, extended: Map<string, string>): Promise<void> {
     const body = await this.special(header);
     if (header.type !== typePax) {
       extended.set(header.type === typeLongName ? "path" : "linkpath", cstring(body, 0, body.length));
 
-      return true;
+      return;
     }
     for (const [key, value] of paxRecords(body)) {
-      extended.set(key, value);
+      if (paxKeys.has(key)) {
+        extended.set(key, value);
+      }
     }
-
-    return true;
   }
 
   /** closing answers the end after the first zero block, which a second one, or the end of the stream, confirms. */
@@ -214,9 +219,6 @@ export class TarReader {
   }
 
   private async special(header: Header): Promise<Buffer> {
-    if (header.size > specialLimit) {
-      throw new ProtocolError(`the tar holds a ${header.size} byte extended header, past the ${specialLimit} the SDK reads`);
-    }
     const body = await this.exactly(header.size, "an extended header");
     await this.skip(padding(header.size).length);
 
@@ -278,6 +280,10 @@ export class TarReader {
       return;
     }
   }
+}
+
+function isSpecial(header: Header): boolean {
+  return header.type === typePax || header.type === typeLongName || header.type === typeLongLink;
 }
 
 /** paxNumber is a PAX record's number, in whole seconds for a time, or undefined when the tar has no such record. */

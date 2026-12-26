@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/logfile"
 	"github.com/presmihaylov/shard/pkg/reaper"
 	"github.com/presmihaylov/shard/services/supervisor"
 )
@@ -84,6 +85,9 @@ var initBinary string
 
 func TestMain(m *testing.M) {
 	if ran, code := reaper.Role(); ran {
+		os.Exit(code)
+	}
+	if ran, code := logfile.DrainRole(); ran {
 		os.Exit(code)
 	}
 	// The vmm passes its whole environment to the guest, so only the -transport argv says which one this is.

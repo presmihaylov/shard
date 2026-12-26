@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -20,7 +21,11 @@ const maxSecretBytes = 64 << 10
 
 // secretSetOptions is one parsed shard secret set invocation.
 type secretSetOptions struct {
-	name         string
+	name string
+	// sandbox names the sandbox that owns the secret, and env and noEnv where its placeholder goes; empty is a host secret.
+	sandbox      string
+	env          string
+	noEnv        bool
 	destinations []string
 	// placeholder overrides the default; empty leaves the default, or the stored one on a rotation.
 	placeholder string
@@ -55,6 +60,16 @@ func (a App) secretSet(ctx context.Context, args []string) error {
 	// The caution is about what ps saw while the command ran, and a refusal does not un-see it.
 	if opts.valueOnArgv() && a.Err != nil {
 		fmt.Fprintln(a.Err, cautionOnArgv)
+	}
+
+	if opts.sandbox != "" {
+		req := sandbox.SandboxSecretRequest{Value: value, Destinations: opts.destinations, Placeholder: opts.placeholder, Env: opts.env, NoEnv: opts.noEnv}
+		info, err := c.SetSandboxSecret(ctx, opts.sandbox, opts.name, req)
+		if err != nil {
+			return err
+		}
+
+		return a.print(info.Name)
 	}
 
 	sec, err := c.SetSecret(ctx, opts.name, value, opts.destinations, opts.placeholder)
@@ -126,9 +141,18 @@ func parseSecretSet(args []string) (secretSetOptions, error) {
 	flags.Var((*hostList)(&opts.destinations), "destination", "")
 	flags.Var((*hostList)(&opts.destinations), "dest", "")
 	flags.StringVar(&opts.placeholder, "placeholder", "", "")
+	flags.Var((*sandboxRef)(&opts.sandbox), "sandbox", "")
+	flags.StringVar(&opts.env, "env", "", "")
+	flags.BoolVar(&opts.noEnv, "no-env", false, "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return secretSetOptions{}, err
+	}
+	if opts.sandbox == "" && (opts.env != "" || opts.noEnv) {
+		return secretSetOptions{}, errors.New("secret set takes --env and --no-env with --sandbox only: a host secret's variable is set by each grant")
+	}
+	if opts.env != "" && opts.noEnv {
+		return secretSetOptions{}, errors.New("secret set takes --env or --no-env, not both")
 	}
 
 	rest := flags.Args()
@@ -190,11 +214,14 @@ func endsOnDoubleDash(args []string, flags *flag.FlagSet) bool {
 }
 
 func (a App) secretList(ctx context.Context, args []string) error {
-	rest, format, err := parseFormatArgs("secret list", args, formatTable)
-	if err != nil {
+	flags := newFlags("secret list")
+	format := addFormatFlag(flags, formatTable)
+	var ref string
+	flags.Var((*sandboxRef)(&ref), "sandbox", "")
+	if err := parseVerb(flags, args); err != nil {
 		return err
 	}
-	if len(rest) != 0 {
+	if rest := flags.Args(); len(rest) != 0 {
 		return fmt.Errorf("secret list takes no arguments, got %s", gotArgs(rest))
 	}
 	c, err := a.client()
@@ -202,12 +229,21 @@ func (a App) secretList(ctx context.Context, args []string) error {
 		return err
 	}
 
+	if ref != "" {
+		infos, err := c.SandboxSecrets(ctx, ref)
+		if err != nil {
+			return err
+		}
+
+		return writeSandboxSecrets(a.Out, *format, infos)
+	}
+
 	result, err := c.ListSecrets(ctx)
 	if err != nil {
 		return err
 	}
 
-	if err := writeSecrets(a.Out, format, result); err != nil {
+	if err := writeSecrets(a.Out, *format, result); err != nil {
 		return err
 	}
 
@@ -238,10 +274,45 @@ func writeSecrets(w io.Writer, format outputFormat, result client.SecretsResult)
 	return nil
 }
 
-// secretRemoveOptions is one parsed shard secret remove invocation.
+// writeSandboxSecrets lists one sandbox's secrets, its own and its grants; a dash under VARIABLE is a placeholder in no variable.
+func writeSandboxSecrets(w io.Writer, format outputFormat, infos []client.SecretInfo) error {
+	if format == formatJSON {
+		return writeJSON(w, nonNil(infos))
+	}
+
+	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tOWNER\tVARIABLE\tDESTINATIONS\tPLACEHOLDER\tUPDATED")
+
+	for _, info := range infos {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", info.Name, info.Owner, cmp.Or(info.Env, "-"), strings.Join(info.Destinations, ","), info.Placeholder, humanAge(info.UpdatedAt))
+	}
+
+	if err := tw.Flush(); err != nil {
+		return fmt.Errorf("write the output: %w", err)
+	}
+
+	return nil
+}
+
+// sandboxRef is --sandbox, which refuses an empty name: an unset variable would otherwise turn the verb on the host's store.
+type sandboxRef string
+
+func (r *sandboxRef) String() string { return string(*r) }
+
+func (r *sandboxRef) Set(value string) error {
+	if value == "" {
+		return errors.New("an empty sandbox: name the sandbox, or leave --sandbox out for a host secret")
+	}
+	*r = sandboxRef(value)
+
+	return nil
+}
+
+// secretRemoveOptions is one parsed shard secret remove invocation; a sandbox takes the secret off that sandbox alone.
 type secretRemoveOptions struct {
-	name  string
-	force bool
+	name    string
+	sandbox string
+	force   bool
 }
 
 func (a App) secretRemove(ctx context.Context, args []string) error {
@@ -253,6 +324,14 @@ func (a App) secretRemove(ctx context.Context, args []string) error {
 	c, err := a.client()
 	if err != nil {
 		return err
+	}
+
+	if opts.sandbox != "" {
+		if _, err := c.UngrantSecret(ctx, opts.sandbox, opts.name); err != nil {
+			return err
+		}
+
+		return a.print(opts.name)
 	}
 
 	if err := c.RemoveSecret(ctx, opts.name, opts.force); err != nil {
@@ -267,9 +346,13 @@ func parseSecretRemove(args []string) (secretRemoveOptions, error) {
 
 	flags := newFlags("secret remove")
 	flags.BoolVar(&opts.force, "force", false, "")
+	flags.Var((*sandboxRef)(&opts.sandbox), "sandbox", "")
 
 	if err := parseVerb(flags, args); err != nil {
 		return secretRemoveOptions{}, err
+	}
+	if opts.sandbox != "" && opts.force {
+		return secretRemoveOptions{}, errors.New("secret remove takes --force for a host secret only: a sandbox's own secret has no other holder")
 	}
 
 	rest := flags.Args()

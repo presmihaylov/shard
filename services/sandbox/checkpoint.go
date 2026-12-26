@@ -229,7 +229,7 @@ func (s *Service) settleLivePause(ctx context.Context, id string, status models.
 }
 
 // Resume continues the run the pause froze, so the record keeps its processes and the checkpoint stays.
-func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error) {
+func (s *Service) Resume(ctx context.Context, ref string) (_ models.Sandbox, err error) {
 	if err := requireVerb(s.cfg.Provider, models.VerbResume); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -268,6 +268,13 @@ func (s *Service) Resume(ctx context.Context, ref string) (models.Sandbox, error
 			return models.Sandbox{}, callerNamed(err, nameOf(id, sb))
 		}
 	}
+
+	// Under the lock, so a park that skipped this paused sandbox has closed the gate before the restore could begin.
+	done, err := s.admit(id)
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+	defer func() { done(err) }()
 
 	// The lease survived the pause, so this hands back the same address over a namespace built again.
 	if _, err := s.cfg.Network.Allocate(ctx, id); err != nil {
@@ -338,6 +345,13 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		return models.Sandbox{}, err
 	}
 
+	// Before the claim, so a refused fork leaves no copy; the copy has no id yet, so the gate holds the fork as "".
+	done, err := s.admit("")
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+	defer func() { done(err) }()
+
 	var td Teardown
 
 	// The capture holds the source's run, so the fork's guest runs the source's processes; its logs start empty, and its host ports stay the source's.
@@ -348,9 +362,11 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		Resources:  src.Resources,
 		Secrets:    slices.Clone(src.Secrets),
 		SecretEnv:  maps.Clone(src.SecretEnv),
-		Policy:     src.Policy,
-		Processes:  slices.Clone(src.Processes),
-		Kernel:     src.Kernel,
+		// The guest holds the placeholders, so the fork gets its own copy of the values it can rotate apart.
+		SandboxSecrets: slices.Clone(src.SandboxSecrets),
+		Policy:         src.Policy,
+		Processes:      slices.Clone(src.Processes),
+		Kernel:         src.Kernel,
 		// The fork runs the source's processes, so they keep the grace they were given to flush in.
 		StopGraceSeconds: clonePtr(src.StopGraceSeconds),
 	})
@@ -367,6 +383,13 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		return models.Sandbox{}, err
 	}
 	id := claim.id
+
+	if len(src.SandboxSecrets) != 0 {
+		td.Push(heldSandboxSecrets, func(context.Context) error { return s.cfg.Owned.Drop(id) })
+		if err := s.cfg.Owned.Copy(source, id); err != nil {
+			return models.Sandbox{}, err
+		}
+	}
 
 	td.Push(heldRuntime, func(ctx context.Context) error { return s.cfg.Provider.Remove(ctx, id) })
 

@@ -151,7 +151,8 @@ the process table it last wrote is lost with it. Firecracker verifies the exit c
 the way gVisor does behind the sentry.
 
 **Sysbox runs where `sysbox-runc` runs.** It needs root, the Sysbox package installed on the host,
-and a kernel that Sysbox supports. There is no fallback to gVisor. On a host without `sysbox-runc`,
+and a kernel that Sysbox supports. Setup, its check or repair and its upgrade refuse a `sysbox-runc` older than 0.7.2, whose volume sync
+lets a sandbox write host files (CVE-2026-138002). There is no fallback to gVisor. On a host without `sysbox-runc`,
 the daemon answers the reads and refuses every sandbox verb, as it does on a gVisor host without
 `runsc`.
 
@@ -584,6 +585,14 @@ it is `overlay.raw`, an empty ext4 image that the daemon writes itself. On `vz` 
 APFS clone of the image's own disk. The bound is never off. `--disk 0`, the default, means
 `10240` MiB, and a positive `N` overrides it. The image is sparse, so an unwritten sandbox costs the
 host nothing. It is truncated to the bound, so host usage stops there whatever the guest does.
+On gVisor, Sysbox and runc the daemon mounts the image with `discard`, so a block the guest frees
+leaves the host file when ext4 next commits its journal, within about 5 seconds. Host usage then
+follows what the guest holds, not the most it ever wrote. The daemon's `disk-trim` task also trims
+every mounted disk at start and once a minute. That gives back what a disk mounted by an older
+daemon already freed, and turns `discard` on for it, with no restart of the sandbox. A disk that is
+not mounted, as a stopped gVisor or runc sandbox's, gets the same after its next start. On
+Firecracker and `vz` the guest kernel owns the disk, so the host file keeps the most the guest ever
+wrote (SHARD-817).
 Inside the guest a write past the bound fails with `ENOSPC`, and the sandbox lives on. `df` shows
 the bound less what ext4 keeps for itself, and on `vz` and Firecracker less the swap file too.
 
@@ -678,6 +687,10 @@ caller's uid and pid from `SO_PEERCRED` and the caller's parent from `/proc/<pid
 a request only from root with no parent in the sandbox's PID namespace. Every process born in the
 sandbox has one there, PID 1 at least, so no process the sandbox started can run, stop or replace a
 named process, whatever its uid. Only a process the runtime's exec entered from outside has none.
+PID 1 holds the caller by a pidfd while it reads it, and refuses a caller that exited meanwhile,
+where the kernel gives it one; the last item below says when it does not.
+It serves at most 64 callers at once, answers a refused one before reading its request, and keeps
+accepting through a failed `accept`, so a guest that floods the socket only delays the host.
 The helper clears its dumpable flag before it dials, so a guest process with no `CAP_SYS_PTRACE`
 cannot trace it into a request of its own. The gVisor sentry also refuses a trace of any process
 that is not the tracer's descendant (Yama scope 1), and no exec descends from a guest process.
@@ -690,9 +703,16 @@ Two callers still pass:
   the caller lacked. But a root `exec` of a command that the sandbox can rewrite gives the sandbox's
   own code that reach. So does a non-root `exec` of such a command, since it can run a setuid-root
   binary under the same pid. When the exit codes of named processes must hold, exec no command that
-  the sandbox can rewrite, or use Firecracker or vz.
-- PID 1 reads the parent after the caller connects. A caller that exits, and whose pid a root
-  `exec` takes before PID 1 reads it, passes. The window is the time PID 1 takes to accept and read.
+  the sandbox can rewrite, or use Firecracker or vz. Checking the caller's executable would not
+  help: the helper is undumpable, so PID 1, with no `CAP_SYS_PTRACE`, cannot read its
+  `/proc/<pid>/exe`, and such a command can exec the helper itself with a request of its own.
+- How firmly PID 1 holds the caller depends on the kernel. On Linux 6.5 and later, runc and Sysbox
+  take the pidfd the kernel recorded at connect, so a caller that exits at any point is refused.
+  gVisor and older Linux keep no such pidfd, so PID 1 opens one by pid at accept. A caller that
+  exits, and whose pid a root `exec` takes before PID 1 accepts it, still passes there. A kernel
+  or seccomp filter with no `pidfd_open` leaves the caller unpinned: PID 1 reads `/proc` by pid
+  alone, and a pid reused at any time before that read passes. The exit codes of named processes
+  hold against pid reuse only where PID 1 has a pidfd.
 
 So on gVisor the exit code of a named process is host-verified unless an `exec` runs code that the
 sandbox controls. On Sysbox and runc it is guest-attested anyway, as the table says. On vz and

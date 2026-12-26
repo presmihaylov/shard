@@ -142,7 +142,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Gate:
-    def __init__(self, tree: Path, out: Path, only: set[str]) -> None:
+    def __init__(self, tree: Path, out: Path, dist: Path | None, only: set[str]) -> None:
         self.tree = tree
         self.out = out
         self.only = only
@@ -152,6 +152,9 @@ class Gate:
         self.image = os.environ.get("SHARD_SUITE_IMAGE") or "alpine:3.20"
         self.host_paths = (*HOST_PATHS, *filter(None, os.environ.get("SHARD_GATE_HOST_PATHS", "").split(":")))
         self.work = Path(tempfile.mkdtemp(prefix="shard-gate-"))
+        # The packed SDKs the installs take, which a release ships as they are.
+        self.dist = dist or self.work / "dist"
+        self.dist.mkdir(parents=True, exist_ok=True)
         self.tag = secrets.token_hex(3)
         self.results: dict[str, Verdict] = {}
         self.suite_lines: dict[str, dict[str, Verdict]] = {}
@@ -237,8 +240,8 @@ class Gate:
         sdk = self.tree / "sdks" / "typescript"
         expect(sdk.is_dir(), f"{sdk} does not exist")
         self.run(["npm", "ci", "--no-audit", "--no-fund"], sdk, "install-typescript")
-        self.run(["npm", "pack", "--pack-destination", str(self.work)], sdk, "install-typescript")
-        tarballs = sorted(self.work.glob("useshards-*.tgz"))
+        self.run(["npm", "pack", "--pack-destination", str(self.dist)], sdk, "install-typescript")
+        tarballs = sorted(self.dist.glob("useshards-*.tgz"))
         expect(len(tarballs) == 1, f"npm pack made {len(tarballs)} tarballs")
         tarball = tarballs[0]
         project = self.work / "ts"
@@ -256,9 +259,9 @@ class Gate:
     def install_python(self) -> str:
         sdk = self.tree / "sdks" / "python"
         expect(sdk.is_dir(), f"{sdk} does not exist")
-        dist = self.work / "dist"
-        self.run(["uv", "build", "--wheel", "--out-dir", str(dist)], sdk, "install-python")
-        wheels = sorted(dist.glob("useshards-*.whl"))
+        # The sdist too, so the files a release ships all come from this build.
+        self.run(["uv", "build", "--out-dir", str(self.dist)], sdk, "install-python")
+        wheels = sorted(self.dist.glob("useshards-*.whl"))
         expect(len(wheels) == 1, f"uv build made {len(wheels)} wheels")
         venv = self.work / "venv"
         self.run(["uv", "venv", "--python", ">=3.11", str(venv)], self.work, "install-python")
@@ -634,6 +637,10 @@ class Gate:
         self.sweep("POST", f"{box}/stop")
         self.sweep("PUT", f"{box}/policy", {"policy": policy})
         self.sweep("POST", f"{box}/secrets/{secret}")
+        # The sandbox's own secret carries the same value, so the leak scan covers what its routes answer.
+        owned = f"GATE_OWNED_{self.tag.upper()}"
+        self.sweep("PUT", f"{box}/secrets/{owned}", {"value": self.secret_value, "destinations": ["api.example.com"], "no_env": True})
+        self.sweep("GET", f"{box}/secrets")
         self.sweep("POST", f"{box}/start")
         self.sweep("GET", box)
         # Under deny-all the guest's connection leaves a record, so the egress log answers the one public address field.
@@ -643,6 +650,7 @@ class Gate:
         self.sweep("POST", f"{box}/resize", {"resources": {"memory_mib": 1024}})
         self.sweep("DELETE", f"{box}/policy")
         self.sweep("DELETE", f"{box}/secrets/{secret}")
+        self.sweep("DELETE", f"{box}/secrets/{owned}")
         self.sweep("DELETE", f"/v0/secrets/{secret}")
         self.sweep("DELETE", f"/v0/policies/{policy}")
         self.sweep("POST", f"{box}/start")
@@ -857,6 +865,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="The release gate of both SDKs against one daemon.")
     parser.add_argument("--tree", type=Path, default=GATE.parents[1], help="the checkout whose SDKs and spec run")
     parser.add_argument("--out", type=Path, help="where the logs and recorded answers go; a temp dir by default")
+    parser.add_argument("--dist", type=Path, help="where the packed SDKs go, which a release ships; temp by default")
     parser.add_argument("--only", default="", help="run only these checks, comma separated")
     args = parser.parse_args()
     for key in ("SHARD_REMOTE", "SHARD_API_KEY", "SHARD_SUITE_WILDCARD_KEY"):
@@ -865,7 +874,8 @@ def main() -> int:
             return 2
     out = args.out or Path(tempfile.mkdtemp(prefix="shard-gate-out-"))
     out.mkdir(parents=True, exist_ok=True)
-    gate = Gate(args.tree.resolve(), out.resolve(), {name for name in args.only.split(",") if name})
+    dist = args.dist.resolve() if args.dist else None
+    gate = Gate(args.tree.resolve(), out.resolve(), dist, {name for name in args.only.split(",") if name})
     print(f"gate: tree {gate.tree}, logs in {gate.out}", file=sys.stderr, flush=True)
 
     try:

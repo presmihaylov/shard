@@ -21,7 +21,7 @@ const LogOverflow = ".overflow"
 // logCapInterval bounds how far past the cap the log grows before the daemon sees it.
 const logCapInterval = time.Second
 
-// logReopen reopens the daemon's log on each SIGHUP, so newsyslog can rotate it on a Mac, and moves it aside past its cap.
+// logReopen reopens the daemon's log once newsyslog has rotated it on a Mac, or on a SIGHUP, and moves it aside past its cap.
 type logReopen struct {
 	path     string
 	limit    int64
@@ -29,6 +29,8 @@ type logReopen struct {
 	hangups  chan os.Signal
 	out      io.Writer
 	reopen   func(path string) error
+	// writing is the file the daemon writes into now, which a rotation leaves behind under another name.
+	writing func() (fs.FileInfo, error)
 }
 
 func (logReopen) Name() string { return "log-reopen" }
@@ -54,15 +56,28 @@ func (t logReopen) Run(ctx context.Context) error {
 	}
 }
 
-// capLog moves a log past the cap to its one overflow file, replacing the one before, and reopens the path.
+// capLog reopens a log newsyslog rotated, and moves a log past the cap to its one overflow file, replacing the one before, and reopens the path.
 func (t logReopen) capLog() error {
 	info, err := os.Stat(t.path)
-	// newsyslog moved it aside, and its SIGHUP reopens it.
+	// newsyslog moved it aside and has not made the new one yet.
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("measure the log %s: %w", t.path, err)
+	}
+	// Root's newsyslog sends no signal, since it would trust a pid file the daemon's user can write.
+	writing, err := t.writing()
+	if err != nil {
+		return fmt.Errorf("stat the file the daemon logs to: %w", err)
+	}
+	if !os.SameFile(info, writing) {
+		if err := t.reopenLog(); err != nil {
+			return err
+		}
+		log.New(t.out, "", log.LstdFlags).Printf("daemon reopened %s after a rotation", t.path)
+
+		return nil
 	}
 	if info.Size() < t.limit {
 		return nil

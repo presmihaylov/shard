@@ -25,7 +25,15 @@ function refused(run: () => unknown, words: RegExp): void {
 
 test("the environment fills what the options leave out", () => {
   const settings = resolve({}, { SHARD_REMOTE: remote, SHARD_API_KEY: " key-from-env\n" });
-  assert.deepEqual(settings, { baseUrl: "https://shard.example.com:443", apiKey: "key-from-env", ca: undefined });
+  assert.deepEqual(settings, { baseUrl: "https://shard.example.com:443", apiKey: "key-from-env", ca: undefined, maxResponseBytes: 64 * 1024 * 1024 });
+});
+
+test("maxResponseBytes takes a whole number of 1 or more", () => {
+  const env = { SHARD_REMOTE: remote, SHARD_API_KEY: "key" };
+  assert.equal(resolve({ maxResponseBytes: 1 }, env).maxResponseBytes, 1);
+  for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    refused(() => resolve({ maxResponseBytes: value }, env), /^maxResponseBytes must be a whole number of 1 or more$/);
+  }
 });
 
 test("an explicit option beats its variable", () => {

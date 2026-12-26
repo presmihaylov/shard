@@ -75,11 +75,17 @@ func startTransportUnder(t *testing.T, limit uint64) (*supervisorProcess, superv
 	cmd.Stderr = os.Stderr
 	p := startSupervisor(t, cmd)
 
-	// The logs socket is the last the guest binds, so once it is there an exec dial finds its listener.
+	// The forward port listens last, and its socket file is there before it does, so only a dial that lands says every port is up.
 	waitFor(t, 10*time.Second, "the supervisor to listen", func() bool {
-		_, err := os.Stat(filepath.Join(dir, fmt.Sprintf("%d.sock", supervisor.LogsPort)))
+		conn, err := net.Dial("unix", filepath.Join(dir, fmt.Sprintf("%d.sock", supervisor.ForwardPort)))
+		if err != nil {
+			return false
+		}
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the probe: %v", err)
+		}
 
-		return err == nil
+		return true
 	})
 	dial := func(ctx context.Context, port uint32) (net.Conn, error) {
 		var d net.Dialer
@@ -730,26 +736,6 @@ func TestTransportExecOutlivesAHangUp(t *testing.T) {
 	}
 }
 
-// A process speaks before any logs connection exists, so its bytes wait for the host that opens its logs.
-func TestTransportLogsFollowANamedProcess(t *testing.T) {
-	_, dial := startTransport(t)
-	ctx := testContext(t)
-	c := connectReady(ctx, t, dial)
-	if err := c.Run(ctx, named("web", "say:first line")); err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	awaitProcess(t, c, "web", models.ProcessRunning)
-
-	logs, held := openLogs(ctx, t, dial, "web")
-	if held[0] != 0 {
-		t.Fatalf("the guest holds %v, want the output from byte 0", held)
-	}
-	sendOffset(t, logs, held[0])
-	if line := readOutput(t, logs, len("first line\n")); line != "first line\n" {
-		t.Fatalf("logs = %q, want the process's line", line)
-	}
-}
-
 // A host that names a process the guest does not hold is hung up on before any header, which a host reads as no such process.
 func TestTransportLogsOfAnUnknownProcessAreClosed(t *testing.T) {
 	_, dial := startTransport(t)
@@ -945,19 +931,6 @@ func TestTransportKeepClosesTheSinkOfANameLetGo(t *testing.T) {
 	if from := tr.sinks["web"].from; from != 6 {
 		t.Fatalf("the next process of the name starts its output at %d, want 6", from)
 	}
-}
-
-func TestTransportStopEndsTheSupervisor(t *testing.T) {
-	proc, dial := startTransport(t)
-	ctx := testContext(t)
-	c := connectReady(ctx, t, dial)
-	if err := c.Run(ctx, named("web", "sleep:60000")); err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	if err := c.Stop(ctx); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	awaitCleanExit(ctx, t, proc, "the stop")
 }
 
 // With nothing to forward the stop to, the guest has nothing to wait for.

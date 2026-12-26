@@ -120,7 +120,6 @@ func TestTheStoreRefusesWhatTheHostCannotEnforce(t *testing.T) {
 		{Name: "web", Rules: []models.Rule{{Action: "permit", Destination: models.Destination{Kind: models.DestinationGroup, Value: "any"}}}},
 		{Name: "web", Rules: []models.Rule{{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomainSuffix, Value: "example.com"}, Protocol: "tcp"}}},
 		{Name: "web", Rules: []models.Rule{{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: "api.example.com"}, Protocol: "udp"}}},
-		{Name: "web", Rules: []models.Rule{{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationDomain, Value: "api.example.com"}, Protocol: "tcp", Ports: []int{22}}}},
 		{Name: "web", Rules: []models.Rule{{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationCIDR, Value: "::/0"}}}},
 		{Name: "web", Rules: []models.Rule{{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationGroup, Value: "lan"}}}},
 		{Name: "web", Rules: []models.Rule{{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationGroup, Value: "any"}, Ports: []int{80}}}},
@@ -146,6 +145,30 @@ func TestValidateRefusesADomainRuleWithNoPort(t *testing.T) {
 	err := Validate(policy)
 	if err == nil || !strings.Contains(err.Error(), "every tcp port") {
 		t.Errorf("Validate of a domain rule with no port = %v", err)
+	}
+}
+
+// The host redirects tcp 53 to its resolver before a name's set is read, so a name rule naming it, alone, in a list or in a range, is refused.
+func TestANameRuleOnTCP53IsRefused(t *testing.T) {
+	for _, text := range []string{"api.example.com tcp:53", "api.example.com tcp:53,5432", "suffix:example.com tcp:5432,53", "suffix:example.com tcp:50-60"} {
+		for _, action := range []models.Action{models.ActionAllow, models.ActionDeny} {
+			if _, err := ParseRule(action, text); err == nil || !strings.Contains(err.Error(), "tcp 53") {
+				t.Errorf("ParseRule(%s %s) = %v, want tcp 53 refused", action, text, err)
+			}
+		}
+	}
+
+	stored := models.Policy{Name: "web", Rules: []models.Rule{{
+		Action:      models.ActionAllow,
+		Destination: models.Destination{Kind: models.DestinationDomainSuffix, Value: "example.com"},
+		Protocol:    "tcp",
+		Ports:       []int{5432, 53},
+	}}}
+	if err := Validate(stored); err == nil || !strings.Contains(err.Error(), "tcp 53") {
+		t.Errorf("Validate of a stored name rule on tcp 53 = %v", err)
+	}
+	if _, err := ParseRule(models.ActionAllow, "suffix:example.com tcp:5432,6543"); err != nil {
+		t.Errorf("raw ports off 53 were refused: %v", err)
 	}
 }
 
@@ -178,6 +201,8 @@ func TestParseRuleReadsTheCommandLineSpelling(t *testing.T) {
 		{"api.example.com", "tcp", []int{80, 443}, "api.example.com"},
 		{"API.example.com. tcp:443", "tcp", []int{443}, "api.example.com"},
 		{"api.example.com tcp", "tcp", []int{80, 443}, "api.example.com"},
+		{"suffix:supabase.co tcp:5432,6543", "tcp", []int{5432, 6543}, "supabase.co"},
+		{"db.example.com tcp:443,5432", "tcp", []int{443, 5432}, "db.example.com"},
 		{"10.0.0.0/8 tcp:22,8000-8002", "tcp", []int{22, 8000, 8001, 8002}, "10.0.0.0/8"},
 		{"1.1.1.1 udp:53", "udp", []int{53}, "1.1.1.1"},
 		{"any udp", "udp", nil, "any"},
@@ -194,8 +219,8 @@ func TestParseRuleReadsTheCommandLineSpelling(t *testing.T) {
 	}
 
 	for _, text := range []string{
-		"", "api.example.com udp", "api.example.com tcp:22",
-		"suffix:example.com tcp:22", "10.0.0.0/8 tcp:9-8", "10.0.0.0/8 tcp:x", "10.0.0.0/8 tcp:1-2000",
+		"", "api.example.com udp", "api.example.com udp:5432",
+		"suffix:example.com udp:53", "10.0.0.0/8 tcp:9-8", "10.0.0.0/8 tcp:x", "10.0.0.0/8 tcp:1-2000",
 		"any tcp:80 extra", "2001:db8::/32", "dns:example.com",
 		"private", "group:private",
 		"domain:api.example.com", "cidr:1.1.1.1", "group:any", "domain-suffix:example.com",
@@ -435,6 +460,20 @@ func TestDecideNameJudgesAQuestionByTheNameAlone(t *testing.T) {
 			mustRule(t, models.ActionAllow, "api.example.com"),
 		}},
 		{Name: "wide", Rules: []models.Rule{mustRule(t, models.ActionAllow, "any")}},
+		{Name: "postgres", Rules: []models.Rule{
+			mustRule(t, models.ActionDeny, "secret.supabase.co tcp:80,443,5432"),
+			mustRule(t, models.ActionDeny, "admin.supabase.co"),
+			mustRule(t, models.ActionAllow, "suffix:supabase.co tcp:5432"),
+		}},
+		{Name: "elsewhere", Rules: []models.Rule{
+			mustRule(t, models.ActionDeny, "admin.example.com"),
+			mustRule(t, models.ActionAllow, "suffix:example.com"),
+			mustRule(t, models.ActionAllow, "db.example.net tcp:5432"),
+		}},
+		{Name: "portdeny", Rules: []models.Rule{
+			mustRule(t, models.ActionDeny, "any tcp:5432"),
+			mustRule(t, models.ActionAllow, "db.example.com tcp:5432"),
+		}},
 	} {
 		if err := s.Set(policy); err != nil {
 			t.Fatal(err)
@@ -459,6 +498,16 @@ func TestDecideNameJudgesAQuestionByTheNameAlone(t *testing.T) {
 		{"open", "any.example.net", models.ActionAllow, "allow dns"},
 		{"shut", "api.example.com", models.ActionDeny, "deny any tcp"},
 		{"wide", "any.example.net", models.ActionAllow, "allow any"},
+		// A deny closes a name only on every port a name rule uses it, so one that leaves 5432 open leaves the lookup open.
+		{"postgres", "db.supabase.co", models.ActionAllow, "allow suffix:supabase.co tcp:5432"},
+		{"postgres", "admin.supabase.co", models.ActionAllow, "allow suffix:supabase.co tcp:5432"},
+		{"postgres", "secret.supabase.co", models.ActionDeny, "deny secret.supabase.co tcp:80,443,5432"},
+		// A raw port another name opens is no port this name is used on, so the deny still closes it.
+		{"elsewhere", "admin.example.com", models.ActionDeny, "deny admin.example.com tcp:80,443"},
+		{"elsewhere", "api.example.com", models.ActionAllow, "allow suffix:example.com tcp:80,443"},
+		{"elsewhere", "db.example.net", models.ActionAllow, "allow db.example.net tcp:5432"},
+		// A deny any on the name's only port closes it, though it leaves dns open.
+		{"portdeny", "db.example.com", models.ActionDeny, "deny any tcp:5432"},
 	} {
 		got, err := svc.DecideName(models.Sandbox{ID: "sandbox1", Policy: tc.policy}, tc.name)
 		if err != nil {
@@ -683,9 +732,9 @@ func TestDecideDeniesAGrantedHostThePolicyDoesNotAllow(t *testing.T) {
 	}
 }
 
-func TestChainsResolveOnTheHostAndSkipWhatHasNoAddress(t *testing.T) {
+func TestChainsMatchANameByNameAndSkipWhatHasNoAddress(t *testing.T) {
 	s := newStore(t)
-	if err := s.Set(models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com tcp:443")}}); err != nil {
+	if err := s.Set(models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com tcp:443,5432"), mustRule(t, models.ActionAllow, "suffix:supabase.co tcp:5432")}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -701,7 +750,7 @@ func TestChainsResolveOnTheHostAndSkipWhatHasNoAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chains: %v", err)
 	}
-	if len(chains) != 2 || chains[0].Address != netip.MustParseAddr("10.87.0.2") || !chains[0].Policy {
+	if len(chains) != 2 || chains[0].ID != "sandbox1" || chains[0].Address != netip.MustParseAddr("10.87.0.2") || !chains[0].Policy {
 		t.Fatalf("Chains = %+v, want one for sandbox1 and one for sandbox4", chains)
 	}
 	// A secret alone fronts the sandbox, so it gets the proxy and no rules of its own.
@@ -710,11 +759,15 @@ func TestChainsResolveOnTheHostAndSkipWhatHasNoAddress(t *testing.T) {
 	}
 
 	rules := chains[0].Rules
-	if len(rules) != 3 {
-		t.Fatalf("rules = %+v, want dns udp, dns tcp and the domain", rules)
+	if len(rules) != 4 {
+		t.Fatalf("rules = %+v, want dns udp, dns tcp, the domain and the suffix", rules)
 	}
-	if got := rules[2].Prefixes; len(got) != 2 || got[0].String() != "23.1.1.1/32" || got[1].String() != "93.184.216.34/32" {
-		t.Errorf("the domain compiled to %v, want its IPv4 addresses once each, sorted", got)
+	// An address the host resolved may serve other names too, so the chain matches only what the sandbox itself resolved.
+	if got := rules[2]; got.Host != "api.example.com" || got.Suffix || len(got.Prefixes) != 0 || !slices.Equal(got.Ports, []int{443, 5432}) {
+		t.Errorf("the domain compiled to %+v, want its name and no addresses", got)
+	}
+	if got := rules[3]; got.Host != "supabase.co" || !got.Suffix || len(got.Prefixes) != 0 {
+		t.Errorf("the suffix compiled to %+v, want its apex as a suffix", got)
 	}
 	if rules[0].Protocol != "udp" || !slices.Equal(rules[0].Ports, []int{53}) || rules[0].Prefixes[0].String() != "10.87.0.1/32" {
 		t.Errorf("dns compiled to %+v", rules[0])
@@ -1031,6 +1084,7 @@ func TestResolvesAgreesWithTheFirstMatchingRule(t *testing.T) {
 		{"pattern", []models.Rule{mustRule(t, models.ActionDeny, "api.example.com"), mustRule(t, models.ActionAllow, "*.example.com")}, true},
 		{"apex", []models.Rule{mustRule(t, models.ActionDeny, "*.example.com"), mustRule(t, models.ActionAllow, "suffix:example.com")}, true},
 		{"spelled", []models.Rule{mustRule(t, models.ActionDeny, "x.example.com"), mustRule(t, models.ActionAllow, "*.example.com")}, true},
+		{"port", []models.Rule{mustRule(t, models.ActionDeny, "any tcp:5432"), mustRule(t, models.ActionAllow, "db.example.com tcp:5432")}, false},
 		{"closed", []models.Rule{mustRule(t, models.ActionDeny, "example.com"), mustRule(t, models.ActionDeny, "*.example.com"), mustRule(t, models.ActionAllow, "suffix:example.com")}, false},
 	} {
 		policy := models.Policy{Name: tc.name, Rules: tc.rules}
@@ -1071,5 +1125,31 @@ func TestOpensDNSReadsWhatEachPolicyAsksFor(t *testing.T) {
 		if got := OpensDNS(policy); got != tc.want {
 			t.Errorf("OpensDNS(allow %s) = %v, want %v", tc.rule, got, tc.want)
 		}
+	}
+}
+
+// Only a name rule on a port off the web needs the sandbox's lookups, so only such a policy keeps them.
+func TestNamesRawPortsAsksForAnAllowByNameOffTheWeb(t *testing.T) {
+	for _, tc := range []struct {
+		rules []string
+		want  bool
+	}{
+		{[]string{"suffix:supabase.co tcp:5432,6543"}, true},
+		{[]string{"db.example.com tcp:443,5432"}, true},
+		{[]string{"api.example.com"}, false},
+		{[]string{"203.0.113.0/24 tcp:5432"}, false},
+	} {
+		var effective Effective
+		for _, text := range tc.rules {
+			effective.Rules = append(effective.Rules, EffectiveRule{Rule: mustRule(t, models.ActionAllow, text)})
+		}
+		if got := effective.NamesRawPorts(); got != tc.want {
+			t.Errorf("NamesRawPorts(%v) = %v, want %v", tc.rules, got, tc.want)
+		}
+	}
+
+	deny := Effective{Rules: []EffectiveRule{{Rule: mustRule(t, models.ActionDeny, "db.example.com tcp:5432")}}}
+	if !deny.NamesRawPorts() {
+		t.Error("a deny by name on a raw port keeps no lookups to match")
 	}
 }

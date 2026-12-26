@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/conntrack"
 	"github.com/presmihaylov/shard/pkg/netns"
 )
 
@@ -74,16 +77,36 @@ type Config struct {
 	Firewall HostFirewall
 }
 
+// rulesHost is where the ruleset is loaded and read back, and the bridge it judges: the netns manager, or a test's fake.
+type rulesHost interface {
+	ApplyRuleset(ctx context.Context, ruleset string) error
+	ListTable(ctx context.Context, family, table string) (string, bool, error)
+	SetUp(ctx context.Context, link string) error
+	SetDown(ctx context.Context, link string) error
+}
+
 // Service allocates and releases a sandbox's network. It holds nothing in memory between calls, so
 // a later shard process can release what this one allocated.
 type Service struct {
 	cfg     Config
 	manager *netns.Manager
+	rules   rulesHost
 	pool    *pool
 	gateway netip.Addr
 
 	// ensure serializes the whole-host render: the daemon owns the ruleset, so one process is all of it.
 	ensure sync.Mutex
+	// names is what each sandbox resolved; applied and sets are the chains and name sets the kernel holds, under ensure.
+	names   *Names
+	applied []Chain
+	sets    namedSets
+	// uncut is every address whose open flows the rules in the kernel have yet to judge, under ensure.
+	uncut []netip.Addr
+	// forget deletes what the kernel tracks from the addresses; a test swaps it.
+	forget func(ctx context.Context, sources []netip.Addr) error
+	// listed is each table as nft printed it after the last load, by family, and held is a bridge KeepTables took down; both under ensure.
+	listed map[string]string
+	held   bool
 
 	firewall sync.Mutex
 	// zoned is the firewalld zone made by this process, which a reload keeps.
@@ -106,7 +129,7 @@ func New(cfg Config, manager *netns.Manager) (*Service, error) {
 		return nil, err
 	}
 
-	return &Service{cfg: cfg, manager: manager, pool: p, gateway: gateway}, nil
+	return &Service{cfg: cfg, manager: manager, rules: manager, pool: p, gateway: gateway, names: &Names{}, forget: conntrack.DeleteFrom}, nil
 }
 
 // normalise applies the defaults and refuses a subnet no sandbox could be addressed from.
@@ -164,6 +187,11 @@ func (s *Service) Bridge() string { return s.cfg.Bridge }
 
 // Ensure builds the host side and replaces the whole ruleset from the records, so it is idempotent.
 func (s *Service) Ensure(ctx context.Context) error {
+	return s.ensureCutting(ctx)
+}
+
+// ensureCutting is Ensure that also cuts the open flows of fresh, an address whose sandbox is about to run.
+func (s *Service) ensureCutting(ctx context.Context, fresh ...netip.Addr) error {
 	// Two verbs at once would race read against apply, and the older render could land last.
 	s.ensure.Lock()
 	defer s.ensure.Unlock()
@@ -189,6 +217,29 @@ func (s *Service) Ensure(ctx context.Context) error {
 		return err
 	}
 
+	return s.loadOrHold(ctx, fresh)
+}
+
+// loadOrHold is load, and holds the bridge down when the load fails with shard's tables gone. A failed
+// load leaves the tables nft held before it, which still judge the bridge; with those gone too, a bridge
+// an earlier daemon brought up would carry traffic no table judges.
+func (s *Service) loadOrHold(ctx context.Context, fresh []netip.Addr) error {
+	err := s.load(ctx, fresh)
+	if _, held := errors.AsType[*HeldChains](err); err == nil || held {
+		return err
+	}
+
+	live, listErr := s.listTables(ctx)
+	if listErr != nil || len(missing(live)) == 0 {
+		return err
+	}
+
+	return s.hold(ctx, err)
+}
+
+// load renders the whole ruleset from the records, loads it, reads it back, and only then lets the
+// bridge carry traffic, so no packet crosses the bridge before the tables that judge it are in.
+func (s *Service) load(ctx context.Context, fresh []netip.Addr) error {
 	chains, held, err := s.chains(ctx)
 	if err != nil {
 		return err
@@ -199,15 +250,98 @@ func (s *Service) Ensure(ctx context.Context) error {
 		return err
 	}
 
-	ruleset := s.ruleset(chains, leases)
-	if err := s.manager.ApplyRuleset(ctx, ruleset); err != nil {
+	now := s.names.clock()
+	sets := s.namedSets(chains, s.names.snapshot(), now)
+	ruleset := s.ruleset(chains, leases, sets, now)
+	if err := s.rules.ApplyRuleset(ctx, ruleset); err != nil {
 		return refused(err, ruleset)
+	}
+	s.sets = sets.loaded(now)
+	s.names.Retain(chains)
+	// A cut that fails keeps its addresses for the next load to cut, and is reported only once the tables
+	// read back and the bridge is up: an UncutError always means the tables judge the bridge.
+	cut := s.settle(ctx, chains, fresh)
+
+	listed, err := s.listTables(ctx)
+	if err != nil {
+		return err
+	}
+	if gone := missing(listed); len(gone) != 0 {
+		return fmt.Errorf("nft took the ruleset but lists no %s", strings.Join(gone, " and no "))
+	}
+	s.listed = listed
+
+	if err := s.rules.SetUp(ctx, s.cfg.Bridge); err != nil {
+		return err
+	}
+	s.held = false
+	if cut != nil {
+		return cut
 	}
 	if held != nil {
 		return held
 	}
 
 	return nil
+}
+
+// UncutError is an apply the kernel took whose open flows it could not cut: they ride the old rules until an apply cuts them.
+type UncutError struct {
+	Addrs []netip.Addr
+	Err   error
+}
+
+func (e *UncutError) Error() string {
+	return fmt.Sprintf("the host enforces the new rules, but the open flows of %v still ride the old ones until the next apply cuts them: %v", e.Addrs, e.Err)
+}
+
+func (e *UncutError) Unwrap() error { return e.Err }
+
+// settle records the chains the kernel now holds, then cuts the open flows of every address they changed and of fresh.
+func (s *Service) settle(ctx context.Context, chains []Chain, fresh []netip.Addr) error {
+	// The first apply of a process changes every chain, since what the kernel held before it is unknown.
+	s.uncut = merged(s.uncut, changed(s.applied, chains), fresh)
+	s.applied = chains
+	if len(s.uncut) == 0 {
+		return nil
+	}
+	if err := s.forget(ctx, s.uncut); err != nil {
+		return &UncutError{Addrs: slices.Clone(s.uncut), Err: err}
+	}
+	s.uncut = nil
+
+	return nil
+}
+
+// changed is every address whose chain the new rules add, drop or rewrite, which takes in an address passed to another sandbox.
+func changed(before, after []Chain) []netip.Addr {
+	was := make(map[netip.Addr]Chain, len(before))
+	for _, chain := range before {
+		was[chain.Address] = chain
+	}
+
+	var addrs []netip.Addr
+	for _, chain := range after {
+		old, found := was[chain.Address]
+		delete(was, chain.Address)
+		if found && reflect.DeepEqual(old, chain) {
+			continue
+		}
+		addrs = append(addrs, chain.Address)
+	}
+	for addr := range was {
+		addrs = append(addrs, addr)
+	}
+
+	return merged(addrs)
+}
+
+// merged is every address of the lists once, sorted.
+func merged(lists ...[]netip.Addr) []netip.Addr {
+	all := slices.Concat(lists...)
+	slices.SortFunc(all, netip.Addr.Compare)
+
+	return slices.Compact(all)
 }
 
 func (s *Service) chains(ctx context.Context) ([]Chain, *HeldChains, error) {
@@ -258,8 +392,8 @@ func (s *Service) Allocate(ctx context.Context, id string) (models.NetworkSpec, 
 		return models.NetworkSpec{}, err
 	}
 
-	// The lease goes first, so the ruleset Ensure renders pins the port before the guest sends a frame.
-	if err := heldFor(s.Ensure(ctx), id); err != nil {
+	// The lease goes first, so the ruleset pins the port before the guest sends a frame; the cut drops what the address still tracks from an earlier run.
+	if err := heldFor(s.ensureCutting(ctx, address), id); err != nil {
 		return models.NetworkSpec{}, errors.Join(err, s.undo(ctx, id, held))
 	}
 

@@ -122,3 +122,8 @@ test("an empty list may come as null, and anything else but an array is refused"
   assert.deepEqual(records(null, "the log", egressDecision), []);
   assert.throws(() => records({}, "the log", egressDecision), ProtocolError);
 });
+
+test("a sandbox's own secrets read as names, empty when absent", () => {
+  assert.deepEqual(sandboxInfo(sandboxRecord({ sandbox_secrets: ["AGENT_KEY"] })).sandboxSecrets, ["AGENT_KEY"]);
+  assert.deepEqual(sandboxInfo(sandboxRecord()).sandboxSecrets, []);
+});

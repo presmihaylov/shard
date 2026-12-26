@@ -107,6 +107,14 @@
           "resources": {
             "$ref": "#/components/schemas/ResourceRequest"
           },
+          "sandbox_secrets": {
+            "description": "Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy.",
+            "items": {
+              "$ref": "#/components/schemas/SandboxSecretSpec"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
           "secret_env": {
             "additionalProperties": {
               "type": "string"
@@ -325,7 +333,7 @@
         "additionalProperties": false,
         "properties": {
           "code": {
-            "description": "What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know.",
+            "description": "What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know.",
             "type": "string"
           },
           "exit_code": {
@@ -732,6 +740,13 @@
           },
           "resources": {
             "$ref": "#/components/schemas/Resources"
+          },
+          "sandbox_secrets": {
+            "description": "The secrets the sandbox owns, by name; GET /v0/sandboxes/{id}/secrets has their placeholders and destinations.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "secret_env": {
             "additionalProperties": {
@@ -1442,6 +1457,13 @@
           "resources": {
             "$ref": "#/components/schemas/Resources"
           },
+          "sandbox_secrets": {
+            "description": "The secrets the sandbox owns, by name; GET /v0/sandboxes/{id}/secrets has their placeholders and destinations.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "secret_env": {
             "additionalProperties": {
               "type": "string"
@@ -1490,6 +1512,92 @@
           "state",
           "resources",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "SandboxSecretRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "destinations": {
+            "description": "The hosts the value may go to: exact names, a *.domain wildcard over a registrable domain, or * alone for every host. A new secret needs at least one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "env": {
+            "description": "The variable the placeholder goes in. Absent on a new secret, the secret's name.",
+            "type": "string"
+          },
+          "no_env": {
+            "description": "Set no variable; the sandbox's secret list still names the placeholder. Only such a secret goes in or out of a running or paused sandbox, and only one the proxy already fronts.",
+            "type": "boolean"
+          },
+          "placeholder": {
+            "description": "What the guest holds in place of the value: at least 8 letters, digits, _, - or ., never inside the value. Absent on a new secret, mock-NAME.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The value. The sandbox never sees it: the proxy puts it in place of the placeholder in a TLS request to a destination.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
+      },
+      "SandboxSecretSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "destinations": {
+            "description": "The hosts the value may go to: exact names, a *.domain wildcard over a registrable domain, or * alone for every host. A new secret needs at least one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "env": {
+            "description": "The variable the placeholder goes in. Absent on a new secret, the secret's name.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The secret's name: uppercase letters, digits and _, not starting with a digit, and unique in the sandbox across its grants too.",
+            "type": "string"
+          },
+          "no_env": {
+            "description": "Set no variable; the sandbox's secret list still names the placeholder. Only such a secret goes in or out of a running or paused sandbox, and only one the proxy already fronts.",
+            "type": "boolean"
+          },
+          "placeholder": {
+            "description": "What the guest holds in place of the value: at least 8 letters, digits, _, - or ., never inside the value. Absent on a new secret, mock-NAME.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The value. The sandbox never sees it: the proxy puts it in place of the placeholder in a TLS request to a destination.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "SandboxSecretsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "secrets": {
+            "items": {
+              "$ref": "#/components/schemas/SecretInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "secrets"
         ],
         "type": "object"
       },
@@ -1576,6 +1684,51 @@
           "name",
           "destinations",
           "placeholder",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SecretInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "destinations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "env": {
+            "description": "The variable the placeholder is in; absent with no_env.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "no_env": {
+            "description": "The secret puts its placeholder in no variable.",
+            "type": "boolean"
+          },
+          "owner": {
+            "description": "sandbox: the sandbox owns the secret, whose value was set on it and goes with it. host: a grant of a secret of the host store.",
+            "enum": [
+              "sandbox",
+              "host"
+            ],
+            "type": "string"
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "owner",
+          "placeholder",
+          "destinations",
           "updated_at"
         ],
         "type": "object"
@@ -2120,7 +2273,7 @@
         "x-shard-scope": "sandbox:read"
       },
       "post": {
-        "description": "A create that names secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.",
+        "description": "A create that names secrets or sets sandbox_secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.",
         "operationId": "create-sandbox",
         "parameters": [
           {
@@ -4013,8 +4166,53 @@
         "x-shard-scope": "sandbox:write"
       }
     },
+    "/v0/sandboxes/{id}/secrets": {
+      "get": {
+        "operationId": "list-sandbox-secrets",
+        "parameters": [
+          {
+            "description": "The sandbox id or name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The sandbox id or name.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxSecretsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the secrets of a sandbox, never their values",
+        "tags": [
+          "sandboxes"
+        ],
+        "x-shard-scope": "secret:*"
+      }
+    },
     "/v0/sandboxes/{id}/secrets/{name}": {
       "delete": {
+        "description": "Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. A sandbox still pending refuses it with 409, since its create has not stored the secret yet.",
         "operationId": "ungrant-secret",
         "parameters": [
           {
@@ -4056,7 +4254,7 @@
             "description": "Error"
           }
         },
-        "summary": "Ungrant a secret from a sandbox",
+        "summary": "Take a secret off a sandbox",
         "tags": [
           "sandboxes"
         ],
@@ -4114,6 +4312,67 @@
           }
         },
         "summary": "Grant a secret to a sandbox",
+        "tags": [
+          "sandboxes"
+        ],
+        "x-shard-scope": "secret:*"
+      },
+      "put": {
+        "description": "The sandbox owns the secret: its value lives on the host, never in the guest, and goes when the sandbox is removed. Another sandbox may use the same name and placeholder. A new value or destinations take effect on the next request in any state. A new secret with no_env goes into a running or paused sandbox the proxy already fronts; a new secret with a variable, or a new placeholder or variable, takes a created or stopped sandbox, and is otherwise 409 sandbox_live.",
+        "operationId": "set-sandbox-secret",
+        "parameters": [
+          {
+            "description": "The sandbox id or name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The sandbox id or name.",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretInfo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set or rotate a secret the sandbox owns",
         "tags": [
           "sandboxes"
         ],

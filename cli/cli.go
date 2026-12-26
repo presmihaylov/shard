@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/presmihaylov/shard/pkg/term"
 	"github.com/presmihaylov/shard/services/client"
 )
 
@@ -87,8 +88,28 @@ func (a App) Run(ctx context.Context, args []string) error {
 		return a.print(exit.text)
 	}
 
-	return a.forUser(err)
+	return escaped(a.forUser(err))
 }
+
+// escaped is err as main prints it, its control characters escaped, since a server's or a guest's words can sit in it; an ExitError keeps its type, so main still reads the code.
+func escaped(err error) error {
+	if err == nil {
+		return nil
+	}
+	if exit, ok := errors.AsType[*ExitError](err); ok {
+		exit.Message = term.Escape(exit.Message)
+
+		return err
+	}
+
+	return escapedError{err: err}
+}
+
+type escapedError struct{ err error }
+
+func (e escapedError) Error() string { return term.Escape(e.err.Error()) }
+
+func (e escapedError) Unwrap() error { return e.err }
 
 // printExit carries the text a verb means to print before it exits 0, as --help and --version do.
 type printExit struct {
@@ -296,7 +317,7 @@ func commands() []command {
 			{name: "logs", run: App.policyLogs},
 		}},
 		{name: "capabilities", run: App.capabilities},
-		{name: "daemon", run: App.daemon, subs: []command{{name: "status", run: App.daemonStatus}}},
+		{name: "daemon", run: App.daemon, subs: []command{{name: "status", run: App.daemonStatus}, {name: "park", run: App.daemonPark}}},
 		{name: "info", run: App.info},
 		{name: "serve", run: App.serve},
 		{name: "setup", run: App.setup},
@@ -547,7 +568,7 @@ func (a App) noRemote(verb string) error {
 		return nil
 	}
 
-	return fmt.Errorf("shard %s runs on the daemon host only and cannot reach %s; unset --remote and %s to run it on this host", verb, a.Remote, client.RemoteEnv)
+	return fmt.Errorf("shard %s runs on the daemon host only and cannot reach %s; unset --remote and %s to run it on this host", verb, client.Redacted(a.Remote), client.RemoteEnv)
 }
 
 // saved is the connection shard setup saved; an explicit --remote "" asks for the socket, so it reads none.
@@ -638,7 +659,7 @@ func (a App) warn(message string) {
 		return
 	}
 
-	fmt.Fprintln(a.Err, "shard: warning:", message)
+	fmt.Fprintln(a.Err, "shard: warning:", term.Escape(message))
 }
 
 // plainWarning is the whole line an http remote prints, on stderr, so stdout stays the verb's own.

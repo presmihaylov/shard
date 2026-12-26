@@ -50,11 +50,12 @@ The daemon runs these background tasks. `shard daemon status` lists them:
 | `dns` | Answers DNS lookups for every sandbox that has a policy. |
 | `egress-log-tailer` | Copies the host's records of dropped packets into each sandbox's egress log. |
 | `liveness` | Every 5 seconds, checks each running sandbox against the provider and corrects the record. |
-| `firewall` | Every 5 seconds on Linux, puts back the host firewall accepts for the sandbox bridge that a reload of ufw or iptables flushes. |
+| `firewall` | Every 5 seconds on Linux, puts back the host firewall accepts for the sandbox bridge that a reload of ufw or iptables flushes, and keeps them after the host's own rules. Loads shard's nft tables again when a reload of nftables deleted or changed them, and takes the bridge down while they cannot load. |
 | `processes` | Every second, copies the state, restarts and last exit of each process onto its sandbox's record, which `shard ps` reads. |
 | `ports` | Every second, listens on each host port forwarded into a running sandbox, and closes the rest. Each connection goes to the sandbox through its provider. |
 | `autostart` | Once per daemon start, after the `proxy`, `dns` and `firewall` tasks are up, starts the sandboxes and processes whose restart policy brings them back. |
 | `held-log-rotation` | Caps each output log that the runtime writes at about 16 MiB, and keeps one older file. |
+| `disk-trim` | At start and once a minute on gVisor, Sysbox and runc, gives the host back the disk space each sandbox freed. |
 | `log-reopen` | Reopens the daemon's own log file, if `shard daemon --log` names one. |
 
 A failed task restarts after a backoff of up to one minute.

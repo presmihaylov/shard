@@ -15,7 +15,7 @@ from .._generated.client import Client
 from .._generated.types import UNSET, Response, Unset
 from .._version import __version__
 from .._wire import AsyncCall, AsyncFetch, connection_error
-from ..errors import ProtocolError, api_error
+from ..errors import ProtocolError, ResponseTooLargeError, api_error
 
 DEFAULT_TIMEOUT = 60.0
 CHUNK = 1 << 20
@@ -25,6 +25,8 @@ R = TypeVar("R")
 
 # A generated call takes no timeout, so a call that waits on the guest leaves its bound here for the request hook.
 _bound: contextvars.ContextVar[httpx.Timeout | None] = contextvars.ContextVar("useshards_timeout", default=None)
+# The request extension that marks a body the caller streams, which max_response_bytes does not bound.
+_STREAMED = "useshards_streamed"
 
 
 class Page(Protocol):
@@ -40,13 +42,19 @@ class AsyncTransport:
         self, settings: Settings, timeout: float | None, transport: httpx.AsyncBaseTransport | None = None
     ) -> None:
         self.timeout = timeout
+        self.max_response_bytes = settings.max_response_bytes
         self.http = httpx.AsyncClient(
             base_url=settings.base_url,
             transport=transport,
-            headers={"Authorization": f"Bearer {settings.api_key}", "User-Agent": f"useshards-python/{__version__}"},
+            # An encoded body decodes past max_response_bytes, and in one piece past any chunk, so none is asked for.
+            headers={
+                "Authorization": f"Bearer {settings.api_key}",
+                "User-Agent": f"useshards-python/{__version__}",
+                "Accept-Encoding": "identity",
+            },
             verify=settings.verify,
             timeout=timeout,
-            event_hooks={"request": [_bind], "response": [_refuse]},
+            event_hooks={"request": [_bind], "response": [self._cap, _refuse]},
         )
         self.api = Client(base_url=settings.base_url).set_async_httpx_client(self.http)
 
@@ -116,7 +124,7 @@ class AsyncTransport:
     @asynccontextmanager
     async def stream(self, path: str, params: dict[str, str]) -> AsyncIterator[httpx.Response]:
         """A GET whose body the caller reads as it arrives; the generated client buffers the whole body."""
-        request = self.http.build_request("GET", path, params=params)
+        request = self.http.build_request("GET", path, params=params, extensions={_STREAMED: True})
         try:
             response = await self.http.send(request, stream=True)
         except httpx.TransportError as e:
@@ -128,6 +136,44 @@ class AsyncTransport:
 
     async def aclose(self) -> None:
         await self.http.aclose()
+
+    async def _cap(self, response: httpx.Response) -> None:
+        """Bound what the SDK reads of an answer into memory; a body the caller streams passes whole."""
+        request, limit = response.request, self.max_response_bytes
+        what = f"{request.method} {request.url.path}"
+        encoding = response.headers.get("content-encoding", "identity").strip().lower()
+        if encoding != "identity":
+            raise ProtocolError(f"{what}: the daemon answered a {encoding} body, though the SDK asks for none")
+        if response.is_success and request.extensions.get(_STREAMED):
+            return
+        length = response.headers.get("content-length", "")
+        # A length the daemon declares up front is refused before a byte of it is read; a HEAD's names a body it
+        # never sends.
+        if request.method != "HEAD" and length.isdigit() and int(length) > limit:
+            raise ResponseTooLargeError(what, limit)
+        if not isinstance(response.stream, httpx.AsyncByteStream):
+            raise TypeError(f"{what}: the answer has no stream this client reads")
+        response.stream = _Capped(response.stream, what, limit)
+
+
+class _Capped(httpx.AsyncByteStream):
+    """A body that raises ResponseTooLargeError once it runs past limit bytes, before it holds them."""
+
+    def __init__(self, stream: httpx.AsyncByteStream, what: str, limit: int) -> None:
+        self._stream = stream
+        self._what = what
+        self._limit = limit
+        self._size = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self._stream:
+            self._size += len(chunk)
+            if self._size > self._limit:
+                raise ResponseTooLargeError(self._what, self._limit)
+            yield chunk
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
 
 
 async def body(response: httpx.Response) -> AsyncIterator[bytes]:

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 
 	"github.com/presmihaylov/shard/models"
@@ -20,17 +19,8 @@ type GrantRequest struct {
 	NoEnv bool   `json:"no_env,omitempty" doc:"Set no variable, so the sandbox reads the placeholder from secret list. Only this grant takes a running or paused sandbox, and only one that a policy or a secret already puts behind the proxy."`
 }
 
-// variableShape is a POSIX environment variable name, which every substrate carries as it is.
-var variableShape = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
 // ValidVariable refuses a variable no environment could hold; like a secret name, it may be a mistyped value, so it is never echoed.
-func ValidVariable(variable string) error {
-	if len(variable) > 128 || !variableShape.MatchString(variable) {
-		return errors.New("the variable is not an environment variable name: letters, digits and _, not starting with a digit")
-	}
-
-	return nil
-}
+func ValidVariable(variable string) error { return secret.ValidVariable(variable) }
 
 // variable is where the grant puts the placeholder, "" for none.
 func (r GrantRequest) variable(name string) (string, error) {
@@ -137,6 +127,9 @@ func (s *Service) commitGrant(id string, sb models.Sandbox, name, variable strin
 	if err := s.placeholderFree(sb.Secrets, name, sec.Placeholder); err != nil {
 		return err
 	}
+	if err := s.ownedBeside(id, sb, name, sec.Placeholder, variable); err != nil {
+		return err
+	}
 	for _, held := range sb.Secrets {
 		if variable != "" && SecretVariable(sb.SecretEnv, held) == variable {
 			return &RequestError{Err: fmt.Errorf("sandbox %s holds secret %s in $%s already: grant %s under another variable", nameOf(id, sb), held, variable, name)}
@@ -165,8 +158,7 @@ func (s *Service) commitGrant(id string, sb models.Sandbox, name, variable strin
 	})
 }
 
-// UngrantSecret takes the placeholder back. The proxy CA stays: it is the image roots plus one
-// certificate, and a sandbox that trusts it reaches no host the policy does not allow.
+// UngrantSecret takes off a grant's placeholder, or a secret the sandbox owns with its value; the proxy CA stays, as trusting it reaches no host the policy denies.
 func (s *Service) UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error) {
 	if err := secret.ValidName(name); err != nil {
 		return models.Sandbox{}, &RequestError{Err: err}
@@ -178,14 +170,14 @@ func (s *Service) UngrantSecret(ctx context.Context, ref, name string) (models.S
 	}
 	defer unlock()
 
+	// A name the record never granted may still be the image's own variable, which is not the grant's to take.
+	if !slices.Contains(sb.Secrets, name) {
+		return s.removeOwned(ctx, id, sb, name)
+	}
+
 	variable := SecretVariable(sb.SecretEnv, name)
 	if err := envMayChange(id, sb, "ungrant", variable); err != nil {
 		return models.Sandbox{}, err
-	}
-
-	// A name the record never granted may still be the image's own variable, which is not the grant's to take.
-	if !slices.Contains(sb.Secrets, name) {
-		return sb, nil
 	}
 
 	// The environment goes first and the record second, so a run that stops between the two is finished by the next.

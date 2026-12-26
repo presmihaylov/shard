@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,11 +39,14 @@ const DefaultExecCleanupGrace = 2 * time.Second
 // execIDLen is how many hex characters name an exec, so a list cursor that is not one is refused.
 const execIDLen = 16
 
-// The execs the daemon runs at once, per sandbox and in all: each holds up to execBufferCap of output in daemon memory, outside every sandbox's bound (SHARD-550).
+// The execs the daemon runs at once by default, per sandbox and in all: each holds up to execBufferCap of output in daemon memory, outside every sandbox's bound (SHARD-550).
 const (
-	maxRunningExecsPerSandbox = 32
-	maxRunningExecs           = 256
+	DefaultMaxExecsPerSandbox = 32
+	DefaultMaxExecs           = 512
 )
+
+// DefaultExecOutputBudget is how much output the exited execs of every sandbox keep in daemon memory at once; the oldest exec goes first.
+const DefaultExecOutputBudget = 1 << 30
 
 // ExecRequest is one command to run in a sandbox that already runs. It is the body of POST /v0/sandboxes/{id}/exec.
 type ExecRequest struct {
@@ -162,14 +166,20 @@ type ExecLimitError struct {
 	Limit   int
 	// Daemon is a refusal by the bound across every sandbox, not by the sandbox's own.
 	Daemon bool
+	// Files is a refusal by the file operations' pool, which has the exec caps' size.
+	Files bool
 }
 
 func (e *ExecLimitError) Error() string {
+	what, fix := "execs", "wait for one to exit, or kill one"
+	if e.Files {
+		what, fix = "file operations", "try again once one ends"
+	}
 	if e.Daemon {
-		return fmt.Sprintf("the daemon runs %d execs, the most it runs at once across all sandboxes: wait for one to exit, or kill one", e.Limit)
+		return fmt.Sprintf("the daemon runs %d %s, the most it runs at once across all sandboxes (shard daemon --max-execs): %s", e.Limit, what, fix)
 	}
 
-	return fmt.Sprintf("sandbox %s runs %d execs, the most one sandbox runs at once: wait for one to exit, or kill one", e.Sandbox, e.Limit)
+	return fmt.Sprintf("sandbox %s runs %d %s, the most one sandbox runs at once (shard daemon --max-execs-per-sandbox): %s", e.Sandbox, e.Limit, what, fix)
 }
 
 func (e *ExecLimitError) Public() string { return e.Error() }
@@ -362,6 +372,14 @@ func (b *execBuffer) close() {
 	b.wake()
 }
 
+// held is the output the buffer keeps now, in bytes.
+func (b *execBuffer) held() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return int64(b.size)
+}
+
 func (b *execBuffer) isTruncated() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -376,12 +394,19 @@ func (b *execBuffer) lostBytes() int64 {
 	return b.lost
 }
 
-// waited answers how many writes have waited for a client and whether one waits now.
-func (b *execBuffer) waited() (uint64, bool) {
+// motion is what a drain compares between two looks: the output's end offset, the writes that waited for a client, and whether one waits now.
+type motion struct {
+	end     int64
+	waits   uint64
+	waiting bool
+}
+
+// moved answers where the output stands, so a drain tells a copier still moving bytes from one held by a quiet process.
+func (b *execBuffer) moved() motion {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	return b.waits, b.waiting > 0
+	return motion{end: b.evicted + int64(b.size), waits: b.waits, waiting: b.waiting > 0}
 }
 
 // release opens the buffer to a stream, so the output a running command made becomes visible.
@@ -446,7 +471,7 @@ func (b *execBuffer) stream(ctx context.Context, detach func(), emit func(chunk)
 		b.mu.Unlock()
 
 		for _, c := range batch {
-			if err := emit(c); err != nil {
+			if err := b.emitBounded(f, emit, c); err != nil {
 				return b.cause(f, err)
 			}
 			// Only a chunk the client accepted is taken, so one cut midway leaves the rest owed and counted lost.
@@ -464,6 +489,32 @@ func (b *execBuffer) stream(ctx context.Context, detach func(), emit func(chunk)
 		case <-changed:
 		}
 	}
+}
+
+// emitBounded detaches a client that takes one chunk for longer than the stall bound, so a replay that no write waits on still ends.
+func (b *execBuffer) emitBounded(f *follower, emit func(chunk) error, c chunk) error {
+	timer := time.AfterFunc(b.stall, func() { b.stallOut(f) })
+	defer timer.Stop()
+
+	return emit(c)
+}
+
+// stallOut detaches f for a write it has not finished within the stall bound.
+func (b *execBuffer) stallOut(f *follower) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if f.stalled {
+		return
+	}
+	f.stalled = true
+	if b.follower == f {
+		b.follower = nil
+	}
+	if f.detach != nil {
+		f.detach()
+	}
+	b.wake()
 }
 
 // cause names a follower the buffer detached for its stall, rather than the write or context that broke with it.
@@ -525,6 +576,8 @@ type execSession struct {
 	// attachMu guards attached, so one client at a time replays and streams the output.
 	attachMu sync.Mutex
 	attached bool
+	// awaited is a create that asked to attach; it stays true until the first attach claims the exec.
+	awaited atomic.Bool
 
 	// The result the command left, set once, under mu, when done closes.
 	mu       sync.Mutex
@@ -677,8 +730,16 @@ func (e *execSession) tryAttach() error {
 		return &AttachedError{ID: e.id}
 	}
 	e.attached = true
+	e.awaited.Store(false)
 
 	return nil
+}
+
+func (e *execSession) isAttached() bool {
+	e.attachMu.Lock()
+	defer e.attachMu.Unlock()
+
+	return e.attached
 }
 
 func (e *execSession) endAttach() {
@@ -719,20 +780,16 @@ func (s *Service) CreateExec(ctx context.Context, ref string, req ExecRequest) (
 		return models.Exec{}, &RequestError{Err: errors.New("the request names no command to run")}
 	}
 
-	id, sb, err := s.readyForExec(ctx, ref)
-	if err != nil {
-		return models.Exec{}, err
-	}
-
 	execID, err := newExecID()
 	if err != nil {
 		return models.Exec{}, err
 	}
 
-	name := nameOf(id, sb)
-	if err := s.admitExec(id, name); err != nil {
+	id, sb, err := s.admitReady(ctx, ref, s.takeExec, s.releaseExec)
+	if err != nil {
 		return models.Exec{}, err
 	}
+	name := nameOf(id, sb)
 	session, err := s.startExec(id, name, execID, req)
 	if err != nil {
 		s.releaseExec(id)
@@ -854,6 +911,8 @@ func (s *Service) startExec(id, name, execID string, req ExecRequest) (*execSess
 		state:       models.ExecRunning,
 	}
 
+	session.awaited.Store(req.Attach)
+
 	spec := specOf(req)
 	spec.Report = session.setPID
 
@@ -920,7 +979,14 @@ func (s *Service) runPipes(ctx context.Context, id string, session *execSession,
 
 	// Our copy of each write end keeps its pipe readable, so the output drains only after they go.
 	closeErr := errors.Join(out.Close(), errOut.Close())
-	drainErrs := errors.Join(<-drainOut, <-drainErr)
+	// A process the command left behind can hold a write end for good, so the drain is bounded as the terminal's is.
+	drained := make(chan error, 1)
+	go func() { drained <- errors.Join(<-drainOut.done, <-drainErr.done) }()
+	drainErrs, ended := drain(drained, session.buf)
+	if !ended {
+		drainErrs = errors.Join(drainOut.cut(), drainErr.cut(), <-drained)
+		session.buf.append([]byte(cutNote), true)
+	}
 
 	s.endPipes(session, spec.Stdin, exit, errors.Join(execErr, closeErr, drainErrs))
 }
@@ -932,11 +998,19 @@ func (s *Service) endPipes(session *execSession, stdin *os.File, exit models.Exi
 		stdinErr = errors.Join(session.closeStdin(), stdin.Close())
 	}
 
-	combined := errors.Join(err, stdinErr)
-	session.settleBuffer(combined)
-	session.setResult(exit, combined)
+	s.endExec(session, exit, errors.Join(err, stdinErr))
+}
+
+// endExec is where every exec ends, pipes or terminal: it settles the output, records the exit, runs the budgets, and
+// for an exec still owed its first attach, runs the output budget again once the handoff is over.
+func (s *Service) endExec(session *execSession, exit models.ExitStatus, err error) {
+	session.settleBuffer(err)
+	session.setResult(exit, err)
 	// Cap on exit too, so execs that exit with no following create still settle at the retained cap.
 	s.capExitedExecs(session.sandboxID)
+	if session.awaited.Load() {
+		time.AfterFunc(s.handoff, s.recapExitedOutput)
+	}
 }
 
 // runTerminal runs a tty command, merging its one stream into the buffer, and records its exit.
@@ -958,33 +1032,36 @@ func (s *Service) runTerminal(ctx context.Context, id string, session *execSessi
 	pair.Replica = nil
 
 	// A process the command left behind holds the replica too, and then nothing ever ends the copy.
-	drainErr := drain(drained, session.buf)
+	drainErr, ended := drain(drained, session.buf)
+	if !ended {
+		session.buf.append([]byte(cutNote), false)
+	}
 
 	masterErr := session.closeTerminalMaster()
 
-	combined := errors.Join(execErr, closeErr, drainErr, masterErr)
-	session.settleBuffer(combined)
-	session.setResult(exit, combined)
-	s.capExitedExecs(id)
+	s.endExec(session, exit, errors.Join(execErr, closeErr, drainErr, masterErr))
 }
 
-// drain waits for the terminal's copier, longer only while a write waits on a client that still takes output.
-func drain(drained <-chan error, buf *execBuffer) error {
-	last, _ := buf.waited()
+// drain waits for the output copiers while output still moves or a write waits on a client; ended is false once a whole budget passed with neither.
+func drain(drained <-chan error, buf *execBuffer) (err error, ended bool) {
+	last := buf.moved()
 	for {
 		select {
 		case err := <-drained:
-			return err
+			return err, true
 		case <-time.After(drainBudget):
 		}
 
-		waits, waiting := buf.waited()
-		if !waiting && waits == last {
-			return nil
+		now := buf.moved()
+		if !now.waiting && now == last {
+			return nil, false
 		}
-		last = waits
+		last = now
 	}
 }
+
+// cutNote tells the client the output may be short, since a process the command left behind still held it open.
+var cutNote = fmt.Sprintf("shard: output cut %s after the command exited: a process it left behind still holds the output open\n", drainBudget)
 
 // Attach replays the buffer so far to one client, then streams live until the command ends. A client that drops
 // returns its context error, and one that takes no output for ExecStallBound a StalledError; the command runs on.
@@ -1004,7 +1081,10 @@ func (s *Service) Attach(ctx context.Context, ref, execID string, streams Stream
 	if err := session.tryAttach(); err != nil {
 		return Attached{}, err
 	}
-	defer session.endAttach()
+	defer func() {
+		session.endAttach()
+		s.recapExitedOutput()
+	}()
 
 	if err := started(streams, execID); err != nil {
 		return Attached{}, err
@@ -1349,33 +1429,117 @@ func (s *Service) dropHidden(session *execSession) {
 	}
 }
 
+// slots counts what runs at once, per sandbox and in all; the service's execMu guards it.
+type slots struct {
+	per map[string]int
+	all int
+	// freed closes, and is replaced, each time a slot frees, so a waiter learns of it.
+	freed chan struct{}
+}
+
+func newSlots() slots { return slots{per: map[string]int{}, freed: make(chan struct{})} }
+
+// take claims one slot of sandbox id, or answers the bound it met.
+func (p *slots) take(id string, perSandbox, all int) (limit int, daemon, ok bool) {
+	if p.per[id] >= perSandbox {
+		return perSandbox, false, false
+	}
+	if p.all >= all {
+		return all, true, false
+	}
+	p.per[id]++
+	p.all++
+
+	return 0, false, true
+}
+
+func (p *slots) give(id string) {
+	p.all--
+	p.per[id]--
+	if p.per[id] == 0 {
+		delete(p.per, id)
+	}
+	close(p.freed)
+	p.freed = make(chan struct{})
+}
+
 // admitExec takes one running slot of sandbox id, or refuses by its name when the sandbox or the daemon has none left.
 func (s *Service) admitExec(id, name string) error {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 
-	if s.running[id] >= maxRunningExecsPerSandbox {
-		return &ExecLimitError{Sandbox: name, Limit: maxRunningExecsPerSandbox}
+	perSandbox, all := s.execLimits()
+	if limit, daemon, ok := s.execSlots.take(id, perSandbox, all); !ok {
+		return &ExecLimitError{Sandbox: name, Limit: limit, Daemon: daemon}
 	}
-	if s.runningAll >= maxRunningExecs {
-		return &ExecLimitError{Sandbox: name, Limit: maxRunningExecs, Daemon: true}
-	}
-	s.running[id]++
-	s.runningAll++
 
 	return nil
 }
+
+// takeExec is admitExec as admitReady calls it.
+func (s *Service) takeExec(_ context.Context, id, name string) error { return s.admitExec(id, name) }
 
 // releaseExec frees the slot admitExec took for sandbox id.
 func (s *Service) releaseExec(id string) {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 
-	s.runningAll--
-	s.running[id]--
-	if s.running[id] == 0 {
-		delete(s.running, id)
+	s.execSlots.give(id)
+}
+
+// takeFile claims a file operation slot. File operations have their own pool of the exec caps' size, so long execs never starve them.
+// A waiting caller holds on until a slot frees or ctx ends, for a stat, since an older client reads any refused stat as a missing path.
+func (s *Service) takeFile(wait bool) func(ctx context.Context, id, name string) error {
+	return func(ctx context.Context, id, name string) error {
+		for {
+			s.execMu.Lock()
+			perSandbox, all := s.execLimits()
+			limit, daemon, ok := s.fileSlots.take(id, perSandbox, all)
+			freed := s.fileSlots.freed
+			s.execMu.Unlock()
+			if ok {
+				return nil
+			}
+			if !wait {
+				return &ExecLimitError{Sandbox: name, Limit: limit, Daemon: daemon, Files: true}
+			}
+
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("sandbox %s: wait for a file operation slot: %w", name, context.Cause(ctx))
+			case <-freed:
+			}
+		}
 	}
+}
+
+func (s *Service) releaseFile(id string) {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+
+	s.fileSlots.give(id)
+}
+
+// admitReady takes a slot before it asks the substrate, so a caller past the cap starts no runtime probe; it frees the slot on a refusal.
+func (s *Service) admitReady(ctx context.Context, ref string, take func(ctx context.Context, id, name string) error, give func(id string)) (string, models.Sandbox, error) {
+	id, sb, err := s.resolveForExec(ref)
+	if err != nil {
+		return "", models.Sandbox{}, err
+	}
+	if err := take(ctx, id, nameOf(id, sb)); err != nil {
+		return "", models.Sandbox{}, err
+	}
+	_, ready, err := s.readyForExec(ctx, id)
+	if err != nil {
+		give(id)
+		return "", models.Sandbox{}, err
+	}
+
+	return id, ready, nil
+}
+
+func (s *Service) execLimits() (perSandbox, all int) {
+	return cmp.Or(s.cfg.MaxExecsPerSandbox, DefaultMaxExecsPerSandbox), cmp.Or(s.cfg.MaxExecs, DefaultMaxExecs)
 }
 
 // exitedExecCap bounds the exited execs one sandbox retains, so a sandbox that runs many commands in a
@@ -1402,14 +1566,65 @@ func (s *Service) capExitedExecs(sandboxID string) {
 			exited = append(exited, aged{session: session, at: at})
 		}
 	}
-	if len(exited) <= exitedExecCap {
+	if len(exited) > exitedExecCap {
+		slices.SortFunc(exited, func(a, b aged) int { return a.at.Compare(b.at) })
+		for _, e := range exited[:len(exited)-exitedExecCap] {
+			e.session.cancel()
+			delete(s.execs, e.session.id)
+		}
+	}
+
+	s.capExitedOutputLocked()
+}
+
+// execHandoff is how long an exec created to be attached keeps its output for that first attach, whatever the budget.
+const execHandoff = time.Minute
+
+// recapExitedOutput runs the output budget again once an exec it skipped, attached or awaited, no longer is.
+func (s *Service) recapExitedOutput() {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+	s.capExitedOutputLocked()
+}
+
+// capExitedOutputLocked drops the oldest exited execs of any sandbox until the output the rest keep fits the daemon's budget. The caller holds execMu.
+func (s *Service) capExitedOutputLocked() {
+	type aged struct {
+		session *execSession
+		at      time.Time
+		held    int64
+	}
+
+	var exited []aged
+	var total int64
+	for _, session := range s.execs {
+		if !session.shown {
+			continue
+		}
+		done, at := session.exited()
+		// An exec being read now, or still owed its first attach, keeps its output until recapExitedOutput runs again.
+		if done && (session.isAttached() || session.awaited.Load() && time.Since(at) < s.handoff) {
+			continue
+		}
+		if done {
+			held := session.buf.held()
+			exited = append(exited, aged{session: session, at: at, held: held})
+			total += held
+		}
+	}
+	budget := cmp.Or(s.cfg.ExecOutputBudget, DefaultExecOutputBudget)
+	if total <= budget {
 		return
 	}
 
 	slices.SortFunc(exited, func(a, b aged) int { return a.at.Compare(b.at) })
-	for _, e := range exited[:len(exited)-exitedExecCap] {
+	for _, e := range exited {
+		if total <= budget {
+			return
+		}
 		e.session.cancel()
 		delete(s.execs, e.session.id)
+		total -= e.held
 	}
 }
 
@@ -1574,18 +1789,31 @@ func (s *Service) endedUnderExec(id string, session *execSession, err error) err
 }
 
 // outputPipe copies one of the guest's streams into the buffer and reports what stopped the copy.
-func outputPipe(id, name string, w io.Writer) (*os.File, <-chan error, error) {
+func outputPipe(id, name string, w io.Writer) (*os.File, *pipeDrain, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the %s pipe of the exec in sandbox %s: %w", name, id, err)
 	}
 
-	drained := make(chan error, 1)
+	d := &pipeDrain{reader: reader, done: make(chan error, 1)}
 	go func() {
-		drained <- errors.Join(copyStream(w, reader), reader.Close())
+		d.done <- errors.Join(copyStream(w, reader), d.cut())
 	}()
 
-	return writer, drained, nil
+	return writer, d, nil
+}
+
+// pipeDrain is one output pipe's copier; cut closes its read end, so a write end a guest process kept no longer holds the copy.
+type pipeDrain struct {
+	reader *os.File
+	done   chan error
+	once   sync.Once
+	err    error
+}
+
+func (d *pipeDrain) cut() error {
+	d.once.Do(func() { d.err = d.reader.Close() })
+	return d.err
 }
 
 func specOf(req ExecRequest) models.ExecSpec {

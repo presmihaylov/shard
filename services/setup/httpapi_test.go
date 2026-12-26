@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -44,6 +48,19 @@ func apiServer(t *testing.T, key string) string {
 	t.Cleanup(srv.Close)
 
 	return srv.Listener.Addr().String()
+}
+
+// serveUID is the uid id -u gives the account shard serve runs as.
+const serveUID = "999"
+
+// servedByServe has every connection setup opens held by serve's account, as the test's in-process server stands in for it.
+func servedByServe(t *testing.T) {
+	t.Helper()
+	uid, err := strconv.Atoi(serveUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	swap(t, &holder, func(context.Context, Host, netip.AddrPort, netip.AddrPort) (int, bool, error) { return uid, true, nil })
 }
 
 // newAPIHost is a Linux host setup can give the HTTP API: sudo from u, gVisor pinned, the account tools there, and a mint that prints setupKey.
@@ -103,17 +120,25 @@ func called(calls []string, prefix string) int {
 
 func TestCheckListen(t *testing.T) {
 	for address, want := range map[string]string{
-		"127.0.0.1:7850":       "",
-		"100.64.0.5:9000":      "",
-		"[fd7a::1]:7850":       "",
-		"[fe80::1%eth0]:7850":  "[fe80::1%eth0]:7850 names an IPv6 zone, which a client URL cannot carry; name an address without one",
-		"localhost:7850":       `"localhost:7850" is not an IP address and port, such as 127.0.0.1:7850`,
-		"127.0.0.1":            `"127.0.0.1" is not an IP address and port, such as 127.0.0.1:7850`,
-		"0.0.0.0:7850":         "0.0.0.0:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
-		"[::]:7850":            "[::]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
-		"127.0.0.1:80":         "port 80 needs root, and shard serve runs without it; choose a port from 1024 up",
-		"127.0.0.1:1024":       "",
-		"127.0.0.1:2376 extra": `"127.0.0.1:2376 extra" is not an IP address and port, such as 127.0.0.1:7850`,
+		"127.0.0.1:7850":             "",
+		"100.64.0.5:9000":            "",
+		"[fd7a::1]:7850":             "",
+		"[fe80::1%eth0]:7850":        "[fe80::1%eth0]:7850 names an IPv6 zone, which a client URL cannot carry; name an address without one",
+		"localhost:7850":             `"localhost:7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		"127.0.0.1":                  `"127.0.0.1" is not an IP address and port, such as 127.0.0.1:7850`,
+		"0.0.0.0:7850":               "0.0.0.0:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::]:7850":                  "[::]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::ffff:0.0.0.0]:7850":      "[::ffff:0.0.0.0]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::ffff:0:0]:7850":          "[::ffff:0:0]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[0:0:0:0:0:0:0:0]:7850":     "[0:0:0:0:0:0:0:0]:7850 listens on every network, and the HTTP API serves plain HTTP; name one address, such as 127.0.0.1:7850 or a VPN address",
+		"[::ffff:0.0.0.0%eth0]:7850": "[::ffff:0.0.0.0%eth0]:7850 names an IPv6 zone, which a client URL cannot carry; name an address without one",
+		"0.0.0.0%eth0:7850":          `"0.0.0.0%eth0:7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		":7850":                      `":7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		"0:7850":                     `"0:7850" is not an IP address and port, such as 127.0.0.1:7850`,
+		"[::ffff:127.0.0.1]:7850":    "",
+		"127.0.0.1:80":               "port 80 needs root, and shard serve runs without it; choose a port from 1024 up",
+		"127.0.0.1:1024":             "",
+		"127.0.0.1:2376 extra":       `"127.0.0.1:2376 extra" is not an IP address and port, such as 127.0.0.1:7850`,
 	} {
 		err := CheckListen(address)
 		if want == "" && err != nil || want != "" && (err == nil || err.Error() != want) {
@@ -183,7 +208,7 @@ func TestLocalSetsUpTheHTTPAPI(t *testing.T) {
 	if group < 0 || start < group || called(l.calls, "useradd --system --no-create-home --shell /usr/sbin/nologin --gid shard shard") < 0 {
 		t.Fatalf("calls = %q, want the account made before the daemon starts", l.calls)
 	}
-	for _, c := range []string{"systemctl enable shard-serve.service", "systemctl restart shard-serve.service", mintLine + " --name shard-setup --signing-key-file /etc/shard/serve.secret"} {
+	for _, c := range []string{"systemctl enable shard-serve.service", "systemctl restart shard-serve.service", mintLine + " --name shard-setup --signing-key-file /etc/shard/serve.secret", "id -u shard"} {
 		if !slices.Contains(l.calls, c) {
 			t.Fatalf("calls = %q, want %q", l.calls, c)
 		}
@@ -583,6 +608,116 @@ func TestVerifyAPIStops(t *testing.T) {
 	})
 }
 
+// squatter holds a port as another local user can while shard serve is down, and answers every byte a client sent it.
+func squatter(t *testing.T) (string, func() string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu    sync.Mutex
+		heard []byte
+		conns sync.WaitGroup
+	)
+	conns.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Go(func() {
+				data, err := io.ReadAll(conn)
+				if err != nil {
+					t.Errorf("read from setup: %v", err)
+				}
+				mu.Lock()
+				heard = append(heard, data...)
+				mu.Unlock()
+				if err := conn.Close(); err != nil {
+					t.Errorf("close the connection: %v", err)
+				}
+			})
+		}
+	})
+
+	return ln.Addr().String(), func() string {
+		if err := ln.Close(); err != nil {
+			t.Errorf("close the squatter: %v", err)
+		}
+		conns.Wait()
+		return string(heard)
+	}
+}
+
+// heldAs has every connection's server end held by uid, and checks setup asks about the connection to address.
+func heldAs(t *testing.T, address string, uid int, found bool, err error) {
+	t.Helper()
+	swap(t, &holder, func(_ context.Context, _ Host, server, _ netip.AddrPort) (int, bool, error) {
+		if server.String() != address {
+			t.Errorf("setup asked who holds %s, want %s", server, address)
+		}
+		return uid, found, err
+	})
+}
+
+func TestASquatterNeverGetsTheKey(t *testing.T) {
+	l := newAPIHost(t)
+	address, heard := squatter(t)
+	heldAs(t, address, 1000, true, nil)
+	ui := apiUI(address)
+
+	err := (&Setup{Host: l.host(), UI: ui}).local(t.Context(), stay)
+	if stopped, ok := errors.AsType[*StoppedError](err); !ok || stopped.Step != verifyAPITitle {
+		t.Fatalf("local = %v, want a stop at the verify", err)
+	}
+	if got := heard(); got != "" {
+		t.Fatalf("the squatter read %q", got)
+	}
+	marks := ui.lists[1].marks
+	if last := marks[len(marks)-1]; !strings.Contains(last, "Setup could not confirm that shard serve answers on "+address+", so it did not send the API key.") {
+		t.Fatalf("last mark %q, want the refusal", last)
+	}
+	if !slices.Contains(l.calls, "id -u shard") {
+		t.Fatalf("calls = %q, want the shard account's uid looked up", l.calls)
+	}
+	hidesTheKey(t, l, ui.fakeUI, setupKey)
+}
+
+func TestVerifyAPIRefusesAConnectionItCannotPlace(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		found bool
+		err   error
+		want  func(address string) []string
+	}{
+		{"when no process shows it", false, nil, func(address string) []string {
+			return []string{"Setup could not confirm that shard serve answers on " + address + ", so it did not send the API key.", "Another program may hold the port. Stop it, or run shard setup again and choose another port."}
+		}},
+		{"when the lookup fails", false, errors.New("lsof: exit status 2"), func(address string) []string {
+			return []string{"Could not tell which program answers on " + address + ", so setup did not send the API key: lsof: exit status 2."}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			swap(t, &verifyWait, time.Hour)
+			swap(t, &holderWait, 20*time.Millisecond)
+			swap(t, &holderPoll, time.Millisecond)
+			l := newAPIHost(t)
+			l.write("/etc/shard/api-key", setupKey+"\n")
+			address, heard := squatter(t)
+			heldAs(t, address, 0, c.found, c.err)
+
+			err := verifyAPI(t.Context(), l.host(), address)
+			if p, ok := errors.AsType[*Problem](err); !ok || !slices.Equal(p.Lines, c.want(address)) {
+				t.Fatalf("verify = %v, want the lines %q", err, c.want(address))
+			}
+			if got := heard(); got != "" {
+				t.Fatalf("the squatter read %q", got)
+			}
+		})
+	}
+}
+
 func TestVerifyAPIReadsTheKeyPastASudoWarning(t *testing.T) {
 	l := newAPIHost(t)
 	h := l.host()
@@ -633,7 +768,7 @@ func TestTheHTTPAPIOnAMacRunsAsThePerson(t *testing.T) {
 	if l.read("/var/lib/shard/auth/api-key") != setupKey+"\n" {
 		t.Fatal("the key is not under the daemon's root")
 	}
-	if !slices.Contains(l.calls, mintLine+" --name shard-setup") || called(l.calls, "sudo -n -- launchctl bootstrap system "+filepath.Join(l.root, servePlist)) < 0 || called(l.calls, "getent") >= 0 {
+	if !slices.Contains(l.calls, mintLine+" --name shard-setup") || called(l.calls, "sudo -n -- launchctl bootstrap system "+filepath.Join(l.root, servePlist)) < 0 || called(l.calls, "getent") >= 0 || !slices.Contains(l.calls, "id -u u") {
 		t.Fatalf("calls = %q, want a mint as the person and a bootstrap", l.calls)
 	}
 	said(t, ui.fakeUI, "  Configure and start a launchd service for the HTTP API on http://"+address+".", "  Read the key with: cat /var/lib/shard/auth/api-key")

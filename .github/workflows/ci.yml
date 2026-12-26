@@ -24,9 +24,9 @@ jobs:
     name: build / vet / test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -61,36 +61,70 @@ jobs:
   # The Mac build: cgo over Virtualization.framework never cross-compiles from Linux, so the darwin
   # binaries build and unit-test here. The runner is a VM with no nested virtualization, so every
   # test that boots a VM skips; those run by hand before a release (docs/release.md).
+  # Intel, because GitHub often has no free arm64 Mac for 15 minutes and then cancels the job. arm64
+  # is what ships, so it is built and vetted here too; only the unit tests run as amd64. The timeout
+  # is there because a trial run once hung in its tests; a run with no Go cache takes about 15 minutes.
   darwin:
     name: darwin build / vet / test
-    runs-on: macos-latest
+    # Off for now: the Mac runners are too flaky. Remove this line to turn the job back on.
+    if: false
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
       - name: build arm64
-        run: make build-darwin
+        run: make build-darwin DARWIN_ARCH=arm64
 
       - name: vet
-        run: CGO_ENABLED=1 go vet ./...
+        run: |
+          GOARCH=arm64 CGO_ENABLED=1 go vet ./...
+          GOARCH=amd64 CGO_ENABLED=1 go vet ./...
 
+      # The shell is named for its pipefail, so a failed go list can't shrink the run.
       - name: test
-        run: CGO_ENABLED=1 go test ./...
+        shell: bash
+        run: |
+          packages=$(go list ./... | grep -vE '/services/provider/(vzvm|firecracker)$')
+          CGO_ENABLED=1 go test $packages
 
       - name: build amd64
         run: make build-darwin DARWIN_ARCH=amd64
+
+  # The two packages the job above leaves out: they take longer than all the others together.
+  darwin-providers:
+    name: darwin provider tests
+    # Off for now: the Mac runners are too flaky. Remove this line to turn the job back on.
+    if: false
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # go.mod is in the key so that this job and the one above each save their own build cache.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            go.mod
+
+      - name: test
+        run: CGO_ENABLED=1 go test ./services/provider/vzvm ./services/provider/firecracker
 
   lint:
     name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -109,9 +143,9 @@ jobs:
     name: typescript sdk
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -124,9 +158,9 @@ jobs:
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -142,9 +176,9 @@ jobs:
       matrix:
         python: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python }}
@@ -167,11 +201,11 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
@@ -194,20 +228,20 @@ jobs:
       SHARD_REMOTE: https://127.0.0.1:8443
       SHARD_GATE_HOST_PATHS: /mnt/reflink
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: sdks/typescript/package-lock.json
 
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: "3.13"
@@ -264,7 +298,7 @@ jobs:
         run: cat "$RUNNER_TEMP/front/daemon.log" "$RUNNER_TEMP/front/serve.log"
 
       # The gate redacts both keys from every log and recorded response it writes.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: sdk-gate

@@ -27,15 +27,22 @@ func StackDrop(gateway netip.Addr, floor network.Floor, d netstack.Drop) Record 
 		address = d.Destination.String()
 	}
 
-	return Record{
+	record := Record{
 		Time:    d.Time,
 		Source:  SourceHost,
 		Verdict: string(models.ActionDeny),
+		Host:    d.Name,
 		Port:    d.Port,
 		Address: address,
 		Rule:    rule,
 		Reason:  stackReason(rule, d.Protocol),
 	}
+	if d.Allowed {
+		record.Verdict = string(models.ActionAllow)
+		record.Reason = "the stack allowed a " + d.Protocol + " connection to an address the sandbox resolved from a name"
+	}
+
+	return record
 }
 
 func stackReason(rule, proto string) string {

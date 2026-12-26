@@ -55,8 +55,9 @@ type Config struct {
 	Vsock string
 	// Socket is the API socket, which firecracker creates and refuses to find already there.
 	Socket string
-	// Console is the host file the guest's serial console lands in, which is the jailer's and then firecracker's own stdout.
-	Console string
+	// Console is the host file the guest's serial console lands in, through a drain that keeps it at most ConsoleMax bytes whether or not the daemon runs.
+	Console    string
+	ConsoleMax int64
 }
 
 // Snapshot is what one microVM comes back from: the two files a snapshot wrote, and the things the new process owns instead of the old one's. Every path is inside the jail, but Console.
@@ -65,10 +66,11 @@ type Snapshot struct {
 	State  string
 	Memory string
 	// Tap replaces the host device of eth0; empty keeps the one in the snapshot, which two microVMs cannot both open.
-	Tap     string
-	Vsock   string
-	Socket  string
-	Console string
+	Tap        string
+	Vsock      string
+	Socket     string
+	Console    string
+	ConsoleMax int64
 }
 
 // SnapshotType is how much of the guest's memory a snapshot writes: a Full every page, a Diff the pages the dirty-page log holds, which the snapshot then clears.

@@ -3,9 +3,12 @@ package registry_test
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -23,6 +26,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/presmihaylov/shard/pkg/registry"
 )
@@ -416,6 +420,144 @@ func TestPullRefusesADotDotSegment(t *testing.T) {
 	_, err := store.Pull(t.Context(), "127.0.0.1:5000/../v2/app:1.0", nil)
 	if !errors.Is(err, registry.ErrBadReference) || !strings.Contains(err.Error(), "path segment") {
 		t.Fatalf("got %v, want a rejected .. segment as ErrBadReference", err)
+	}
+}
+
+func TestPullRefusesATagThatResolvesToAnotherAlgorithm(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		serve func(t *testing.T, server *httptest.Server, img v1.Image)
+	}{
+		{"a platform manifest", func(t *testing.T, server *httptest.Server, img v1.Image) {
+			raw, mediaType := rawManifest(t, img)
+			digest := v1.Hash{Algorithm: "sha512", Hex: sha512Hex(raw)}
+			putManifest(t, server, digest.String(), mediaType, raw)
+
+			index, err := json.Marshal(v1.IndexManifest{
+				SchemaVersion: 2,
+				MediaType:     types.OCIImageIndex,
+				Manifests: []v1.Descriptor{{
+					MediaType: mediaType,
+					Size:      int64(len(raw)),
+					Digest:    digest,
+					Platform:  &v1.Platform{OS: "linux", Architecture: runtime.GOARCH},
+				}},
+			})
+			if err != nil {
+				t.Fatalf("encode the index: %v", err)
+			}
+			putManifest(t, server, "1.0", types.OCIImageIndex, index)
+		}},
+		{"a config", func(t *testing.T, server *httptest.Server, img v1.Image) {
+			manifest, err := img.Manifest()
+			if err != nil {
+				t.Fatalf("Manifest: %v", err)
+			}
+			config, err := img.RawConfigFile()
+			if err != nil {
+				t.Fatalf("RawConfigFile: %v", err)
+			}
+			manifest.Config.Digest = v1.Hash{Algorithm: "sha512", Hex: sha512Hex(config)}
+
+			raw, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatalf("encode the manifest: %v", err)
+			}
+			putManifest(t, server, "1.0", manifest.MediaType, raw)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, kept := servedImage(t, "kept:1.0", map[string]string{"/etc/hostname": "kept"})
+			store := openStore(t, server)
+			if _, err := store.Pull(t.Context(), kept, nil); err != nil {
+				t.Fatalf("Pull %s: %v", kept, err)
+			}
+
+			img := imageFor(t, runtime.GOARCH, map[string]string{"/etc/hostname": "box"})
+			blobs, err := name.ParseReference(hostOf(t, server) + "/shard/app:blobs")
+			if err != nil {
+				t.Fatalf("parse the reference: %v", err)
+			}
+			if err := remote.Write(blobs, img, remote.WithTransport(server.Client().Transport)); err != nil {
+				t.Fatalf("push %s: %v", blobs, err)
+			}
+			tc.serve(t, server, img)
+
+			_, err = store.Pull(t.Context(), hostOf(t, server)+"/shard/app:1.0", nil)
+			if !errors.Is(err, registry.ErrBadReference) || !strings.Contains(err.Error(), "sha256 only") {
+				t.Fatalf("got %v, want the tag refused as ErrBadReference", err)
+			}
+
+			images, err := store.List()
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(images) != 1 || images[0].Reference != kept || images[0].Broken != nil {
+				t.Errorf("the index holds %v after a refused pull, want only %s", images, kept)
+			}
+		})
+	}
+}
+
+func rawManifest(t *testing.T, img v1.Image) ([]byte, types.MediaType) {
+	t.Helper()
+
+	raw, err := img.RawManifest()
+	if err != nil {
+		t.Fatalf("RawManifest: %v", err)
+	}
+
+	mediaType, err := img.MediaType()
+	if err != nil {
+		t.Fatalf("MediaType: %v", err)
+	}
+
+	return raw, mediaType
+}
+
+func sha512Hex(b []byte) string {
+	sum := sha512.Sum512(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// putManifest stores raw under reference in shard/app as it stands, where remote.Write would name it by its sha256.
+func putManifest(t *testing.T, server *httptest.Server, reference string, mediaType types.MediaType, raw []byte) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, server.URL+"/v2/shard/app/manifests/"+reference, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("build the request: %v", err)
+	}
+	req.Header.Set("Content-Type", string(mediaType))
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("put the manifest %s: %v", reference, err)
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Fatalf("close the response: %v", err)
+	}
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("put the manifest %s: %s", reference, resp.Status)
+	}
+}
+
+func TestPullRefusesADigestThatIsNotSHA256(t *testing.T) {
+	server, ref := servedImage(t, "app:1.0", map[string]string{"/etc/hostname": "box"})
+	store := openStore(t, server)
+
+	byDigest := ref[:strings.LastIndex(ref, ":")] + "@sha512:" + strings.Repeat("ab", 64)
+	_, err := store.Pull(t.Context(), byDigest, nil)
+	if !errors.Is(err, registry.ErrBadReference) || !strings.Contains(err.Error(), "not sha256") {
+		t.Fatalf("got %v, want a sha512 digest refused as ErrBadReference", err)
+	}
+
+	images, err := store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(images) != 0 {
+		t.Errorf("the index holds %v after a refused pull, want nothing", images)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/presmihaylov/shard/services/api"
+	"github.com/presmihaylov/shard/services/image"
 )
 
 // sendScoped posts a create whose scopes header the front would have stamped; an empty scopes value sends no header.
@@ -110,4 +111,56 @@ func assertForbidden(t *testing.T, got map[string]any, scope string) {
 	if !strings.Contains(message, scope) {
 		t.Errorf("message %q does not name the missing scope %q", message, scope)
 	}
+}
+
+// A secret a sandbox owns is a secret all the same, so a create that sets one needs secret:*.
+func TestCreateWithASandboxSecretWithoutSecretScopeIs403(t *testing.T) {
+	s := seed(t)
+
+	body := `{"image":"alpine:3.20","sandbox_secrets":[{"name":"AGENT_KEY","value":"sk_synthetic_0001","destinations":["api.example.com"]}]}`
+	status, got := sendScoped(t, s, "sandbox:read,sandbox:write,exec", body)
+	if status != http.StatusForbidden {
+		t.Fatalf("POST answered %d %v, want 403", status, got)
+	}
+	assertForbidden(t, got, "secret:*")
+	if s.verbs.created.Image != "" {
+		t.Fatalf("Create ran on a refused request: %+v", s.verbs.created)
+	}
+
+	if status, got := sendScoped(t, s, "sandbox:write,secret:*", body); status != http.StatusCreated {
+		t.Fatalf("POST with secret:* answered %d %v, want 201", status, got)
+	}
+	if len(s.verbs.created.SandboxSecrets) != 1 || s.verbs.created.SandboxSecrets[0].Value != "sk_synthetic_0001" {
+		t.Errorf("the service got %+v, want the one sandbox secret with its value", s.verbs.created.SandboxSecrets)
+	}
+}
+
+// The front stamps every request it forwards, so a stamped create is a remote one and its pull runs guarded.
+func TestARemoteCreateReachesTheLifecycleGuarded(t *testing.T) {
+	s := seed(t)
+
+	status, got := sendScoped(t, s, "sandbox:write", `{"image":"alpine:3.20"}`)
+	if status != http.StatusCreated || !s.verbs.guarded {
+		t.Errorf("POST answered %d %v with guarded %v, want 201 and a guarded create", status, got, s.verbs.guarded)
+	}
+}
+
+func TestALocalCreateReachesTheLifecycleUnguarded(t *testing.T) {
+	s := seed(t)
+
+	status, got := sendScoped(t, s, "", `{"image":"alpine:3.20"}`)
+	if status != http.StatusCreated || s.verbs.guarded {
+		t.Errorf("POST answered %d %v with guarded %v, want 201 and an unguarded create", status, got, s.verbs.guarded)
+	}
+}
+
+func TestARegistryTheDaemonDoesNotAllowIs403(t *testing.T) {
+	s := seed(t)
+	s.verbs.err = &image.RegistryNotAllowedError{Ref: "ghcr.io/org/app:1", Registry: "ghcr.io"}
+
+	status, got := sendScoped(t, s, "sandbox:write", `{"image":"ghcr.io/org/app:1"}`)
+	if status != http.StatusForbidden {
+		t.Fatalf("POST answered %d %v, want 403", status, got)
+	}
+	assertForbidden(t, got, "--allowed-registry ghcr.io")
 }

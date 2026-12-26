@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -69,6 +71,8 @@ type Lifecycle interface {
 	AttachProcess(ctx context.Context, ref, name string, open func() (io.Writer, error)) (models.Process, error)
 	GrantSecret(ctx context.Context, ref, name string, req sandbox.GrantRequest) (models.Sandbox, error)
 	UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error)
+	SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (sandbox.SecretInfo, error)
+	SandboxSecrets(ctx context.Context, ref string) ([]sandbox.SecretInfo, error)
 	AttachPolicy(ctx context.Context, ref, name string) (models.Sandbox, error)
 	DetachPolicy(ctx context.Context, ref string) (models.Sandbox, error)
 	AddPort(ctx context.Context, ref string, hostPort uint16, req sandbox.PortRequest) (models.Port, error)
@@ -132,10 +136,22 @@ type Handler struct {
 	log       *log.Logger
 	// redact puts a secret's name in place of its value in a line the log keeps; nil keeps the line, which only a test does.
 	redact func(string) string
+	// followers counts the log follows that hold a stream open, per sandbox and in all.
+	followers *followers
+}
+
+// Option tunes a handler past what NewHandler requires.
+type Option func(*Handler)
+
+// WithFollowLimits caps the log follows one sandbox, and the whole daemon, hold open at once; a zero cap is the default.
+func WithFollowLimits(perSandbox, all int) Option {
+	return func(h *Handler) {
+		h.followers = newFollowers(perSandbox, all)
+	}
 }
 
 // NewHandler builds the mux; out takes what a handler cannot return: a write the client hung up on, and the cause behind a public text.
-func NewHandler(version string, process Process, repo sandbox.Reader, enforcer sandbox.Enforcer, lifecycle Lifecycle, stores Stores, egressLog EgressLog, ssh SSHServer, redact func(string) string, out io.Writer) http.Handler {
+func NewHandler(version string, process Process, repo sandbox.Reader, enforcer sandbox.Enforcer, lifecycle Lifecycle, stores Stores, egressLog EgressLog, ssh SSHServer, redact func(string) string, out io.Writer, opts ...Option) http.Handler {
 	h := &Handler{
 		version:   version,
 		process:   process,
@@ -147,6 +163,10 @@ func NewHandler(version string, process Process, repo sandbox.Reader, enforcer s
 		ssh:       ssh,
 		log:       log.New(out, "", log.LstdFlags),
 		redact:    redact,
+		followers: newFollowers(0, 0),
+	}
+	for _, opt := range opts {
+		opt(h)
 	}
 
 	mux := http.NewServeMux()
@@ -225,6 +245,7 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/capabilities", AnyToken, operation("meta", "get-capabilities", "List the lifecycle verbs and whether this server supports each", 0), typed(h.getCapabilities)),
 		public("GET", "/v0/scopes", AnyToken, operation("meta", "list-scopes", "List the scopes a token can carry", 0), typed(h.getScopes)),
 		local("GET", "/v0/daemon", h.getDaemon),
+		local("POST", "/v0/daemon/park", h.park),
 		public("GET", "/v0/sandboxes", SandboxRead, operation("sandboxes", "list-sandboxes", "List active sandboxes", 0), typed(h.listSandboxes)),
 		public("GET", "/v0/sandboxes/{id}", SandboxRead, operation("sandboxes", "get-sandbox", "Read a sandbox and the egress rules the host enforces for it", 0), typed(h.getSandbox)),
 		public("POST", "/v0/sandboxes", SandboxWrite, operation("sandboxes", "create-sandbox", "Create a sandbox", http.StatusCreated), documented(describeCreate, typed(h.createSandbox))),
@@ -258,8 +279,10 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/sandboxes/{id}/processes/{name}/logs", SandboxRead, operation("processes", "get-process-logs", "Read or follow the output of a process", 0), raw[processLogsInput](h.processLogs, describeLogs)),
 		public("GET", "/v0/sandboxes/{id}/processes/{name}/attach", SandboxRead, operation("processes", "attach-process", "Wait for or attach to a process until its restart policy ends it", 0), raw[processPath](h.attachProcess, describeAttachProcess)),
 		public("GET", "/v0/sandboxes/{id}/egress-log", SandboxRead, operation("sandboxes", "get-sandbox-egress-log", "Read or follow the egress decisions of a sandbox", 0), raw[followInput](h.sandboxEgressLog, describeEgressLog)),
+		public("GET", "/v0/sandboxes/{id}/secrets", Secret, operation("sandboxes", "list-sandbox-secrets", "List the secrets of a sandbox, never their values", 0), typed(h.listSandboxSecrets)),
 		public("POST", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "grant-secret", "Grant a secret to a sandbox", 0), typed(h.grantSecret)),
-		public("DELETE", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "ungrant-secret", "Ungrant a secret from a sandbox", 0), typed(h.ungrantSecret)),
+		public("PUT", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "set-sandbox-secret", "Set or rotate a secret the sandbox owns", 0), documented(describeSetSandboxSecret, typed(h.setSandboxSecret))),
+		public("DELETE", "/v0/sandboxes/{id}/secrets/{name}", Secret, operation("sandboxes", "ungrant-secret", "Take a secret off a sandbox", 0), documented(describeUngrantSecret, typed(h.ungrantSecret))),
 		public("PUT", "/v0/sandboxes/{id}/policy", Policy, operation("sandboxes", "attach-policy", "Attach a policy to a sandbox", 0), typed(h.attachPolicy)),
 		public("DELETE", "/v0/sandboxes/{id}/policy", Policy, operation("sandboxes", "detach-policy", "Detach the policy of a sandbox", 0), typed(h.detachPolicy)),
 		public("GET", "/v0/ports", PortRead, operation("ports", "list-ports", "List the host ports forwarded into every sandbox", 0), typed(h.listPorts)),
@@ -342,7 +365,7 @@ type sandboxesResponse struct {
 
 // ErrorObject is a code for a program, a line for a human, the holders an in_use names, and the shell code a command_not_started carries.
 type ErrorObject struct {
-	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know."`
+	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know."`
 	Message  string      `json:"message" doc:"A line for a human; match on code, never on this text."`
 	Holders  []string    `json:"holders,omitempty" doc:"The sandboxes or snapshots that hold the resource, with in_use."`
 	ExitCode int         `json:"exit_code,omitempty" doc:"The exit code of the command that never started, with command_not_started."`
@@ -380,6 +403,32 @@ func (h *Handler) getDaemon(w http.ResponseWriter, r *http.Request) {
 	d.Version = h.version
 
 	h.writeJSON(w, http.StatusOK, d)
+}
+
+// Parker is a lifecycle that can park every sandbox for a host shutdown.
+type Parker interface {
+	Park(ctx context.Context, report func(string)) (sandbox.ParkResult, error)
+}
+
+// park stops every running sandbox for a host shutdown; only the shutdown unit on this host calls it, over the socket.
+func (h *Handler) park(w http.ResponseWriter, r *http.Request) {
+	parker, ok := h.lifecycle.(Parker)
+	if !ok {
+		h.writeError(w, r, models.ErrUnsupported)
+
+		return
+	}
+
+	result, err := parker.Park(r.Context(), func(line string) { h.log.Print(line) })
+	// A sandbox that would not park is counted and logged already; an error is a list that failed, so the sweep is
+	// incomplete whatever it parked before, and the unit must fail. The counts are in the log either way.
+	if err != nil {
+		h.writeError(w, r, err)
+
+		return
+	}
+
+	h.writeJSON(w, http.StatusOK, result)
 }
 
 type listSandboxesInput struct {
@@ -518,6 +567,44 @@ func (h *Handler) ungrantSecret(ctx context.Context, in *grantInput) (*reply[San
 	return publicReply(h.lifecycle.UngrantSecret(ctx, in.ID, in.Name))
 }
 
+// sandboxSecretBody is a set's input; the value is required, so Huma refuses a body without one.
+type sandboxSecretBody struct {
+	ID   string `path:"id" doc:"The sandbox id or name."`
+	Name string `path:"name"`
+	Body sandbox.SandboxSecretRequest
+}
+
+func (h *Handler) setSandboxSecret(ctx context.Context, in *sandboxSecretBody) (*reply[sandbox.SecretInfo], error) {
+	info, err := h.lifecycle.SetSandboxSecret(ctx, in.ID, in.Name, in.Body)
+	info.Destinations = listOf(info.Destinations)
+
+	return answer(info, err)
+}
+
+// sandboxSecretsResponse is every secret one sandbox holds, its own and its grants, never with a value.
+type sandboxSecretsResponse struct {
+	Secrets []sandbox.SecretInfo `json:"secrets"`
+}
+
+func (h *Handler) listSandboxSecrets(ctx context.Context, in *sandboxPath) (*reply[sandboxSecretsResponse], error) {
+	infos, err := h.lifecycle.SandboxSecrets(ctx, in.ID)
+	for i := range infos {
+		infos[i].Destinations = listOf(infos[i].Destinations)
+	}
+
+	return answer(sandboxSecretsResponse{Secrets: listOf(infos)}, err)
+}
+
+// describeSetSandboxSecret says what a set may change on a live sandbox, which the schema cannot.
+func describeSetSandboxSecret(_ huma.Registry, op *huma.Operation) {
+	op.Description = "The sandbox owns the secret: its value lives on the host, never in the guest, and goes when the sandbox is removed. Another sandbox may use the same name and placeholder. A new value or destinations take effect on the next request in any state. A new secret with no_env goes into a running or paused sandbox the proxy already fronts; a new secret with a variable, or a new placeholder or variable, takes a created or stopped sandbox, and is otherwise 409 sandbox_live."
+}
+
+// describeUngrantSecret says the one route takes both kinds of secret off.
+func describeUngrantSecret(_ huma.Registry, op *huma.Operation) {
+	op.Description = "Takes off a grant of a host secret, or a secret the sandbox owns together with its value. A name the sandbox does not hold answers 200 with the record as it is. Only a secret with no variable comes off a running or paused sandbox; one with a variable takes a created or stopped sandbox. A sandbox still pending refuses it with 409, since its create has not stored the secret yet."
+}
+
 func (h *Handler) attachPolicy(ctx context.Context, in *sandboxRequest[sandbox.PolicyAttachRequest]) (*reply[Sandbox], error) {
 	return publicReply(h.lifecycle.AttachPolicy(ctx, in.ID, in.Body.Policy))
 }
@@ -549,8 +636,17 @@ func (h *Handler) createSandbox(ctx context.Context, in *createInput) (*rawReply
 
 	return &rawReply{Body: func(hctx huma.Context) {
 		r, w := humago.Unwrap(hctx)
-		h.create(w, r, in.Wait, req)
+		h.create(w, guardRemote(r), in.Wait, req)
 	}}, nil
+}
+
+// guardRemote marks a create the front forwarded, so its pull keeps to the daemon's registries and never reaches a private address.
+func guardRemote(r *http.Request) *http.Request {
+	if _, stamped := r.Context().Value(scopesKey{}).([]string); !stamped {
+		return r
+	}
+
+	return r.WithContext(registry.WithGuard(r.Context()))
 }
 
 // create answers the new record at once, or with wait once it leaves pending, streaming the pull when asked.
@@ -586,7 +682,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, wait bool, req 
 
 // describeCreate names both shapes of the 201: the record, or the pull's events and then the record, one JSON line each.
 func describeCreate(registry huma.Registry, op *huma.Operation) {
-	op.Description = "A create that names secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
+	op.Description = "A create that names secrets or sets sandbox_secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
 	op.Responses["201"] = &huma.Response{Description: "The sandbox, or with wait and Accept: application/x-ndjson one CreateLine per pull event and then the sandbox. An error after the first line ends the stream with a CreateLine whose error is set, and no sandbox.", Content: map[string]*huma.MediaType{
 		"application/json":     {Schema: schemaOf[Sandbox](registry)},
 		"application/x-ndjson": {Schema: schemaOf[CreateLine](registry)},
@@ -611,7 +707,7 @@ func (e *scopeError) Public() string { return e.Error() }
 
 // checkCreateScopes refuses a create that names a secret or a policy, or forwards a port, the stamped scopes do not reach. No header means the request reached the daemon socket directly, which keeps every right.
 func checkCreateScopes(ctx context.Context, req sandbox.CreateRequest) error {
-	if err := checkGrantScopes(ctx, "create that names", req.Secrets, req.Policy); err != nil {
+	if err := checkGrantScopes(ctx, "create that names", append(slices.Clone(req.Secrets), ownedNames(req.SandboxSecrets)...), req.Policy); err != nil {
 		return err
 	}
 
@@ -621,6 +717,16 @@ func checkCreateScopes(ctx context.Context, req sandbox.CreateRequest) error {
 	}
 
 	return nil
+}
+
+// ownedNames is the names of the secrets a create gives the sandbox, which need the secret scope as a grant does.
+func ownedNames(specs []sandbox.SandboxSecretSpec) []string {
+	names := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+
+	return names
 }
 
 func checkGrantScopes(ctx context.Context, action string, secrets []string, policy string) error {
@@ -710,7 +816,7 @@ func (h *Handler) resizeSandbox(ctx context.Context, in *sandboxRequest[sandbox.
 
 func (h *Handler) forkSandbox(ctx context.Context, in *sandboxBody[sandbox.CopyRequest]) (*reply[Sandbox], error) {
 	checked := sandbox.WithForkCheck(ctx, func(source models.Sandbox) error {
-		return checkGrantScopes(ctx, "fork that copies", source.Secrets, source.Policy)
+		return checkGrantScopes(ctx, "fork that copies", append(slices.Clone(source.Secrets), source.SandboxSecrets...), source.Policy)
 	})
 	return publicReply(h.lifecycle.Fork(checked, in.ID, value(in.Body)))
 }
@@ -727,9 +833,11 @@ func classify(err error) (int, models.Code) {
 	var execExited *sandbox.ExecExitedError
 	var execRunning *sandbox.ExecRunningError
 	var execLimit *sandbox.ExecLimitError
+	var followLimit *FollowLimitError
 	var substrateTimeout *sandbox.SubstrateTimeoutError
 	var tooLarge *http.MaxBytesError
 	var scope *scopeError
+	var registryRefused *image.RegistryNotAllowedError
 	var fileNotFound *sandbox.FileNotFoundError
 	var notStarted *models.CommandNotStartedError
 	var fileInvalid *sandbox.FileInvalidError
@@ -740,12 +848,13 @@ func classify(err error) (int, models.Code) {
 	var incompatible *models.CheckpointIncompatibleError
 	var lockedSession *models.CheckpointLockedSessionError
 	var cleanup *sandbox.CleanupError
+	var parked *sandbox.ParkedError
 
 	switch {
 	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
 	case errors.As(err, &cleanup):
 		return http.StatusInternalServerError, models.CodeInternal
-	case errors.As(err, &scope):
+	case errors.As(err, &scope), errors.As(err, &registryRefused):
 		return http.StatusForbidden, models.CodeForbidden
 	case errors.As(err, &tooLarge):
 		return http.StatusRequestEntityTooLarge, models.CodeBodyTooLarge
@@ -773,7 +882,10 @@ func classify(err error) (int, models.Code) {
 		return http.StatusConflict, models.CodeExecRunning
 	case errors.As(err, &execLimit):
 		return http.StatusTooManyRequests, models.CodeExecLimit
-	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse):
+	case errors.As(err, &followLimit):
+		return http.StatusTooManyRequests, models.CodeConnectionLimit
+	// A parked daemon holds the host for its shutdown, which no client can wait out on this daemon.
+	case errors.As(err, &held), errors.As(err, &attached), errors.As(err, &portInUse), errors.As(err, &parked):
 		return http.StatusConflict, models.CodeInUse
 	case errors.Is(err, models.ErrUnsupported):
 		return http.StatusConflict, models.CodeUnsupported

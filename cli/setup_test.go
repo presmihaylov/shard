@@ -36,6 +36,7 @@ func TestSetupRefusesWhatItCannotRun(t *testing.T) {
 		{[]string{"setup", "--http-api", "false", "--replace-api-key"}, "--listen and --replace-api-key apply only to --http-api true"},
 		{[]string{"setup", "--http-api", "true", "--start-at-boot", "false"}, "--http-api true needs --start-at-boot true: the HTTP API runs as a background service"},
 		{[]string{"setup", "--http-api", "true", "--listen", "0.0.0.0:7850"}, "--listen: 0.0.0.0:7850 listens on every network"},
+		{[]string{"setup", "--http-api", "true", "--listen", "[::ffff:0.0.0.0]:7850"}, "--listen: [::ffff:0.0.0.0]:7850 listens on every network"},
 		{[]string{"setup", "--http-api", "true", "--listen", "localhost:7850"}, `--listen: "localhost:7850" is not an IP address and port`},
 	} {
 		err := (&App{Version: "test", Root: t.TempDir(), Out: &bytes.Buffer{}}).run(t.Context(), tc.args)

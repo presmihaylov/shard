@@ -1,6 +1,6 @@
 {
   "name": "useshards",
-  "version": "0.1.6",
+  "version": "0.1.10",
   "description": "The TypeScript SDK for shard, the sandbox manager.",
   "license": "Apache-2.0",
   "keywords": [
@@ -47,7 +47,7 @@
   "devDependencies": {
     "@types/node": "20.19.43",
     "openapi-typescript": "7.13.0",
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "5.9.3"
   },
   "dependencies": {

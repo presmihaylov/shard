@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/netstack"
 )
 
@@ -19,8 +20,13 @@ type Addresses struct {
 	egress  EgressSource
 	report  func(format string, v ...any)
 	judge   Judge
+	names   *Names
 	// ensure serializes compile and apply, so an older snapshot never lands after a newer one; the host Service has the same lock.
 	ensure sync.Mutex
+	// recheck runs after each swap of the chains with the guests whose chain changed, so the flows they already have open are ruled on by the new ones.
+	recheck func(guests ...netip.Addr)
+	// applied is the chains the last apply swapped in, which the next one compares its own against.
+	applied []Chain
 }
 
 // NewAddresses takes the same layout as New; the bridge and the nameservers in it are unused, since the host holds neither.
@@ -35,7 +41,9 @@ func NewAddresses(cfg Config) (*Addresses, error) {
 		return nil, err
 	}
 
-	return &Addresses{pool: p, subnet: cfg.Subnet, gateway: gateway, egress: cfg.Egress, report: cfg.Report, judge: Judge{Floor: cfg.Floor}}, nil
+	names := &Names{}
+
+	return &Addresses{pool: p, subnet: cfg.Subnet, gateway: gateway, egress: cfg.Egress, report: cfg.Report, judge: Judge{Floor: cfg.Floor, Names: names}, names: names}, nil
 }
 
 // Gateway is the one address the stack answers for.
@@ -43,6 +51,16 @@ func (a *Addresses) Gateway() netip.Addr { return a.gateway }
 
 // Judge is what the stack asks about a flow off its address, and it answers with the chains the last apply compiled.
 func (a *Addresses) Judge(f netstack.Flow) netstack.Verdict { return a.judge.Judge(f) }
+
+// Resolved keeps a sandbox's answers, which the judge reads per flow, so nothing else needs to change.
+func (a *Addresses) Resolved(_ context.Context, id, name string, answers []dns.Answer) error {
+	return a.names.Record(id, name, answers, a.judge.Floor)
+}
+
+// Names is every unexpired name sandbox id resolved addr from.
+func (a *Addresses) Names(id string, addr netip.Addr) []string {
+	return a.names.Lookup(id, addr)
+}
 
 // Fronted is what the stack asks before it redirects a guest's 80 and 443 onto the proxy.
 func (a *Addresses) Fronted(guest netip.Addr) bool { return a.judge.Fronted(guest) }
@@ -77,7 +95,14 @@ func (a *Addresses) Release(_ context.Context, id string) error {
 	return a.pool.release(id)
 }
 
-// Reapply compiles every chain again and hands them to the judge; the stack asks it per flow, so nothing else needs to change.
+// Watch takes what runs after each apply swaps the chains: the stack's Recheck, which ends the open flows the new chains refuse.
+func (a *Addresses) Watch(recheck func(guests ...netip.Addr)) {
+	a.ensure.Lock()
+	defer a.ensure.Unlock()
+	a.recheck = recheck
+}
+
+// Reapply compiles every chain again, hands them to the judge, and has the stack rule again on the flows already open.
 func (a *Addresses) Reapply(ctx context.Context, id string) error {
 	if err := validName(id); err != nil {
 		return err
@@ -94,16 +119,24 @@ func (a *Addresses) ReapplyAll(ctx context.Context) error {
 func (a *Addresses) apply(ctx context.Context) error {
 	a.ensure.Lock()
 	defer a.ensure.Unlock()
-	if a.egress == nil {
-		a.judge.Apply(nil)
-
-		return nil
-	}
-	chains, held, err := splitHeld(a.egress.Chains(ctx))
-	if err != nil {
-		return fmt.Errorf("compile the egress chains: %w", err)
+	var chains []Chain
+	var held *HeldChains
+	if a.egress != nil {
+		var err error
+		chains, held, err = splitHeld(a.egress.Chains(ctx))
+		if err != nil {
+			return fmt.Errorf("compile the egress chains: %w", err)
+		}
 	}
 	a.judge.Apply(chains)
+	a.names.Retain(chains)
+	// Only a guest whose chain changed is ruled on again, as the Linux host cuts only those; another guest's flow on a name whose answer expired stays up.
+	// A changed guest's flow on such a name is ruled on by its address alone, as a new flow would be.
+	guests := changed(a.applied, chains)
+	a.applied = chains
+	if a.recheck != nil && len(guests) != 0 {
+		a.recheck(guests...)
+	}
 	if held != nil {
 		return held
 	}

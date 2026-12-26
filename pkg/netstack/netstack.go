@@ -34,6 +34,13 @@ const MTU = 1500
 // maxFrame bounds one datagram read; a frame over the MTU plus its header is a driver fault, not data.
 const maxFrame = MTU + header.EthernetMinimumSize
 
+// The frames one link hands the stack each second, and at once. 200,000 full frames a second is 2.4 Gbit/s, past what the
+// userspace stack carries for one guest, so only a flood waits; variables so a test can pace a link it floods.
+var (
+	frameRate  = 200_000
+	frameBurst = 20_000
+)
+
 // queueLen is how many outbound packets a link holds before the stack sees back-pressure.
 const queueLen = 512
 
@@ -128,16 +135,20 @@ type Link struct {
 	done    chan struct{}
 	pumpErr error
 	limiter *rate.Limiter
+	// inbound paces the frames the guest hands the stack, since each one takes the stack-wide lock to be judged.
+	inbound *rate.Limiter
 	// overflowed counts the frames the guest had no room for, and reported is the count Overflow saw last; only send touches them.
 	overflowed, reported uint64
 	overflowLimit        *rate.Limiter
-	// flows are the two sides of every forwarded connection the link carries, and flowErr the first fault among them.
-	flows map[io.Closer]struct{}
+	// flows is every forwarded connection the link carries, each with the flow Recheck rules on again, and flowErr the first fault among them.
+	flows map[*pair]struct{}
 	// active counts the flows admitted on this link, against maxLinkFlows.
 	active  int
 	flowErr error
 	splices sync.WaitGroup
 	closing bool
+	// rechecks counts the Rechecks that named the guest, which a flow ruled on before the latest one is ruled on again against.
+	rechecks uint64
 }
 
 // Attach puts a guest on the stack: one NIC over frames, one datagram per Ethernet frame, the address on it, and a route to guest alone.
@@ -182,7 +193,7 @@ func (s *Stack) Attach(frames io.ReadWriteCloser, guest netip.Addr) (*Link, erro
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &Link{stack: s, id: id, guest: guest, frames: frames, ep: ep, ctx: ctx, cancel: cancel, done: make(chan struct{}), limiter: newLimiter(), overflowLimit: rate.NewLimiter(rate.Every(overflowEvery), 1), flows: map[io.Closer]struct{}{}}
+	l := &Link{stack: s, id: id, guest: guest, frames: frames, ep: ep, ctx: ctx, cancel: cancel, done: make(chan struct{}), limiter: newLimiter(), inbound: rate.NewLimiter(rate.Limit(frameRate), frameBurst), overflowLimit: rate.NewLimiter(rate.Every(overflowEvery), 1), flows: map[*pair]struct{}{}}
 	s.links[id] = l
 	go l.pump(ctx)
 
@@ -235,6 +246,10 @@ func (l *Link) receive() error {
 		}
 		if err != nil {
 			return fmt.Errorf("read a frame from the guest: %w", err)
+		}
+		// A guest past its rate waits here, so its own socket fills and it backs off; no frame is dropped for it.
+		if wait := l.inbound.Reserve().Delay(); wait > 0 {
+			time.Sleep(wait)
 		}
 		if drop, taken := l.judge(buf[:n]); !taken {
 			l.report(drop)

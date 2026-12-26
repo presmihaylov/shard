@@ -323,13 +323,22 @@ func (s *Store) List() ([]Secret, error) {
 
 // Redact puts the name in place of every value in text, read at each call so a set or a rotation since the start is covered.
 func (s *Store) Redact(text string) (string, error) {
-	entries, err := os.ReadDir(s.dir)
+	values, err := s.Values()
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", s.dir, err)
+		return "", err
 	}
 
-	type named struct{ name, value string }
-	var values []named
+	return RedactAll(text, values), nil
+}
+
+// Values is every stored secret's name and value, for a redactor that matches them beside the sandboxes' own.
+func (s *Store) Values() ([]Redeemed, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", s.dir, err)
+	}
+
+	var values []Redeemed
 	for _, entry := range entries {
 		if entry.IsDir() || ValidName(entry.Name()) != nil {
 			continue
@@ -340,18 +349,27 @@ func (s *Store) Redact(text string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		values = append(values, named{entry.Name(), rec.Value})
+		values = append(values, Redeemed{Name: entry.Name(), Value: rec.Value})
 	}
 
-	// The longest goes first, so a value inside another never leaves the rest of the longer one behind.
-	slices.SortFunc(values, func(a, b named) int { return len(b.value) - len(a.value) })
-	for _, v := range values {
-		text = strings.ReplaceAll(text, v.value, "<secret "+v.name+">")
+	return values, nil
+}
+
+// RedactAll puts each name in place of its value, longest first, so a value inside another never leaves the rest of the longer one behind.
+func RedactAll(text string, values []Redeemed) string {
+	sorted := slices.Clone(values)
+	slices.SortFunc(sorted, func(a, b Redeemed) int { return len(b.Value) - len(a.Value) })
+	for _, v := range sorted {
+		// An empty value matches between every byte, and hides nothing.
+		if v.Value == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, v.Value, "<secret "+v.Name+">")
 	}
 
-	return text, nil
+	return text
 }
 
 // Remove deletes the secret once check, run under the lock a grant commits under, allows it; a missing one is no error.

@@ -422,6 +422,11 @@ func (p *Provider) kill(ctx context.Context, id string) error {
 
 // Remove deletes runc's own state. The record and the state directory belong to the repository.
 func (p *Provider) Remove(ctx context.Context, id string) error {
+	return p.ReleaseHost(ctx, id)
+}
+
+// ReleaseHost deletes the container and drops its cgroup and mounts; the upper layer stays in the image for the next start.
+func (p *Provider) ReleaseHost(ctx context.Context, id string) error {
 	// --force, because a running sandbox holds the rootfs.
 	if err := p.runner.Delete(ctx, id, true); err != nil {
 		return err
@@ -731,6 +736,19 @@ func (p *Provider) HeldLogs(id string) ([]string, error) {
 	}
 
 	return append([]string{filepath.Join(dir, logFile)}, logs...), nil
+}
+
+// TrimDisk gives the host back the blocks the guest freed on the sandbox's disk.
+func (p *Provider) TrimDisk(id string) error {
+	b, err := p.open(id)
+	if err != nil {
+		return err
+	}
+	if err := b.TrimDisk(); err != nil {
+		return fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return nil
 }
 
 // Environment is the bundle: its config.json is the one record of what every process runs with.

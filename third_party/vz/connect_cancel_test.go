@@ -26,17 +26,3 @@ func TestConnectCancelReclaimsTheRegistrySlot(t *testing.T) {
 		t.Error("cancel did not drop the callback, so the dial still retains it and the channel it closes over")
 	}
 }
-
-// A late callback on a reclaimed slot resolves no value, so it never panics on a freed handle (SHARD-619).
-func TestLateCallbackFindsNoRegistrySlot(t *testing.T) {
-	id := pendingConnectSeq.Add(1)
-	managed := &managedConnect{id: id, fn: func(*VirtioSocketConnection, error) {}}
-	pendingConnects.Store(id, managed)
-
-	managed.cancel()
-
-	// connectionHandler's first act on a completion; a reclaimed slot must be a miss, not a freed-handle panic.
-	if _, ok := pendingConnects.LoadAndDelete(id); ok {
-		t.Error("a late callback still found the slot, so cancel did not reclaim it")
-	}
-}

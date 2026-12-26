@@ -14,6 +14,11 @@ import (
 // oldRunscScript is runsc 20250331.0 as the daemon would meet it: it refuses --allow-suid, which it does not define.
 const oldRunscScript = "#!/bin/sh\nfor a; do [ \"$a\" = --allow-suid ] && { echo 'flag provided but not defined: -allow-suid' >&2; exit 2; }; done\necho 'runsc version release-20250331.0'\n"
 
+// sysboxScript is sysbox-runc --version as Sysbox CE prints it.
+func sysboxScript(version string) string {
+	return "#!/bin/sh\nprintf 'sysbox-runc\\n\\tedition: \\tCommunity Edition (CE)\\n\\tversion: \\t" + version + "\\n\\tcommit: \\t583e8008\\n'\n"
+}
+
 // preflightOn runs the checks for l on h and returns the finding and the checklist it drew.
 func preflightOn(t *testing.T, h Host, l Local) (*finding, *fakeChecklist) {
 	t.Helper()
@@ -109,6 +114,22 @@ func TestPreflightProviderRequirements(t *testing.T) {
 			},
 		},
 		{
+			name: "a sysbox from before the SyncJack fix", provider: Sysbox,
+			setup: func(l *localHost) { l.write("/usr/bin/sysbox-runc", sysboxScript("0.7.1")) },
+			lines: []string{
+				"/usr/bin/sysbox-runc is Sysbox 0.7.1, and shard needs 0.7.2 or newer, which fixes a sandbox escape to the host (CVE-2026-138002).",
+				"Upgrade it to Sysbox 0.7.2 or newer, or remove the sysbox-ce package so setup installs one.",
+			},
+		},
+		{
+			name: "a sysbox whose version is unreadable", provider: Sysbox,
+			setup: func(l *localHost) { l.write("/usr/bin/sysbox-runc", "#!/bin/sh\necho 'sysbox-runc'\n") },
+			lines: []string{
+				"Setup could not read the version of /usr/bin/sysbox-runc: sysbox-runc.",
+				"Upgrade it to Sysbox 0.7.2 or newer, or remove the sysbox-ce package so setup installs one.",
+			},
+		},
+		{
 			name: "no apt-get for a missing package", provider: GVisor,
 			setup: func(l *localHost) {
 				l.remove("/usr/sbin/ip")
@@ -140,6 +161,17 @@ func TestPreflightProviderRequirements(t *testing.T) {
 
 			wantFinding(t, f, "Provider requirements", true, tc.lines...)
 		})
+	}
+}
+
+func TestPreflightKeepsAFixedSysbox(t *testing.T) {
+	for _, version := range []string{"0.7.2", "0.8.0"} {
+		l := newLocalHost(t)
+		l.write("/usr/bin/sysbox-runc", sysboxScript(version))
+
+		if f, _ := preflightOn(t, l.host(), Local{Provider: Sysbox}); f != nil {
+			t.Fatalf("Sysbox %s fails %q: %q", version, f.check, f.lines)
+		}
 	}
 }
 
@@ -245,6 +277,33 @@ func TestPreflightInstallPaths(t *testing.T) {
 		f, _ := preflightOn(t, l.host(), Local{Provider: GVisor})
 
 		wantFinding(t, f, "Installation paths and permissions", false, "/var/lib/shard exists and is not a directory.", "Move it aside and run shard setup again.")
+	})
+	t.Run("a data dir its group can write", func(t *testing.T) {
+		l := newLocalHost(t)
+		l.mkdir(DataDir)
+		if err := os.Chmod(filepath.Join(l.root, DataDir), 0o770); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		f, _ := preflightOn(t, l.host(), Local{Provider: GVisor})
+
+		wantFinding(t, f, "Installation paths and permissions", false,
+			"/var/lib/shard can be changed by its group or by every user, and the daemon keeps its sandboxes and keys there.",
+			"Remove group and other write access, then run shard setup again.")
+	})
+	t.Run("a Linux data dir a user other than root owns", func(t *testing.T) {
+		l := newLocalHost(t)
+		l.mkdir(DataDir)
+		swap(t, &rootUID, os.Getuid()+1)
+		// The bin dir would fail first under the same uid, and a missing one passes.
+		if err := os.RemoveAll(filepath.Join(l.root, binDir)); err != nil {
+			t.Fatalf("remove the bin dir: %v", err)
+		}
+
+		f := installPaths(t.Context(), l.host(), Local{Provider: GVisor})
+
+		wantFinding(t, f, "", false,
+			"/var/lib/shard belongs to a user other than root, and the root daemon keeps its sandboxes and keys there.", "Make root its owner, then run shard setup again.")
 	})
 	t.Run("a Mac data dir another user owns", func(t *testing.T) {
 		l := newLocalHost(t)

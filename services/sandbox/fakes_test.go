@@ -129,14 +129,19 @@ func (f stalledImages) Lookup(string) (image.Image, bool, error) { return image.
 
 // fakeRepo holds one record, so a test says what it held before the verb ran and reads what it holds after.
 type fakeRepo struct {
-	r  *recorder
+	r *recorder
+	// mu makes a read and a write of the record whole, as the real repository's rename does for a reader without the lock.
+	mu sync.Mutex
 	sb models.Sandbox
 	// left is what List answers with.
 	left []models.Sandbox
 	// listErr is the non-fatal error List returns beside left, for the unreadable-record path.
 	listErr error
-	missing bool
-	deleted bool
+	// listFailsFrom, when set, is the List call from which on the directory cannot be read.
+	listFailsFrom int
+	lists         int
+	missing       bool
+	deleted       bool
 	// created is the record as Create was handed it, so a test says what the request put in it.
 	created models.Sandbox
 	// made is the record a fork created, which lives beside the source the test set up.
@@ -163,6 +168,8 @@ func (f *fakeRepo) Get(id string) (models.Sandbox, error) {
 	if f.onGet != nil {
 		f.onGet()
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.made != nil && id == f.made.ID {
 		return *f.made, nil
 	}
@@ -184,6 +191,10 @@ func (f *fakeRepo) Resolve(ref string) (string, error) {
 func (f *fakeRepo) List() ([]models.Sandbox, error) {
 	if err := f.r.record("repo.List"); err != nil {
 		return nil, err
+	}
+	f.lists++
+	if f.listFailsFrom != 0 && f.lists >= f.listFailsFrom {
+		return nil, errors.New("read /var/lib/shard/sandboxes: input/output error")
 	}
 
 	return f.left, f.listErr
@@ -228,6 +239,8 @@ func (f *fakeRepo) Update(id string, mutate func(*models.Sandbox) error) error {
 	if f.onUpdate != nil {
 		f.onUpdate()
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.made != nil && id == f.made.ID {
 		return mutate(f.made)
 	}
@@ -1027,6 +1040,7 @@ type layers struct {
 	substrate *fakeSubstrate
 	ports     *fakePorts
 	secrets   *secret.Store
+	owned     *secret.Owned
 	policies  *egress.Store
 	snapshots *sandboxstate.Snapshots
 }
@@ -1041,6 +1055,11 @@ func newService(t *testing.T, r *recorder, sb models.Sandbox, tune ...func(*sand
 	secrets, err := secret.New(filepath.Join(root, "secrets"), nil)
 	if err != nil {
 		t.Fatalf("secret.New: %v", err)
+	}
+
+	owned, err := secret.NewOwned(filepath.Join(root, "sandbox-secrets"))
+	if err != nil {
+		t.Fatalf("secret.NewOwned: %v", err)
 	}
 
 	policies, err := egress.NewStore(filepath.Join(root, "policies"))
@@ -1066,6 +1085,7 @@ func newService(t *testing.T, r *recorder, sb models.Sandbox, tune ...func(*sand
 		substrate: &fakeSubstrate{r: r},
 		ports:     newFakePorts(),
 		secrets:   secrets,
+		owned:     owned,
 		policies:  policies,
 		snapshots: snapshots,
 	}
@@ -1077,6 +1097,7 @@ func newService(t *testing.T, r *recorder, sb models.Sandbox, tune ...func(*sand
 		Network:   l.net,
 		Provider:  l.provider,
 		Secrets:   secrets,
+		Owned:     owned,
 		Policies:  policies,
 		Substrate: l.substrate,
 		Ports:     l.ports,

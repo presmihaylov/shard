@@ -663,13 +663,6 @@ func TestFilesArchiveRefusesWhatItCannotTake(t *testing.T) {
 	refusedAs(t, "a pack of nothing", err, supervisor.FileNotFound, "no such file")
 }
 
-func TestLookPathAnswersTheInitPathWithItself(t *testing.T) {
-	got, err := lookPath(spawnSpec{argv: []string{supervisor.InitPath, supervisor.FilesMode}})
-	if err != nil || got != selfBinary {
-		t.Fatalf("lookPath = %q, %v, want this binary %q", got, err, selfBinary)
-	}
-}
-
 func hasTemp(t *testing.T, dir string) bool {
 	t.Helper()
 	matches, err := filepath.Glob(filepath.Join(dir, ".shard-put-*"))

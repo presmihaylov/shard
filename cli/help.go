@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/size"
 	"github.com/presmihaylov/shard/services/client"
 	"github.com/presmihaylov/shard/services/daemon"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -173,6 +174,7 @@ var helps = map[string]verbHelp{
 		summary: "create a sandbox and print its ID",
 		args:    []row{imageArg},
 		flags: append(slices.Clone(sandboxFlagHelps),
+			flagHelp{"--sandbox-secrets <file>", "secrets the sandbox owns, as a JSON array of {name, value, destinations, placeholder, env or no_env}; '-' reads input", ""},
 			flagHelp{"--snapshot <id|name>", "create from a filesystem snapshot instead of an image", ""},
 			flagHelp{"--port [HOST:]GUEST", "forward a port on the host's 127.0.0.1 to the sandbox; repeatable", ""},
 		),
@@ -639,6 +641,9 @@ var helps = map[string]verbHelp{
 		flags: []flagHelp{
 			{"--dest, --destination <host>", "approved destination; required and repeatable; '*' alone is every host", ""},
 			{"--placeholder <string>", "value visible inside the sandbox", "mock-NAME"},
+			{"--sandbox <id|name>", "store the secret on this sandbox alone; it is removed with the sandbox", ""},
+			{"--env <VAR>", "with --sandbox, put the placeholder in $VAR instead of $NAME", ""},
+			{"--no-env", "with --sandbox, put the placeholder in no variable", ""},
 		},
 		notes: []note{
 			para(
@@ -653,10 +658,16 @@ var helps = map[string]verbHelp{
 				"Set an existing secret again to update its value.",
 				"Custom placeholders can contain letters, digits, underscores, hyphens and dots.",
 			),
+			para(
+				"With --sandbox, the secret belongs to that sandbox: another sandbox can use the same name and placeholder.",
+				"A new value or destinations take effect at once, even while the sandbox runs.",
+				"A new secret with --no-env also goes into a running sandbox; any other change needs it created or stopped.",
+			),
 			para("Avoid secret values in command arguments. Use input or the hidden prompt."),
 		},
 		examples: []string{
 			"shard secret set --destination api.example.com API_TOKEN",
+			`printf '%s' "$TOKEN" | shard secret set --sandbox web --destination api.example.com --env API_KEY AGENT_KEY`,
 			`printf '%s' "$TOKEN" | shard secret set --destination api.example.com API_TOKEN`,
 			`printf '%s' "$TOKEN" | shard secret set --destination '*' API_TOKEN`,
 		},
@@ -664,17 +675,17 @@ var helps = map[string]verbHelp{
 	"secret list": {
 		usage:    []string{"secret list [OPTIONS]"},
 		summary:  "list secrets without their values",
-		flags:    []flagHelp{formatTableHelp},
+		flags:    []flagHelp{{"--sandbox <id|name>", "list the secrets of this sandbox: its own and the ones granted to it", ""}, formatTableHelp},
 		notes:    []note{para("Shows secret names, approved destinations, placeholders and update times.")},
-		examples: []string{"shard secret list", "shard secret list --format json"},
+		examples: []string{"shard secret list", "shard secret list --format json", "shard secret list --sandbox web"},
 	},
 	"secret remove": {
 		usage:    []string{"secret remove [OPTIONS] NAME"},
 		summary:  "delete a secret",
 		about:    "Delete a stored secret.",
 		args:     []row{secretArg},
-		flags:    []flagHelp{{"--force", "delete the secret even if a sandbox uses it", ""}},
-		examples: []string{"shard secret remove API_TOKEN"},
+		flags:    []flagHelp{{"--force", "delete the secret even if a sandbox uses it", ""}, {"--sandbox <id|name>", "take the secret off this sandbox: its own secret, or a grant", ""}},
+		examples: []string{"shard secret remove API_TOKEN", "shard secret remove --sandbox web AGENT_KEY"},
 	},
 	"secret grant": {
 		usage:   []string{"secret grant [OPTIONS] SANDBOX NAME"},
@@ -736,6 +747,7 @@ var helps = map[string]verbHelp{
 				"'suffix:example.com' matches example.com and every name under it.",
 				"Ports can be numbers or ranges, separated by commas.",
 				"Domain rules default to TCP ports 80 and 443.",
+				"Other TCP ports, except 53, are matched through the sandbox's own DNS lookups.",
 				"Domain rules also allow the DNS access needed to resolve their names.",
 				"Use '--allow dns' to allow DNS explicitly. '--deny dns' is not supported.",
 			}},
@@ -743,6 +755,7 @@ var helps = map[string]verbHelp{
 		examples: []string{
 			"shard policy create --allow api.example.com api-only",
 			`shard policy create --allow "203.0.113.0/24 tcp:22" ssh-only`,
+			`shard policy create --allow "suffix:supabase.co tcp:5432,6543" postgres`,
 		},
 	},
 	"policy show": {
@@ -800,10 +813,28 @@ var helps = map[string]verbHelp{
 			{"--provider <name>", "sandbox provider: " + orList(daemon.Providers), ""},
 			{"--timeout <duration>", "image download timeout", short(DefaultTimeout)},
 			{"--insecure-registry <host>", "allow HTTP for a registry; repeatable", ""},
+			{"--private-registry <host>", "let remote creates pull from a registry on a private address; repeatable", ""},
+			{"--allowed-registry <host>", "limit remote creates to images on a registry; repeatable", ""},
 			{"--log <path>", "daemon log file (macOS only)", ""},
 			{"--storage-size <size>", "size of a new Firecracker data image", ""},
 			{"--egress-allow-private <cidr>[,...]", "open a private range to policy rules that name it; repeatable", ""},
 			{"--nameserver <ip>[,...]", "resolver for sandboxes and policy domains; repeatable", "1.1.1.1, 8.8.8.8"},
+			{"--image-max-manifest-size <size>", "largest manifest or index a pull reads", shownBytes(daemon.DefaultImageLimits().Manifest)},
+			{"--image-max-config-size <size>", "largest image config a pull reads", shownBytes(daemon.DefaultImageLimits().Config)},
+			{"--image-max-download-size <size>", "most compressed bytes one image downloads", shownBytes(daemon.DefaultImageLimits().Download)},
+			{"--image-max-unpacked-size <size>", "most bytes one image unpacks to", shownBytes(daemon.DefaultImageLimits().Unpacked)},
+			{"--image-max-file-size <size>", "largest file in an image", shownBytes(daemon.DefaultImageLimits().File)},
+			{"--image-max-file-count <n>", "most files, directories and links in an image", strconv.FormatInt(daemon.DefaultImageLimits().Files, 10)},
+			{"--max-forward-conns <n>", "connections all port forwards hold at once", strconv.Itoa(daemon.DefaultForwardLimits().MaxConns)},
+			{"--max-forward-conns-per-port <n>", "connections one forwarded host port holds at once", strconv.Itoa(daemon.DefaultForwardLimits().MaxConnsPerPort)},
+			{"--forward-idle-timeout <duration>", "close a forwarded connection that carries no byte for this long", "off"},
+			{"--max-execs <n>", "execs run at once across all sandboxes; file operations have a pool of the same size", strconv.FormatInt(daemon.DefaultExecLimits().Execs, 10)},
+			{"--max-execs-per-sandbox <n>", "execs one sandbox runs at once; file operations have a pool of the same size", strconv.FormatInt(daemon.DefaultExecLimits().ExecsPerSandbox, 10)},
+			{"--exec-output-budget <size>", "output that exited execs keep, across all sandboxes", shownBytes(daemon.DefaultExecLimits().ExecOutput)},
+			{"--max-log-followers <n>", "log follows open at once, across all sandboxes", strconv.FormatInt(daemon.DefaultExecLimits().Followers, 10)},
+			{"--max-log-followers-per-sandbox <n>", "log follows one sandbox has open at once", strconv.FormatInt(daemon.DefaultExecLimits().FollowersPerSandbox, 10)},
+			{"--snapshot-max-total-size <size>", "most host disk all snapshots take together", shownBytes(daemon.DefaultSnapshotBudget)},
+			{"--autostart-workers <n>", "sandboxes a daemon start brings back at once; 1 starts them one by one", fmt.Sprintf("one per CPU, at most %d", daemon.DefaultAutostartWorkers)},
 		},
 		notes: []note{
 			para(
@@ -811,12 +842,34 @@ var helps = map[string]verbHelp{
 				"An existing data directory must use its original provider.",
 				"Use 'shard info' to see the default provider for this host.",
 				"A new Firecracker data image takes half the free space, at most 100GiB, unless --storage-size sets it. An existing one keeps its size, and the daemon refuses any other --storage-size.",
+				"A snapshot create counts its source's disk bound against --snapshot-max-total-size and is refused if that could pass it; shard never removes a snapshot to make room.",
+			),
+			para(
+				"A forwarded connection past --max-forward-conns or --max-forward-conns-per-port is closed as it arrives; open ones are untouched.",
+				"Forwarded connections that sit quiet stay open unless --forward-idle-timeout is set.",
 			),
 			para(
 				"Sandboxes never reach private ranges by default.",
 				"--egress-allow-private opens a range only to sandboxes whose policy allows it by address or host name; the any group, 0.0.0.0/0 and * never open it.",
 				"Loopback, link-local (cloud metadata), the sandbox subnet and the host's own addresses stay blocked.",
 				"With a private --nameserver, sandboxes resolve through the daemon.",
+			),
+			para(
+				"A pull stops at the first --image-max cap the image passes, and leaves nothing of it on disk.",
+				"The unpacked size and the file count add up every layer, before a later layer deletes or replaces a file.",
+				"The file count also caps the length of every path together, at 256 bytes a file.",
+			),
+			para(
+				"A create through shard serve never pulls from a private address: loopback, RFC 1918, link-local, 100.64.0.0/10, unique-local or multicast.",
+				"The check runs on every connection the pull makes, including token servers and redirects.",
+				"--private-registry opens one host to it, a host:port only that port; an --insecure-registry host is open too.",
+				"--allowed-registry limits those creates to images on the registries it names, and docker.io covers index.docker.io and registry-1.docker.io.",
+				"A create on the daemon host itself pulls from any registry.",
+			),
+			para(
+				"An exec or a log follow past its cap answers 429 and names the flag that sets it; nothing running is ended to make room.",
+				"Once exited execs keep more output than --exec-output-budget, the oldest is dropped as if deleted; one created to be attached keeps its output for a minute or until that attach.",
+				"Output a process the command left behind keeps open is cut 2s after the last byte moved, and stderr says so.",
 			),
 			hostOnlyNote,
 		},
@@ -828,6 +881,20 @@ var helps = map[string]verbHelp{
 		flags:    []flagHelp{formatTableHelp},
 		notes:    []note{para("Shows the version, provider, process details and background tasks."), hostOnlyNote},
 		examples: []string{"shard daemon status", "shard daemon status --format json"},
+	},
+	"daemon park": {
+		usage:   []string{"daemon park"},
+		summary: "stop every sandbox for a host shutdown",
+		notes: []note{
+			para("shard-shutdown.service runs this as the host goes down. Outside a queued reboot, poweroff, halt or kexec it does nothing."),
+			para("Each running sandbox gets 5 seconds after SIGTERM, then SIGKILL, and lets go of its runtime, cgroup and mounts. Its files stay."),
+			para("The daemon start after the reboot brings back each sandbox with a process under --restart always, or unless-stopped",
+				"that no kill ended. A sandbox with no such process stays stopped: start it with shard start."),
+			para("Once parked, the daemon refuses every start, create, resume and fork until it restarts.",
+				"After a cancelled shutdown, systemctl restart shard shard-shutdown brings the same sandboxes back and arms the unit again."),
+			hostOnlyNote,
+		},
+		examples: []string{"shard daemon park"},
 	},
 	"setup": {
 		usage:   []string{"setup [OPTIONS]"},
@@ -910,10 +977,19 @@ var helps = map[string]verbHelp{
 		flags: []flagHelp{
 			{"--listen <address>", "listen address", serve.DefaultListen},
 			signingKeyHelp,
+			{"--trusted-proxy <ip|cidr>[,...]", "proxy that sends a PROXY protocol header; repeatable", ""},
+			{"--max-connections <n>", "authorized connections held open at once, across all tokens", strconv.Itoa(serve.DefaultConnections)},
+			{"--max-connections-per-token <n>", "authorized connections one token holds open at once", strconv.Itoa(serve.DefaultConnectionsPerToken)},
 		},
 		notes: []note{
 			para("The local daemon must be active.", "Use 'shard tokens mint' to create API keys."),
+			para("A connection past either cap gets 429 connection_limit.", "Both caps stay under half of what the file descriptor limit carries."),
 			para("Use an HTTPS proxy or tunnel for public access.", "HTTP is suitable for local access or an encrypted VPN."),
+			para(
+				"Each client may hold 32 connections that have not yet sent a valid token.",
+				"Behind a proxy, every client is the proxy's address unless the proxy sends a PROXY protocol header, v1 or v2, and --trusted-proxy names it.",
+				"Every connection from a trusted address must open with that header, so a direct request from it gets 400.",
+			),
 			signingKeyNote,
 			hostOnlyNote,
 		},
@@ -1238,6 +1314,9 @@ func andList(words []string) string {
 
 // seconds spells a count of seconds the way a duration flag takes it.
 func seconds(n int) string { return short(time.Duration(n) * time.Second) }
+
+// shownBytes writes a whole-MiB byte count the way a size flag takes it.
+func shownBytes(n int64) string { return size.Format(n / size.MiB) }
 
 // short spells a duration as 30s, 10m or 1h, where Go's own String says 1h0m0s.
 func short(d time.Duration) string {

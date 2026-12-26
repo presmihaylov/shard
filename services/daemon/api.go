@@ -20,12 +20,14 @@ import (
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/kmsg"
 	"github.com/presmihaylov/shard/pkg/proxy"
+	"github.com/presmihaylov/shard/pkg/registry"
 	"github.com/presmihaylov/shard/pkg/size"
 	"github.com/presmihaylov/shard/services/api"
 	"github.com/presmihaylov/shard/services/broker"
 	"github.com/presmihaylov/shard/services/datadir"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
+	"github.com/presmihaylov/shard/services/portforward"
 	"github.com/presmihaylov/shard/services/provider/vzvm"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/sshd"
@@ -40,13 +42,17 @@ type Config struct {
 	Out     io.Writer
 	// Insecure lists the registry hosts the daemon may reach over plaintext http. Every other host is https.
 	Insecure []string
+	// PrivateRegistries are the hosts a remote create may still pull from on a private address.
+	PrivateRegistries []string
+	// AllowedRegistries limits the registries a remote create may name; empty allows every one.
+	AllowedRegistries []string
 	// PullTimeout bounds one pull; zero is no bound.
 	PullTimeout time.Duration
 	// InitPath is the host path of the guest supervisor; empty on a Mac boots the linux one the daemon embeds.
 	InitPath string
 	// Provider names the substrate: gvisor.Name, sysbox.Name, runc.Name, vzvm.Name, firecracker.Name, or empty for the platform's default.
 	Provider string
-	// LogPath is the file a Mac daemon writes its output to and reopens on SIGHUP, so newsyslog can rotate it.
+	// LogPath is the file a Mac daemon writes its output to and reopens once newsyslog rotates it.
 	LogPath string
 	// StorageMiB sizes a new Firecracker data image; nil sizes it by the free space.
 	StorageMiB *int64
@@ -54,6 +60,52 @@ type Config struct {
 	AllowPrivate []string
 	// Nameservers replaces the resolvers sandboxes and the host's name rules ask; empty is network.DefaultNameservers.
 	Nameservers []string
+	// ImageLimits caps one pull; a zero field keeps its DefaultImageLimits value.
+	ImageLimits ImageLimits
+	// ForwardLimits caps the connections the port forwards hold; zero fields are the defaults.
+	ForwardLimits ForwardLimits
+	// SnapshotBudget bounds the host bytes all snapshots take together; zero is DefaultSnapshotBudget.
+	SnapshotBudget int64
+	// ExecLimits caps the execs, the output exited ones keep and the log follows; a zero field keeps its DefaultExecLimits value.
+	ExecLimits ExecLimits
+	// AutostartWorkers is how many sandboxes a daemon start brings back at once; zero is one per CPU, at most DefaultAutostartWorkers.
+	AutostartWorkers int64
+}
+
+// DefaultAutostartWorkers caps the one-per-CPU default of AutostartWorkers.
+const DefaultAutostartWorkers = sandbox.DefaultAutostartWorkers
+
+// ExecLimits are the caps on what callers hold of the daemon through execs and log follows, named here so the CLI sets them without reaching into those layers.
+type ExecLimits struct {
+	Execs, ExecsPerSandbox int64
+	// ExecOutput is the output, in bytes, that exited execs keep across every sandbox.
+	ExecOutput                     int64
+	Followers, FollowersPerSandbox int64
+}
+
+// DefaultExecLimits is what the daemon holds when no flag sets a cap.
+func DefaultExecLimits() ExecLimits {
+	return ExecLimits{
+		Execs: sandbox.DefaultMaxExecs, ExecsPerSandbox: sandbox.DefaultMaxExecsPerSandbox, ExecOutput: sandbox.DefaultExecOutputBudget,
+		Followers: api.DefaultMaxFollowers, FollowersPerSandbox: api.DefaultMaxFollowersPerSandbox,
+	}
+}
+
+// DefaultSnapshotBudget is the most host disk all snapshots take together when no flag sets it.
+const DefaultSnapshotBudget = sandbox.DefaultSnapshotBudget
+
+// ImageLimits are the caps of one pull, named here so the CLI sets them without reaching into the image layer.
+type ImageLimits = image.Limits
+
+// DefaultImageLimits is what a pull is capped at when no flag raises a cap.
+func DefaultImageLimits() ImageLimits { return image.DefaultLimits() }
+
+// ForwardLimits bounds the connections the port forwards hold.
+type ForwardLimits = portforward.Limits
+
+// DefaultForwardLimits is what the forwards hold when no flag raises a cap; no idle close.
+func DefaultForwardLimits() ForwardLimits {
+	return ForwardLimits{MaxConns: portforward.DefaultMaxConns, MaxConnsPerPort: portforward.DefaultMaxConnsPerPort}
 }
 
 // checkStorage is the data image size a daemon was given, zero when none, held to the minimum before anything is written.
@@ -70,6 +122,8 @@ func checkStorage(given *int64) (int64, error) {
 
 // Run supervises the daemon's tasks over one root until ctx ends.
 func Run(ctx context.Context, cfg Config) error {
+	// The loggers below write through cfg.Out, so one wrap covers what a guest or a caller puts in their messages.
+	cfg.Out = oneLine{out: cfg.Out}
 	var extra []Task
 	if cfg.LogPath != "" {
 		// Before the log opens, so a rotation that lands in between still reaches the reopen.
@@ -80,7 +134,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err := openLog(cfg.LogPath); err != nil {
 			return err
 		}
-		extra = append(extra, logReopen{path: cfg.LogPath, limit: logCap, interval: logCapInterval, hangups: hangups, out: cfg.Out, reopen: openLog})
+		extra = append(extra, logReopen{path: cfg.LogPath, limit: logCap, interval: logCapInterval, hangups: hangups, out: cfg.Out, reopen: openLog, writing: os.Stdout.Stat})
 	}
 
 	storageMiB, err := checkStorage(cfg.StorageMiB)
@@ -119,16 +173,25 @@ func Run(ctx context.Context, cfg Config) error {
 	self := process{deps: d, startedAt: time.Now().UTC().Truncate(time.Second)}
 
 	proxyUp, dnsUp, firewallUp := newGate(), newGate(), newGate()
-	tasks := []Task{apiTask{deps: d, lifecycle: life, process: self}, proxyTask{deps: d, up: proxyUp}, dnsTask{deps: d, up: dnsUp}, egressLogTailer{deps: d}, heldLogRotation{deps: d}, liveness{deps: d, lifecycle: life, interval: livenessInterval}, hostFirewall{deps: d, interval: firewallInterval, up: firewallUp}, processTick{deps: d, lifecycle: life, interval: processInterval}, hostPorts{deps: d, lifecycle: life, interval: portsInterval}, autostart{deps: d, lifecycle: life, after: []*gate{proxyUp, dnsUp, firewallUp}, wait: autostartWait}}
+	tasks := []Task{apiTask{deps: d, lifecycle: life, process: self}, proxyTask{deps: d, up: proxyUp}, dnsTask{deps: d, up: dnsUp}, egressLogTailer{deps: d}, heldLogRotation{deps: d}, diskTrim{deps: d, interval: diskTrimInterval}, liveness{deps: d, lifecycle: life, interval: livenessInterval}, hostFirewall{deps: d, interval: firewallInterval, up: firewallUp}, processTick{deps: d, lifecycle: life, interval: processInterval}, hostPorts{deps: d, lifecycle: life, interval: portsInterval}, autostart{deps: d, lifecycle: life, after: []*gate{proxyUp, dnsUp, firewallUp}, wait: autostartWait}}
 	dmn := New(cfg.Root, cfg.Out, append(tasks, extra...)...)
 	// vz has no bridge, and a daemon that is not root cannot write the host's netfilter, so neither has the table to share.
-	if cfg.Provider != vzvm.Name && os.Geteuid() == 0 {
+	ownsHost := cfg.Provider != vzvm.Name && os.Geteuid() == 0
+	if ownsHost {
 		dmn = dmn.WithHostLock(HostLock)
 	}
 	// One registry, shared before any task runs, so process.Daemon reports the state supervise keeps.
 	d.states = dmn.states
 	// The background creates end under the locks, so no daemon on another root renders the host while one rolls back.
-	return dmn.WithReconciler(reconciler{deps: d, lifecycle: life}).WithDrain(life.wait).Run(ctx)
+	// The ports go back under the locks too, so the next daemon finds them free.
+	drain := func() {
+		life.wait()
+		if err := d.ports.release(); err != nil {
+			d.logger().Printf("give back the held ports: %v", err)
+		}
+	}
+
+	return dmn.WithReconciler(reconciler{deps: d, lifecycle: life, holdPorts: ownsHost}).WithDrain(drain).Run(ctx)
 }
 
 // reconciler checks the records against the substrate at start. An empty root needs no provider, so a
@@ -136,9 +199,16 @@ func Run(ctx context.Context, cfg Config) error {
 type reconciler struct {
 	deps      *deps
 	lifecycle *lifecycle
+	// holdPorts is set only under the host lock, which makes this the one daemon to serve the bridge.
+	holdPorts bool
 }
 
 func (r reconciler) Reconcile(ctx context.Context, report func(string)) error {
+	if r.holdPorts {
+		if err := r.deps.holdPorts(); err != nil {
+			return err
+		}
+	}
 	// Under the lock every exec scratch under the root is the last daemon's, and its drivers died with it.
 	if err := sweepExecs(filepath.Join(r.deps.cfg.Root, execDir), report); err != nil {
 		return err
@@ -279,7 +349,7 @@ func (t apiTask) Run(ctx context.Context) error {
 	}
 	ssh := sshd.New(signer, t.lifecycle, func(msg string) { logger.Print(msg) })
 
-	handler := api.NewHandler(cfg.Version, t.process, repo, enforcer, t.lifecycle, stores, decisions, ssh, t.deps.redact, cfg.Out)
+	handler := api.NewHandler(cfg.Version, t.process, repo, enforcer, t.lifecycle, stores, decisions, ssh, t.deps.redact, cfg.Out, api.WithFollowLimits(int(cfg.ExecLimits.FollowersPerSandbox), int(cfg.ExecLimits.Followers)))
 
 	return api.Serve(ctx, listener, handler)
 }
@@ -386,6 +456,10 @@ func (l *lifecycle) create(ctx context.Context, req sandbox.CreateRequest) (mode
 
 	// A create outlives the request, so it runs under base and ends with the daemon, but reports to the caller's progress.
 	detached := image.WithProgress(l.base, image.ProgressFrom(ctx))
+	// The guard moves with it, so a remote caller's pull in the background still refuses a private address.
+	if registry.Guarded(ctx) {
+		detached = registry.WithGuard(detached)
+	}
 	// A create from a snapshot never pulls, so it has nothing to wait on in the background.
 	if req.Snapshot != "" {
 		sb, err := svc.Create(detached, req)
@@ -395,6 +469,11 @@ func (l *lifecycle) create(ctx context.Context, req sandbox.CreateRequest) (mode
 
 	images, err := l.deps.images()
 	if err != nil {
+		return models.Sandbox{}, nil, err
+	}
+
+	// Before the record exists, so a registry the daemon refuses answers the request and leaves nothing behind.
+	if err := images.Admit(ctx, req.Image); err != nil {
 		return models.Sandbox{}, nil, err
 	}
 
@@ -487,6 +566,24 @@ func (l *lifecycle) UngrantSecret(ctx context.Context, ref, name string) (models
 	return svc.UngrantSecret(ctx, ref, name)
 }
 
+func (l *lifecycle) SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (sandbox.SecretInfo, error) {
+	svc, err := l.service()
+	if err != nil {
+		return sandbox.SecretInfo{}, err
+	}
+
+	return svc.SetSandboxSecret(ctx, ref, name, req)
+}
+
+func (l *lifecycle) SandboxSecrets(ctx context.Context, ref string) ([]sandbox.SecretInfo, error) {
+	svc, err := l.service()
+	if err != nil {
+		return nil, err
+	}
+
+	return svc.SandboxSecrets(ctx, ref)
+}
+
 func (l *lifecycle) AttachPolicy(ctx context.Context, ref, name string) (models.Sandbox, error) {
 	svc, err := l.service()
 	if err != nil {
@@ -530,6 +627,16 @@ func (l *lifecycle) ListPorts(ctx context.Context, ref string) ([]models.Port, e
 	}
 
 	return svc.ListPorts(ctx, ref)
+}
+
+// Park stops every running sandbox for a host shutdown, and from then on refuses every start until the daemon restarts.
+func (l *lifecycle) Park(ctx context.Context, report func(string)) (sandbox.ParkResult, error) {
+	svc, err := l.service()
+	if err != nil {
+		return sandbox.ParkResult{}, err
+	}
+
+	return svc.Park(ctx, report)
 }
 
 func (l *lifecycle) Start(ctx context.Context, ref string) (models.Sandbox, error) {
@@ -877,6 +984,11 @@ func (t proxyTask) Run(ctx context.Context) error {
 		return err
 	}
 
+	owned, err := t.deps.owned()
+	if err != nil {
+		return err
+	}
+
 	source, err := t.deps.egress()
 	if err != nil {
 		return err
@@ -905,7 +1017,7 @@ func (t proxyTask) Run(ctx context.Context) error {
 	server, err := proxy.New(proxy.Config{
 		Address:  hostNet.Gateway(),
 		CA:       ca,
-		Director: broker.New(repo, source, secrets, decisions),
+		Director: broker.New(repo, source, secrets, owned, decisions),
 		Log:      logger,
 	})
 	if err != nil {
@@ -927,6 +1039,8 @@ func (t proxyTask) Run(ctx context.Context) error {
 
 	logger.Printf("proxy listening on %s, plain %d and tls %d", hostNet.Gateway(), proxy.PlainPort, proxy.TLSPort)
 	t.up.open()
+	t.deps.serveProxy(server.Recheck)
+	defer t.deps.serveProxy(nil)
 
 	return server.Serve(ctx, plain, secure)
 }
@@ -948,6 +1062,11 @@ func (t dnsTask) Run(ctx context.Context) error {
 	}
 
 	secrets, err := t.deps.secrets()
+	if err != nil {
+		return err
+	}
+
+	owned, err := t.deps.owned()
 	if err != nil {
 		return err
 	}
@@ -977,10 +1096,12 @@ func (t dnsTask) Run(ctx context.Context) error {
 	}
 
 	logger := log.New(cfg.Out, "", log.LstdFlags)
+	director := broker.New(repo, source, secrets, owned, decisions).WithNames(hostNet)
 	server, err := dns.New(dns.Config{
 		Address:   hostNet.Gateway(),
 		Upstreams: upstreams,
-		Director:  broker.New(repo, source, secrets, decisions),
+		Director:  director,
+		Observer:  director,
 		Log:       logger,
 	})
 	if err != nil {
@@ -1033,6 +1154,10 @@ func (t egressLogTailer) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	hostNet, err := t.deps.net()
+	if err != nil {
+		return err
+	}
 
 	ring, err := kmsg.Open()
 	if err != nil {
@@ -1042,7 +1167,7 @@ func (t egressLogTailer) Run(ctx context.Context) error {
 
 	logger := log.New(t.deps.cfg.Out, "", log.LstdFlags)
 
-	if err := egress.NewTailer(t.deps.cfg.Root, decisions, repo, rules, t.deps.unreadableLog(), logger).Run(ctx, ring); err != nil {
+	if err := egress.NewTailer(t.deps.cfg.Root, decisions, repo, rules, t.deps.unreadableLog(), logger).WithNames(hostNet).Run(ctx, ring); err != nil {
 		return err
 	}
 

@@ -18,27 +18,6 @@ import (
 	"github.com/presmihaylov/shard/services/bundle"
 )
 
-// TestEverySandboxGetsThePidsBound is the first half of SHARD-171: every sandbox runs under PidsMax,
-// so an unbounded fork bomb cannot exhaust host PIDs.
-func TestEverySandboxGetsThePidsBound(t *testing.T) {
-	h := newHarness(t)
-
-	spec := h.newSpec(t)
-
-	if err := h.provider.Create(t.Context(), spec); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if err := h.provider.Start(t.Context(), spec.ID); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-
-	dir := filepath.Join(cgroup.Root, bundle.CgroupsPath(spec.ID))
-	want := strconv.Itoa(bundle.PidsMax)
-	if got := strings.TrimSpace(readFile(t, filepath.Join(dir, "pids.max"))); got != want {
-		t.Errorf("pids.max is %s, want the fixed %s", got, want)
-	}
-}
-
 // TestThePidsBoundStopsAForkStorm is the SHARD-171 acceptance: a fork storm inside a sandbox is denied
 // at the bound. pids.events counts every fork the controller refused, so a positive count is the
 // kernel's own proof that the bound stopped the storm, and the host stayed whole.

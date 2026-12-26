@@ -66,6 +66,22 @@ test("a create names the variable each secret goes in, and leaves out an empty m
   assert.equal(JSON.parse(sent("POST", "/v0/sandboxes", 1).body).secret_env, undefined);
 });
 
+test("a create sends the secrets the sandbox owns, values and all, and leaves out an empty list", async () => {
+  await shard.create({
+    image: "alpine",
+    sandboxSecrets: [
+      { name: "AGENT_KEY", value: "sk_synthetic_0001", destinations: ["api.example.com"], placeholder: "sys_shardph_agent_key", env: "EKSEC_API_KEY" },
+      { name: "VAULT_KEY", value: "sk_synthetic_0002", destinations: ["*.example.com"], noEnv: true },
+    ],
+  });
+  assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes").body).sandbox_secrets, [
+    { name: "AGENT_KEY", value: "sk_synthetic_0001", destinations: ["api.example.com"], placeholder: "sys_shardph_agent_key", env: "EKSEC_API_KEY" },
+    { name: "VAULT_KEY", value: "sk_synthetic_0002", destinations: ["*.example.com"], no_env: true },
+  ]);
+  await shard.create({ image: "alpine", sandboxSecrets: [] });
+  assert.equal(JSON.parse(sent("POST", "/v0/sandboxes", 1).body).sandbox_secrets, undefined);
+});
+
 test("a create forwards its ports, private unless it says public", async () => {
   await shard.create({ image: "alpine", ports: [{ hostPort: 9000, guestPort: 8000 }, { hostPort: 9443, guestPort: 443, public: true }] });
   assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes").body).ports, [
@@ -292,6 +308,33 @@ test("secrets set, remove with force, grant and ungrant", async () => {
   assert.equal(sent("DELETE", "/v0/secrets/token").url.searchParams.get("force"), "true");
   assert.deepEqual((await shard.secrets.grant("sb_1", "token")).secrets, ["token"]);
   assert.deepEqual((await shard.secrets.ungrant("sb_1", "token")).secrets, []);
+});
+
+test("a sandbox's own secret is set, listed with its owner and never a value, and removed", async () => {
+  routes.set("PUT /v0/sandboxes/web/secrets/AGENT_KEY", () => ({
+    status: 200,
+    json: { name: "AGENT_KEY", owner: "sandbox", placeholder: "sys_shardph_agent_key", destinations: ["api.example.com"], env: "EKSEC_API_KEY", updated_at: "2026-12-19T10:00:00Z" },
+  }));
+  routes.set("GET /v0/sandboxes/web/secrets", () => ({
+    status: 200,
+    json: { secrets: [
+      { name: "AGENT_KEY", owner: "sandbox", placeholder: "sys_shardph_agent_key", destinations: ["api.example.com"], env: "EKSEC_API_KEY", updated_at: "2026-12-19T10:00:00Z" },
+      { name: "TOKEN", owner: "host", placeholder: "mock-TOKEN", destinations: [], no_env: true, updated_at: "0001-01-01T00:00:00Z" },
+    ] },
+  }));
+  routes.set("DELETE /v0/sandboxes/web/secrets/AGENT_KEY", () => ({ status: 200, json: sandboxRecord() }));
+
+  const set = await shard.sandboxSecrets.set("web", "AGENT_KEY", { value: "sk_synthetic_0001", destinations: ["api.example.com"], env: "EKSEC_API_KEY" });
+  assert.deepEqual(JSON.parse(sent("PUT", "/v0/sandboxes/web/secrets/AGENT_KEY").body), { value: "sk_synthetic_0001", destinations: ["api.example.com"], env: "EKSEC_API_KEY" });
+  assert.deepEqual([set.owner, set.env, set.noEnv], ["sandbox", "EKSEC_API_KEY", false]);
+
+  await shard.sandboxSecrets.set("web", "AGENT_KEY", { value: "sk_synthetic_0002" });
+  assert.deepEqual(JSON.parse(sent("PUT", "/v0/sandboxes/web/secrets/AGENT_KEY", 1).body), { value: "sk_synthetic_0002" }, "a rotation sends the value alone");
+
+  const listed = await shard.sandboxSecrets.list("web");
+  assert.deepEqual(listed.map((each) => [each.name, each.owner, each.env, each.noEnv]), [["AGENT_KEY", "sandbox", "EKSEC_API_KEY", false], ["TOKEN", "host", null, true]]);
+
+  assert.deepEqual((await shard.sandboxSecrets.remove("web", "AGENT_KEY")).sandboxSecrets, []);
 });
 
 test("a grant names its variable, and the record says where the placeholder went", async () => {

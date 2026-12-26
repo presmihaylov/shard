@@ -24,6 +24,7 @@ NAMES = {
     "aiter_bytes": "iter_bytes",
     "aiter_lines": "iter_lines",
     "aread": "read",
+    "AsyncByteStream": "SyncByteStream",
     "asynccontextmanager": "contextmanager",
     "asyncio_detailed": "sync_detailed",
     "set_async_httpx_client": "set_httpx_client",

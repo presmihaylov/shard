@@ -12,10 +12,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,6 +56,9 @@ func forbidden(need api.Scope) string {
 // badRequestLine is the answer to a request line net/http would not parse, so the front never checks a route the daemon reads otherwise.
 const badRequestLine = `{"error":{"code":"invalid_request","message":"the request line does not parse"}}`
 
+// noProxyHeader is the answer to a trusted proxy's connection that opens with anything but a PROXY header, such as a direct request from that address.
+const noProxyHeader = `{"error":{"code":"invalid_request","message":"this address is a trusted proxy, so its connection must open with a PROXY protocol header"}}`
+
 // Config is the wiring one front needs.
 type Config struct {
 	// Listen defaults to DefaultListen when empty.
@@ -62,7 +67,12 @@ type Config struct {
 	SigningKeyFile string
 	// Root is the daemon's state root, which is where the socket the front fronts sits.
 	Root string
-	Out  io.Writer
+	// TrustedProxies are the addresses and CIDR prefixes of proxies whose every connection opens with a PROXY protocol header naming the client; empty trusts none.
+	TrustedProxies []string
+	Out            io.Writer
+	// MaxConnections and MaxConnectionsPerToken bound the authorized connections held at once; zero is the default.
+	MaxConnections         int
+	MaxConnectionsPerToken int
 }
 
 // Server is one front, over one signing key and one daemon socket.
@@ -72,10 +82,13 @@ type Server struct {
 	signingKey  []byte
 	tokens      *ledger
 	caps        *capMux
+	trusted     []netip.Prefix
 	preAuth     *preAuth
+	postAuth    *postAuth
+	watch       *watcher
 	headTimeout time.Duration
 	log         *log.Logger
-	// refusals bounds the lines a flood past the pre-auth cap writes, per source.
+	// refusals bounds the lines a flood past the pre-auth cap, or past the authorized caps, writes, per source.
 	refusals *lograte.Log
 }
 
@@ -100,6 +113,11 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
+	trusted, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+
 	listen := cfg.Listen
 	if listen == "" {
 		listen = DefaultListen
@@ -115,6 +133,12 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
+	remote, local := preAuthPools(total)
+	connections, perToken, err := connectionCaps(cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	logger := log.New(out, "", log.LstdFlags)
 
 	return &Server{
@@ -123,11 +147,30 @@ func New(cfg Config) (*Server, error) {
 		signingKey:  signingKey,
 		tokens:      tokens,
 		caps:        caps,
-		preAuth:     newPreAuth(total, preAuthPerSource),
+		trusted:     trusted,
+		preAuth:     newPreAuth(remote, local, preAuthPerSource),
+		postAuth:    newPostAuth(connections, perToken, total),
+		watch:       newWatcher(tokens),
 		headTimeout: defaultHeadTimeout,
 		log:         logger,
 		refusals:    lograte.New(logger, "serve"),
 	}, nil
+}
+
+// connectionCaps reads the two caps on authorized connections, where zero is the default and a negative one is refused.
+func connectionCaps(cfg Config) (int, int, error) {
+	if cfg.MaxConnections < 0 || cfg.MaxConnectionsPerToken < 0 {
+		return 0, 0, fmt.Errorf("the caps on connections must be positive, got %d in total and %d per token", cfg.MaxConnections, cfg.MaxConnectionsPerToken)
+	}
+	connections, perToken := cfg.MaxConnections, cfg.MaxConnectionsPerToken
+	if connections == 0 {
+		connections = DefaultConnections
+	}
+	if perToken == 0 {
+		perToken = DefaultConnectionsPerToken
+	}
+
+	return connections, perToken, nil
 }
 
 // Run binds the front and serves it until ctx ends.
@@ -142,9 +185,16 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	server.log.Printf("serve listening on %s over plain http, in front of %s", listener.Addr(), server.socket)
+	server.log.Printf("serve listening on %s over plain http, in front of %s, holding %d authorized connections, %d per token", listener.Addr(), server.socket, server.postAuth.total, server.postAuth.perToken)
 	if !loopback(listener.Addr()) {
 		server.log.Printf("serve: %s is not loopback, so a token crosses the network in clear text up to this port", listener.Addr())
+	}
+	if len(server.trusted) > 0 {
+		server.log.Printf("serve: a connection from %s must open with a PROXY protocol header, and counts as the client it names", strings.Join(cfg.TrustedProxies, ", "))
+	}
+
+	if runtime.GOOS == "darwin" {
+		go capLog(ctx, cfg.Out, macServeLog, logCap, logCapEvery, server.log)
 	}
 
 	return server.Serve(ctx, listener)
@@ -215,18 +265,28 @@ func (s *Server) accept(ctx context.Context, listener net.Listener) error {
 		}
 		backoff = 0
 
-		source := sourceOf(conn.RemoteAddr())
-		if !s.preAuth.enter(source) {
-			s.refusals.Printf(source, "refused a connection from %s: it is past the cap on connections that show no token yet, %d in total and %d per source", source, s.preAuth.total, s.preAuth.perSource)
+		peer := sourceOf(conn.RemoteAddr())
+		held, ok := s.admit(peer)
+		if !ok {
+			s.refusals.Printf(peer, "refused a connection from %s: it is past the cap on connections that show no token yet, %s", peer, s.preAuth.limits(peer))
 			if err := conn.Close(); !quiet(err) {
-				s.log.Printf("close the connection from %s past the cap: %v", source, err)
+				s.log.Printf("close the connection from %s past the cap: %v", peer, err)
 			}
 
 			continue
 		}
 
-		live.Go(func() { s.handle(ctx, conn, sync.OnceFunc(func() { s.preAuth.leave(source) })) })
+		live.Go(func() { s.handle(ctx, conn, held) })
 	}
+}
+
+// admit takes the pre-auth slot of a connection from peer. A trusted proxy's counts as a remote client until its header names one.
+func (s *Server) admit(peer netip.Addr) (*slot, bool) {
+	if s.trusts(peer) {
+		return s.preAuth.enterPending()
+	}
+
+	return s.preAuth.enter(peer)
 }
 
 // exhausted reports an Accept error that a connection closing elsewhere cures, which net/http waits out rather than dies on.
@@ -247,9 +307,9 @@ func (s *Server) waitOut(ctx context.Context, err error, last time.Duration) tim
 	return next
 }
 
-// handle checks the token, then stops reading: the rest is bytes both ways. leave frees the pre-auth slot.
-func (s *Server) handle(ctx context.Context, conn net.Conn, leave func()) {
-	defer leave()
+// handle checks the token, then stops reading: the rest is bytes both ways. held is the pre-auth slot.
+func (s *Server) handle(ctx context.Context, conn net.Conn, held *slot) {
+	defer held.free()
 
 	closeConn := func() {
 		if err := conn.Close(); !quiet(err) {
@@ -261,16 +321,14 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, leave func()) {
 	// A front that is ending must not wait for a client that holds an idle connection open.
 	defer context.AfterFunc(ctx, closeConn)()
 
-	head, err := s.readHead(conn)
-	if err != nil {
-		s.log.Printf("read the request from %s: %v", conn.RemoteAddr(), err)
-
+	client, head, ok := s.readRequest(conn, held)
+	if !ok {
 		return
 	}
 
 	method, target, ok := requestLine(head)
 	if !ok {
-		s.reject(conn)
+		s.reject(client)
 
 		return
 	}
@@ -278,58 +336,111 @@ func (s *Server) handle(ctx context.Context, conn net.Conn, leave func()) {
 	token, ok, forbid, reason := s.authorize(head, method, target)
 	if !ok {
 		if forbid {
-			s.forbid(conn, token.Subject, api.Scope(reason))
+			s.forbid(client, token.Subject, api.Scope(reason))
 
 			return
 		}
-		s.refuse(conn, reason)
+		s.refuse(client, reason)
 
 		return
 	}
-	s.log.Printf("authorized %s as %s", conn.RemoteAddr(), token.Subject)
+	// Taken before the pre-auth slot goes, so no connection is ever outside both caps.
+	if limited := s.postAuth.enter(token.ID); limited != nil {
+		s.limit(client, token.Subject, limited)
+
+		return
+	}
+	defer s.postAuth.leave(token.ID)
+	s.log.Printf("authorized %s as %s", client.RemoteAddr(), token.Subject)
 	head = stampScopes(head, token.Scopes)
 	ctx, stopGuard := s.guard(ctx, token)
 	defer stopGuard()
 	defer context.AfterFunc(ctx, closeConn)()
-	// A logs -f or an exec attach holds its connection for long, and a valid client must not be refused for that.
-	leave()
+	// A logs -f or an exec attach holds its connection for long, so the post-auth cap, sized for that, bounds it from here.
+	held.free()
 
 	upstream, err := (&net.Dialer{}).DialContext(ctx, "unix", s.socket)
 	if err != nil {
-		s.log.Printf("dial the daemon socket %s for %s: %v", s.socket, conn.RemoteAddr(), err)
-		s.answer(conn, "502 Bad Gateway", `{"error":{"code":"internal","message":"the shard daemon does not answer on its socket"}}`)
+		s.log.Printf("dial the daemon socket %s for %s: %v", s.socket, client.RemoteAddr(), err)
+		s.answer(client, "502 Bad Gateway", `{"error":{"code":"internal","message":"the shard daemon does not answer on its socket"}}`)
 
 		return
 	}
 	closeUpstream := func() {
 		if err := upstream.Close(); !quiet(err) {
-			s.log.Printf("close the daemon socket for %s: %v", conn.RemoteAddr(), err)
+			s.log.Printf("close the daemon socket for %s: %v", client.RemoteAddr(), err)
 		}
 	}
 	defer closeUpstream()
 	defer context.AfterFunc(ctx, closeUpstream)()
 
-	if err := errors.Join(s.proxy(conn, upstream, head), context.Cause(ctx)); err != nil {
-		s.log.Printf("proxy the connection from %s: %v", conn.RemoteAddr(), err)
+	if err := errors.Join(s.proxy(client, upstream, head), context.Cause(ctx)); err != nil {
+		s.log.Printf("proxy the connection from %s: %v", client.RemoteAddr(), err)
 	}
 }
 
-// readHead reads up to the blank line that ends the headers, which is all the front ever parses.
-func (s *Server) readHead(conn net.Conn) ([]byte, error) {
+// readRequest reads a trusted proxy's PROXY header, then the request head, under one deadline so splitting them buys no time.
+// It answers the connection as the client the header named, and moves the pre-auth slot onto that client.
+func (s *Server) readRequest(conn net.Conn, held *slot) (net.Conn, []byte, bool) {
 	if err := conn.SetReadDeadline(time.Now().Add(s.headTimeout)); err != nil {
-		return nil, fmt.Errorf("set the deadline of the request head: %w", err)
+		s.log.Printf("set the deadline of the request head from %s: %v", conn.RemoteAddr(), err)
+
+		return nil, nil, false
 	}
 
-	head, err := readHead(conn)
+	client := conn
+	if held.pending {
+		named, ok := s.unproxy(conn, held)
+		if !ok {
+			return nil, nil, false
+		}
+		client = named
+	}
+
+	head, err := readHead(client)
 	if err != nil {
-		return nil, err
+		s.log.Printf("read the request from %s: %v", client.RemoteAddr(), err)
+
+		return nil, nil, false
 	}
 
-	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		return nil, fmt.Errorf("clear the deadline of the request head: %w", err)
+	if err := client.SetReadDeadline(time.Time{}); err != nil {
+		s.log.Printf("clear the deadline of the request head from %s: %v", client.RemoteAddr(), err)
+
+		return nil, nil, false
 	}
 
-	return head, nil
+	return client, head, true
+}
+
+// unproxy reads the PROXY header of a trusted proxy's connection and settles its slot on the client the header names.
+// A LOCAL or UNKNOWN header is the proxy's own connection, which counts as the proxy.
+func (s *Server) unproxy(conn net.Conn, held *slot) (net.Conn, bool) {
+	named, ok, err := readProxyHeader(conn)
+	if errors.Is(err, errProxyHeader) {
+		s.log.Printf("rejected the connection from %s: %v", conn.RemoteAddr(), err)
+		s.answer(conn, "400 Bad Request", noProxyHeader)
+
+		return nil, false
+	}
+	if err != nil {
+		s.log.Printf("read the PROXY header from %s: %v", conn.RemoteAddr(), err)
+
+		return nil, false
+	}
+
+	client, source := conn, sourceOf(conn.RemoteAddr())
+	if ok {
+		client, source = proxied{Conn: conn, client: net.TCPAddrFromAddrPort(named)}, named.Addr()
+	}
+
+	if !held.settle(source) {
+		s.refusals.Printf(source, "refused a connection from %s through %s: it is past the cap on connections that show no token yet, %s", source, conn.RemoteAddr(), s.preAuth.limits(source))
+
+		return nil, false
+	}
+
+	return client, true
 }
 
 // readHead reads a byte at a time because a buffered reader would swallow body bytes past the blank line, which the splice would then lose.
@@ -458,6 +569,12 @@ func (s *Server) forbid(conn net.Conn, sub string, need api.Scope) {
 	}
 	s.log.Printf("forbade %s as %s: the route needs %s", conn.RemoteAddr(), sub, need)
 	s.answer(conn, "403 Forbidden", forbidden(need))
+}
+
+// limit answers 429 and closes. The token is valid but holds its share of the connections, or all of them do, so nothing is dialed.
+func (s *Server) limit(conn net.Conn, sub string, limited *ConnectionLimitError) {
+	s.refusals.Printf(sourceOf(conn.RemoteAddr()), "refused %s as %s: %v", conn.RemoteAddr(), sub, limited)
+	s.answer(conn, "429 Too Many Requests", limited.body())
 }
 
 func (s *Server) answer(conn net.Conn, status, body string) {
