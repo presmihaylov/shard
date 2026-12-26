@@ -36,6 +36,9 @@ const DefaultExecStartBudget = 20 * time.Second
 // DefaultExecCleanupGrace is how long a launch past its budget gets to end once cancelled, so the 504 lands by 22 s.
 const DefaultExecCleanupGrace = 2 * time.Second
 
+// hangUpGrace is what a command gets between the hangup of its lost client and the kill.
+const hangUpGrace = 5 * time.Second
+
 // execIDLen is how many hex characters name an exec, so a list cursor that is not one is refused.
 const execIDLen = 16
 
@@ -62,6 +65,8 @@ type ExecRequest struct {
 	Size TerminalSize `json:"size,omitzero"`
 	// Attach says a client attaches right after the create, so the output waits for it rather than being evicted.
 	Attach bool `json:"attach,omitempty"`
+	// SSH counts the exec against ssh's share of the slots too; only the daemon's own ssh server sets it.
+	SSH bool `json:"-"`
 }
 
 // TerminalSize is a terminal window in character cells. It is the body of the resize route too.
@@ -168,12 +173,20 @@ type ExecLimitError struct {
 	Daemon bool
 	// Files is a refusal by the file operations' pool, which has the exec caps' size.
 	Files bool
+	// SSH is a refusal by ssh's share of the exec slots, which leaves the rest to the API.
+	SSH bool
 }
 
 func (e *ExecLimitError) Error() string {
 	what, fix := "execs", "wait for one to exit, or kill one"
 	if e.Files {
 		what, fix = "file operations", "try again once one ends"
+	}
+	if e.SSH && e.Daemon {
+		return fmt.Sprintf("the daemon runs %d ssh sessions with a command, the most it runs at once across all sandboxes (half of shard daemon --max-execs): close one, or wait for one to end", e.Limit)
+	}
+	if e.SSH {
+		return fmt.Sprintf("sandbox %s runs %d ssh sessions with a command, the most one sandbox runs at once (half of shard daemon --max-execs-per-sandbox): close one, or wait for one to end", e.Sandbox, e.Limit)
 	}
 	if e.Daemon {
 		return fmt.Sprintf("the daemon runs %d %s, the most it runs at once across all sandboxes (shard daemon --max-execs): %s", e.Limit, what, fix)
@@ -555,6 +568,10 @@ type execSession struct {
 	done   chan struct{}
 	// shown says the create answered this exec, so get, list and the cap see it; guarded by the service's execMu.
 	shown bool
+	// hangup closes once the client's hangup reached all it had to; nil until one begins, and guarded by the service's execMu.
+	hangup chan struct{}
+	// hangupErr is why the hangup failed, set before hangup closes.
+	hangupErr error
 
 	buf *execBuffer
 
@@ -785,20 +802,28 @@ func (s *Service) CreateExec(ctx context.Context, ref string, req ExecRequest) (
 		return models.Exec{}, err
 	}
 
-	id, sb, err := s.admitReady(ctx, ref, s.takeExec, s.releaseExec)
+	take, give := s.takeExec, s.releaseExec
+	if req.SSH {
+		take, give = s.takeSSHExec, s.releaseSSHExec
+	}
+	id, sb, err := s.admitReady(ctx, ref, take, give)
 	if err != nil {
 		return models.Exec{}, err
 	}
 	name := nameOf(id, sb)
 	session, err := s.startExec(id, name, execID, req)
 	if err != nil {
-		s.releaseExec(id)
+		give(id)
 		return models.Exec{}, err
 	}
 	// The slot frees when the command ends, whether it ran, never started, or a stop or a remove ended it.
 	go func() {
 		<-session.done
-		s.releaseExec(id)
+		// A hangup under way still has processes of the command to end, which hold the slot until they are gone.
+		if hangup := s.hangUpOf(session); hangup != nil {
+			<-hangup
+		}
+		give(id)
 	}()
 
 	// Held before the wait so a stop cancels it, and shown only once it launched, so a refused command never lists.
@@ -1268,11 +1293,98 @@ func (s *Service) KillExec(ctx context.Context, ref, execID, signal string) erro
 	}
 
 	err = s.cfg.Provider.Signal(ctx, id, pid, sig)
-	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+	if processGone(err) {
 		return &ExecExitedError{ID: execID}
 	}
 
 	return err
+}
+
+// HangUpExec ends a running exec whose client left, as a lost ssh connection does: a hangup, then a kill after hangUpGrace.
+// It returns once what the hangup reaches is gone. A command that ignores a hangup runs on, and is forgotten when it ends.
+func (s *Service) HangUpExec(ctx context.Context, ref, execID string) error {
+	session, err := s.execFor(ref, execID)
+	if err != nil {
+		return err
+	}
+	pid, err := session.waitPID(ctx)
+	if err != nil {
+		return err
+	}
+	hangup, first, err := s.beginHangUp(session)
+	if err != nil {
+		return err
+	}
+	if first {
+		// Apart from ctx, since a caller that gives up must not leave the command half ended.
+		go s.hangUp(context.WithoutCancel(ctx), session, pid)
+	}
+
+	select {
+	case <-hangup:
+		return session.hangupErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// beginHangUp answers the session's one hangup, and whether this caller is the first and has to run it.
+func (s *Service) beginHangUp(session *execSession) (hangup chan struct{}, first bool, err error) {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+
+	// Checked under the lock that hangUpOf takes, so the slot is never freed under a hangup that just began.
+	if ended, _ := session.exited(); ended {
+		return nil, false, &ExecExitedError{ID: session.id}
+	}
+	if session.hangup != nil {
+		return session.hangup, false, nil
+	}
+	session.hangup = make(chan struct{})
+
+	return session.hangup, true, nil
+}
+
+func (s *Service) hangUpOf(session *execSession) chan struct{} {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+
+	return session.hangup
+}
+
+// hangUp runs the session's one hangup, then forgets the exec once its command ends.
+func (s *Service) hangUp(ctx context.Context, session *execSession, pid int) {
+	left, err := s.cfg.Provider.HangUp(ctx, session.sandboxID, pid, hangUpGrace)
+	if err != nil {
+		err = s.killUnhung(ctx, session, pid, err)
+	}
+	if left {
+		// Nobody can type at it any more.
+		err = errors.Join(err, session.closeStdin())
+	}
+	session.hangupErr = err
+	close(session.hangup)
+
+	<-session.done
+	session.cancel()
+	s.dropExec(session.id)
+}
+
+// killUnhung kills the command a failed hangup left, such as in a guest whose shard-init knows none.
+func (s *Service) killUnhung(ctx context.Context, session *execSession, pid int, err error) error {
+	if processGone(err) {
+		return nil
+	}
+	kill := s.cfg.Provider.Signal(ctx, session.sandboxID, pid, "KILL")
+	if processGone(kill) {
+		return err
+	}
+
+	return errors.Join(err, kill)
+}
+
+func processGone(err error) bool {
+	return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH)
 }
 
 // DeleteExec forgets an exec that has ended and frees its buffer. An exec still running is refused.
@@ -1484,6 +1596,33 @@ func (s *Service) releaseExec(id string) {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
 
+	s.execSlots.give(id)
+}
+
+// takeSSHExec is takeExec for an ssh session, which may hold at most half of the slots, so the API always has the rest.
+func (s *Service) takeSSHExec(_ context.Context, id, name string) error {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+
+	perSandbox, all := s.execLimits()
+	if limit, daemon, ok := s.sshSlots.take(id, max(1, perSandbox/2), max(1, all/2)); !ok {
+		return &ExecLimitError{Sandbox: name, Limit: limit, Daemon: daemon, SSH: true}
+	}
+	if limit, daemon, ok := s.execSlots.take(id, perSandbox, all); !ok {
+		s.sshSlots.give(id)
+
+		return &ExecLimitError{Sandbox: name, Limit: limit, Daemon: daemon}
+	}
+
+	return nil
+}
+
+// releaseSSHExec frees both slots takeSSHExec took for sandbox id.
+func (s *Service) releaseSSHExec(id string) {
+	s.execMu.Lock()
+	defer s.execMu.Unlock()
+
+	s.sshSlots.give(id)
 	s.execSlots.give(id)
 }
 

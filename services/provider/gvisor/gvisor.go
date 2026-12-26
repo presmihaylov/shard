@@ -23,6 +23,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/runspec"
+	"github.com/presmihaylov/shard/services/supervisor"
 )
 
 // Name is the substrate, as --provider and the record name it.
@@ -666,6 +667,19 @@ func (p *Provider) Signal(ctx context.Context, id string, pid int, signal string
 	}
 
 	return nil
+}
+
+// HangUp runs inside the guest, whose processes the host cannot see.
+func (p *Provider) HangUp(ctx context.Context, id string, pid int, grace time.Duration) (left bool, err error) {
+	run := func(ctx context.Context, spec models.ExecSpec) (models.ExitStatus, error) {
+		return p.Exec(ctx, id, spec)
+	}
+	left, err = supervisor.HangUp(ctx, run, pid, grace)
+	if err != nil {
+		return false, fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return left, nil
 }
 
 // execFailure splits runsc's internal 128: a refused start gets a shell's own exit code, a lost wait the sentinel a pause can claim.

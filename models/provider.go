@@ -45,6 +45,9 @@ type Provider interface {
 	// Signal sends one signal to a running exec by the pid ExecSpec.Report gave for it. The pid is
 	// whatever handle that provider signals by, so a caller only ever passes back what Report reported.
 	Signal(ctx context.Context, id string, pid int, signal string) error
+	// HangUp ends a running exec the way a lost ssh connection does: a hangup to the command and what runs in front of it, a kill for what outlives grace.
+	// It returns once those are gone; what ignores a hangup or left the session runs on, and left says the command itself does.
+	HangUp(ctx context.Context, id string, pid int, grace time.Duration) (left bool, err error)
 	// StartProcess starts one named process under shard-init and returns once it execs; it refuses a name that still runs, and a command that cannot start is a CommandNotStartedError.
 	StartProcess(ctx context.Context, id string, spec ProcessSpec) error
 	// StopProcess cancels the restarts of one process and terms its group, then kills it once grace runs out; a grace of 0 kills at once. It returns once the process is reaped.

@@ -452,6 +452,9 @@ type fakeProvider struct {
 	// execBegan is closed when a command starts, and execWaits holds it there until the test closes it.
 	execBegan chan struct{}
 	execWaits chan struct{}
+	// hangUp answers a hangup, once the test lets it; hungPID is the pid it was for.
+	hangUp  func() (left bool, err error)
+	hungPID int
 	// signaled is closed by Signal, so a held command ends the way a real signal ends one.
 	signaled  chan struct{}
 	signalPID int
@@ -608,6 +611,20 @@ func (f *fakeProvider) Signal(_ context.Context, _ string, pid int, signal strin
 	}
 
 	return nil
+}
+
+func (f *fakeProvider) HangUp(_ context.Context, _ string, pid int, _ time.Duration) (left bool, err error) {
+	if err := f.r.record("provider.HangUp"); err != nil {
+		return false, err
+	}
+	f.mu.Lock()
+	f.hungPID = pid
+	f.mu.Unlock()
+	if f.hangUp == nil {
+		return false, nil
+	}
+
+	return f.hangUp()
 }
 
 func (f *fakeProvider) Name() string { return "fake" }

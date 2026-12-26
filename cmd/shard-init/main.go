@@ -83,6 +83,14 @@ func main() {
 		}
 		os.Exit(runRequest(os.Stdin, os.Stdout))
 	}
+	// The daemon runs [/.shard/init hangup <pid> <grace>] as root through an exec, to hang up a command whose client left.
+	if len(os.Args) > 1 && os.Args[1] == supervisor.HangUpMode {
+		if err := setUndumpable(); err != nil {
+			fmt.Fprintln(os.Stderr, "shard-init:", err)
+			os.Exit(1)
+		}
+		os.Exit(runHangUp(os.Args[2:]))
+	}
 	err := run(os.Args[1:])
 	if err == nil {
 		return

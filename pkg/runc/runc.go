@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/presmihaylov/shard/pkg/hangup"
 	"github.com/presmihaylov/shard/pkg/launch"
 )
 
@@ -387,6 +388,28 @@ func (r *Runner) Signal(_ context.Context, id string, handle int, signal string)
 	}
 
 	return nil
+}
+
+// HangUp hangs up a live launch by a handle this runner reported for it; left says the command ignores it and runs on.
+func (r *Runner) HangUp(ctx context.Context, id string, handle int, grace time.Duration) (left bool, err error) {
+	r.execMu.Lock()
+	e, ok := r.execs[handle]
+	r.execMu.Unlock()
+	if !ok || e.id != id {
+		return false, os.ErrProcessDone
+	}
+	pid, err := e.channel.PID()
+	if err != nil {
+		return false, fmt.Errorf("hang up the exec of %s: %w", id, err)
+	}
+	// The pin answers a null signal only while the command still holds its pid.
+	holds := func() error { return e.channel.Signal(0) }
+	left, err = hangup.End(ctx, pid, holds, grace)
+	if err != nil {
+		return false, fmt.Errorf("hang up the exec of %s: %w", id, err)
+	}
+
+	return left, nil
 }
 
 // signalOf maps the two names the API sends to the guest signals they mean.

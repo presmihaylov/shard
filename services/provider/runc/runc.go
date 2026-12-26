@@ -532,6 +532,16 @@ func (p *Provider) Signal(ctx context.Context, id string, pid int, signal string
 	return nil
 }
 
+// HangUp works on the host's own process table, so a sandbox from before an upgrade needs nothing from its shard-init.
+func (p *Provider) HangUp(ctx context.Context, id string, pid int, grace time.Duration) (left bool, err error) {
+	left, err = p.runner.HangUp(ctx, id, pid, grace)
+	if err != nil {
+		return false, fmt.Errorf("sandbox %s: %w", id, err)
+	}
+
+	return left, nil
+}
+
 // notStarted gives a command whose execve never took a name the cli answers with a shell's own exit code.
 func notStarted(id, workDir string, err error) error {
 	var failed *launch.NotStartedError
