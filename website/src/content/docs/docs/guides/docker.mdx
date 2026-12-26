@@ -113,7 +113,7 @@ On a Linux host without `/dev/kvm`, the daemon picks gVisor by default, which ca
 shard setup --local --provider sysbox --start-at-boot=true -y
 ```
 
-- **Setup never recommends Sysbox.** It serves one tenant per host, so you pick it yourself.
+- **Setup never recommends Sysbox.** Its sandboxes share one host uid range and the host kernel, so it serves one tenant per host, and you pick it yourself.
 - **Name the provider the first time.** A daemon started without `--provider` keeps Sysbox only for a data directory that already holds Sysbox sandboxes.
 - **Sysbox needs an x86_64 or arm64 Linux host, root, and a kernel that Sysbox supports.** There is no fallback to another provider.
 - **Setup refuses a Sysbox older than 0.7.2**, in a new setup, a check or repair and an upgrade. Older releases let a sandbox reach host files when it stops ([CVE-2026-138002](https://github.com/nestybox/sysbox-mgr/security/advisories/GHSA-x9jv-fw95-9w3q)). Upgrade the `sysbox-ce` package, or remove it so setup installs 0.7.2.
@@ -140,7 +140,7 @@ Each provider adds limits of its own.
 
 ### Sysbox
 
-- **One tenant per host.** Sysbox CE maps every sandbox to the same host user range. Two Sysbox sandboxes are isolated from the host, but not from each other. Do not put the sandboxes of two customers on one Sysbox host.
+- **One tenant per host.** Each sandbox has its own namespaces, including its own network namespace, but all of them share one host uid range and the host kernel. Do not put the sandboxes of two customers on one Sysbox host.
 - **No pause, resume or fork.** shard refuses these verbs on Sysbox. `shard snapshot create` still works on a stopped sandbox.
 - **4096 processes.** Every sandbox can hold at most 4096 processes, including the ones in nested containers. You cannot change this bound.
 - **Kernel 6.12.107 breaks nested containers.** With Sysbox 0.7.1 on that kernel, `dockerd` starts, but every container it runs fails with:

@@ -121,7 +121,7 @@ A provider is the isolation technology under every sandbox on a host. One host r
 | `firecracker` | A microVM per sandbox. Needs `/dev/kvm`. | yes |
 | `gvisor` | A user-space kernel, `runsc`. | yes |
 | `vz` | A VM per sandbox on a Mac, through Virtualization.framework. | yes, on Apple silicon with macOS 14 or later |
-| `sysbox` | Linux user namespaces. The sandbox can run Docker inside. One tenant per host. | no |
+| `sysbox` | Linux namespaces per sandbox, with one host uid range and the host kernel shared by all. The sandbox can run Docker inside. One tenant per host. | no |
 | `runc` | Linux namespaces on the host kernel, with no user namespace. Only for code you trust. | no |
 
 `shard setup` recommends Firecracker when `/dev/kvm` is usable, gVisor on Linux without it, and

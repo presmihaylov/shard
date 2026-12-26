@@ -30,7 +30,7 @@ const Binary = "sysbox-runc"
 
 // Userns is the one mapping Sysbox CE gives every container, so the netns shard makes for a sandbox
 // has to be owned by a user namespace with exactly it or the guest has no CAP_NET_ADMIN over it.
-// One mapping for all sandboxes is why Sysbox CE is a single-tenant substrate.
+// Each sandbox has namespaces of its own, but one mapping and one kernel for all is why Sysbox CE is single-tenant.
 var Userns = netns.IDMapping{HostID: 165536, Size: 65536}
 
 // logFile holds the guest's stdout and stderr, interleaved the way a terminal would show them.
