@@ -458,7 +458,7 @@ func TestAnSSHFollowerIsNeverDetachedForReadingNothing(t *testing.T) {
 	gone := errors.New("the connection closed")
 	streamed := make(chan error, 1)
 	go func() {
-		streamed <- b.stream(ctx, func() { t.Error("the buffer ended an ssh client's attach") }, func(chunk) error {
+		streamed <- b.stream(ctx, nil, func(chunk) error {
 			<-ctx.Done()
 
 			return gone

@@ -94,6 +94,7 @@ type Streams struct {
 	// Started is called with the exec id before the replay begins, and its error ends the attach.
 	Started func(execID string) error
 	// Detach ends the attach from the daemon's side, so a write blocked on a client that stopped reading returns.
+	// Without one, an ssh command waits for its client however long it reads nothing.
 	Detach func()
 }
 
@@ -248,7 +249,7 @@ type follower struct {
 	// detach ends the attach from the daemon's side; the hold has no attach to end.
 	detach  func()
 	stalled bool
-	// patient is an ssh client, which only the end of its connection ends, however long it reads nothing.
+	// patient is a client the caller has no way to detach, as over ssh, which only the end of its connection ends.
 	patient bool
 	// at is the offset the client accepted the output up to, and progress when it last accepted a chunk.
 	at       int64
@@ -391,7 +392,7 @@ func (b *execBuffer) follow(detach func()) *follower {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	f := &follower{detach: detach, progress: time.Now(), patient: b.ssh}
+	f := &follower{detach: detach, progress: time.Now(), patient: b.ssh && detach == nil}
 	b.follower = f
 
 	return f
@@ -632,6 +633,9 @@ type execSession struct {
 	pid     int
 	pidOnce sync.Once
 	pidSet  chan struct{}
+
+	// stdout is a non-tty command's output pipe, set before the launch and so before pidSet closes.
+	stdout *pipeDrain
 
 	// stdinW is the write end of a non-tty command's stdin; pair is the terminal of a tty command.
 	stdinW      *os.File
@@ -1048,6 +1052,7 @@ func (s *Service) runPipes(ctx context.Context, id string, session *execSession,
 		return
 	}
 	spec.Stdout = out
+	session.stdout = drainOut
 
 	errOut, drainErr, err := outputPipe(id, "stderr", bufWriter{buf: session.buf, stderr: true})
 	if err != nil {
@@ -1057,6 +1062,10 @@ func (s *Service) runPipes(ctx context.Context, id string, session *execSession,
 	spec.Stderr = errOut
 
 	exit, execErr := s.cfg.Provider.Exec(ctx, id, spec)
+	// A guest's output is relayed by the provider, which meets the broken pipe itself and ends the command for it.
+	if errors.Is(execErr, syscall.EPIPE) && drainOut.broken.Load() {
+		exit, execErr = models.ExitStatus{Code: 128 + int(syscall.SIGPIPE)}, nil
+	}
 	execErr = s.refusedByPause(id, session, execErr)
 	execErr = s.endedUnderExec(id, session, execErr)
 
@@ -1384,6 +1393,25 @@ func (s *Service) HangUpExec(ctx context.Context, ref, execID string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// BreakExecOutput closes the read end of a running exec's stdout, so its next write meets a broken pipe.
+// A terminal has no pipe to break, so there the command gets a hangup, as when the terminal itself goes.
+func (s *Service) BreakExecOutput(ctx context.Context, ref, execID string) error {
+	session, err := s.execFor(ref, execID)
+	if err != nil {
+		return err
+	}
+	if session.tty {
+		return s.HangUpExec(ctx, ref, execID)
+	}
+	if _, err := session.waitPID(ctx); err != nil {
+		return err
+	}
+
+	session.stdout.broken.Store(true)
+
+	return session.stdout.cut()
 }
 
 // beginHangUp answers the session's one hangup, and whether this caller is the first and has to run it.
@@ -2008,6 +2036,8 @@ type pipeDrain struct {
 	done   chan error
 	once   sync.Once
 	err    error
+	// broken says the client's reader left, so the cut is no fault of the exec's.
+	broken atomic.Bool
 }
 
 func (d *pipeDrain) cut() error {

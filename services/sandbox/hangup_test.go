@@ -213,3 +213,29 @@ func forgotten(t *testing.T, svc *sandbox.Service, execID string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// The guest writes into the pipe itself or through its provider, and either way the exec ends as a broken pipe ends one.
+func TestABrokenOutputFailsTheNextWrite(t *testing.T) {
+	svc, l := newService(t, &recorder{}, running())
+	broken := make(chan struct{})
+	l.provider.serve = func(spec models.ExecSpec) (models.ExitStatus, error) {
+		spec.Report(4242)
+		<-broken
+		_, err := spec.Stdout.WriteString("more")
+
+		return models.ExitStatus{}, err
+	}
+	exec := sshExec(t, svc)
+
+	if err := svc.BreakExecOutput(t.Context(), "sandbox1", exec.ID); err != nil {
+		t.Fatalf("BreakExecOutput: %v", err)
+	}
+	close(broken)
+	ended, err := svc.WaitExec(t.Context(), "sandbox1", exec.ID)
+	if err != nil {
+		t.Fatalf("WaitExec: %v", err)
+	}
+	if ended.ExitStatus == nil || ended.ExitStatus.Code != 141 {
+		t.Errorf("the exec ended as %+v, want exit 141", ended)
+	}
+}

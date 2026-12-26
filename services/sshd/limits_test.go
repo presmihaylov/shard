@@ -453,6 +453,10 @@ func (r routed) HangUpExec(ctx context.Context, ref, execID string) error {
 	return r[ref].HangUpExec(ctx, ref, execID)
 }
 
+func (r routed) BreakExecOutput(ctx context.Context, ref, execID string) error {
+	return r[ref].BreakExecOutput(ctx, ref, execID)
+}
+
 func (r routed) DeleteExec(ctx context.Context, ref, execID string) error {
 	return r[ref].DeleteExec(ctx, ref, execID)
 }

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -66,6 +65,10 @@ type session struct {
 	execID string
 
 	hungUp sync.Once
+
+	// unread closes, from the request loop, once the client says that nothing reads the output any more.
+	unread         chan struct{}
+	stdout, stderr *outlet
 }
 
 // ending is how a command's channel closes: with its exit status, or with the signal that ended it.
@@ -77,7 +80,8 @@ type ending struct {
 func (c *connection) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request, in *streams) {
 	defer in.stop()
 	ctx, cancel := context.WithCancel(c.ctx)
-	s := &session{conn: c, ch: ch, in: in, ctx: ctx, cancel: cancel}
+	s := &session{conn: c, ch: ch, in: in, ctx: ctx, cancel: cancel, unread: make(chan struct{})}
+	s.stdout, s.stderr = &outlet{s: s, w: ch}, &outlet{s: s, w: ch.Stderr(), grace: stderrGrace}
 	defer func() { c.env.Add(-s.envBytes) }()
 
 	s.work.Go(func() { c.drain(counted{Reader: ch.Stderr(), consumer: in.stderr}, in.closed) })
@@ -106,6 +110,8 @@ func (s *session) request(req *ssh.Request) (bool, func()) {
 		return s.windowChange(req.Payload), nil
 	case "signal":
 		return s.signal(req.Payload), nil
+	case unreadRequest:
+		return s.nobodyReads()
 	case "shell":
 		return s.start([]string{"sh", "-c", sandbox.ShellScript}, s.tty)
 	case "exec":
@@ -285,8 +291,7 @@ func (s *session) exec(argv []string, tty bool) ending {
 	}()
 	s.work.Go(func() { s.feed(feed) })
 
-	out := &spoken{Writer: s.ch}
-	streams := sandbox.Streams{Stdin: in, StopStdin: in.Close, Stdout: out, Stderr: s.ch.Stderr()}
+	streams := sandbox.Streams{Stdin: in, StopStdin: in.Close, Stdout: s.stdout, Stderr: s.stderr}
 	attached, err := sandboxes.Attach(s.ctx, ref, created.ID, streams)
 	if err != nil {
 		return s.refused(err, tty)
@@ -301,25 +306,11 @@ func (s *session) exec(argv []string, tty bool) ending {
 		}
 	}
 	// Every shard-init from before sftp refuses the mode and exits 1 before a byte of the protocol, each in words of its own release.
-	if s.sftp && end.code != 0 && !out.any.Load() && s.ctx.Err() == nil {
+	if s.sftp && end.code != 0 && !s.stdout.any.Load() && s.ctx.Err() == nil {
 		s.tell(fmt.Sprintf("sftp did not start; if sandbox %s has run since before this shard release, its shard-init has no sftp: stop and start it, then connect again", ref), tty)
 	}
 
 	return end
-}
-
-// spoken is the command's stdout, which notes whether a byte ever went through it.
-type spoken struct {
-	io.Writer
-	any atomic.Bool
-}
-
-func (w *spoken) Write(p []byte) (int, error) {
-	if len(p) > 0 {
-		w.any.Store(true)
-	}
-
-	return w.Writer.Write(p)
 }
 
 func (s *session) environment(tty bool) []string {
@@ -381,7 +372,7 @@ func (s *session) tell(line string, tty bool) {
 	if tty {
 		newline = "\r\n"
 	}
-	if _, err := io.WriteString(s.ch.Stderr(), line+newline); err != nil && !gone(err) {
+	if _, err := io.WriteString(s.stderr, line+newline); err != nil && !gone(err) {
 		s.report("tell the client why its command ended", err)
 	}
 }
@@ -399,12 +390,19 @@ func (s *session) cleanup(execID string) {
 	if _, exited := errors.AsType[*sandbox.ExecExitedError](err); exited {
 		err = sandboxes.DeleteExec(ctx, ref, execID)
 	}
-	// A stop or a remove of the sandbox took its execs with it.
-	if _, forgotten := errors.AsType[*models.NotFoundError](err); forgotten || err == nil {
+	if err == nil || over(err) {
 		return
 	}
 
 	s.report("end exec "+execID, err)
+}
+
+// over says the exec ended already, or went with its sandbox's stop or remove.
+func over(err error) bool {
+	_, exited := errors.AsType[*sandbox.ExecExitedError](err)
+	_, forgotten := errors.AsType[*models.NotFoundError](err)
+
+	return exited || forgotten
 }
 
 // finish closes the channel the way sshd does: end of output, then the exit, then the close.
@@ -421,7 +419,11 @@ func (s *session) finish(end ending) {
 		}{Signal: end.signal})
 	}
 
-	eof := s.ch.CloseWrite()
+	var eof error
+	// The library has no end of output beside a write still open; the close says it too.
+	if !s.stdout.stuck.Load() && !s.stderr.stuck.Load() {
+		eof = s.ch.CloseWrite()
+	}
 	_, sent := s.ch.SendRequest(exit, false, payload)
 	if err := errors.Join(eof, sent); err != nil && !gone(err) {
 		s.report("send the exit", err)

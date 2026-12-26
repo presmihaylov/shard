@@ -188,6 +188,11 @@ func (f *fakeSandboxes) HangUpExec(ctx context.Context, _, execID string) error 
 	return nil
 }
 
+// BreakExecOutput tells the command by a PIPE, where the service closes its pipe.
+func (f *fakeSandboxes) BreakExecOutput(ctx context.Context, ref, execID string) error {
+	return f.KillExec(ctx, ref, execID, "PIPE")
+}
+
 func (f *fakeSandboxes) DeleteExec(_ context.Context, _, execID string) error {
 	e, err := f.exec(execID)
 	if err != nil {

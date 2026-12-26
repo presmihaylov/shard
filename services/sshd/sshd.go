@@ -20,6 +20,8 @@ import (
 const (
 	// handshakeBudget bounds a client that opened the stream and never finished the key exchange.
 	handshakeBudget = 30 * time.Second
+	// serverVersion starts as OpenSSH's does, since its client sends unreadRequest to no other server.
+	serverVersion = "SSH-2.0-OpenSSH_9.9 shard"
 	// maxUser is past any name a passwd file holds.
 	maxUser = 255
 	// maxOpenData is past any forward's destination; the library keeps what a channel opened with for the channel's life.
@@ -33,6 +35,7 @@ type Sandboxes interface {
 	ResizeExec(ctx context.Context, ref, execID string, size sandbox.TerminalSize) error
 	KillExec(ctx context.Context, ref, execID, signal string) error
 	HangUpExec(ctx context.Context, ref, execID string) error
+	BreakExecOutput(ctx context.Context, ref, execID string) error
 	DeleteExec(ctx context.Context, ref, execID string) error
 	DialPort(ctx context.Context, ref string, port uint16) (net.Conn, error)
 }
@@ -54,7 +57,7 @@ type Server struct {
 // New makes a server that presents signer and reports what went wrong after a client could be told.
 func New(signer ssh.Signer, sandboxes Sandboxes, report func(string)) *Server {
 	// The route that hands a connection over checked the token already, so ssh itself asks for nothing.
-	config := &ssh.ServerConfig{NoClientAuth: true, NoClientAuthCallback: checkUser, ServerVersion: "SSH-2.0-shard"}
+	config := &ssh.ServerConfig{NoClientAuth: true, NoClientAuthCallback: checkUser, ServerVersion: serverVersion}
 	config.AddHostKey(signer)
 
 	return &Server{
@@ -108,6 +111,8 @@ type connection struct {
 	env atomic.Int64
 	// noMoreSessions is the client's promise that it opens no other session, which a later open breaks.
 	noMoreSessions atomic.Bool
+	// hadSession belongs to the loop over channel opens.
+	hadSession bool
 }
 
 // Serve speaks ssh over conn until the client leaves or ctx ends, and returns once every channel it opened has ended.
@@ -183,11 +188,13 @@ func (c *connection) open(ch ssh.NewChannel, wg *sync.WaitGroup) {
 }
 
 func (c *connection) openSession(ch ssh.NewChannel, wg *sync.WaitGroup) {
-	if c.noMoreSessions.Load() {
+	// The library loses the order of an open and the promise after it, so the first session always passes.
+	if c.noMoreSessions.Load() && c.hadSession {
 		c.reject(ch, ssh.Prohibited, "this connection promised no more sessions")
 
 		return
 	}
+	c.hadSession = true
 	if !acquire(c.sessions) {
 		c.reject(ch, ssh.ResourceShortage, fmt.Sprintf("this connection has %d sessions open already", maxSessions))
 

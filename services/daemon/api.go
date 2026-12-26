@@ -806,6 +806,15 @@ func (l *lifecycle) HangUpExec(ctx context.Context, ref, execID string) error {
 	return svc.HangUpExec(ctx, ref, execID)
 }
 
+func (l *lifecycle) BreakExecOutput(ctx context.Context, ref, execID string) error {
+	svc, err := l.service()
+	if err != nil {
+		return err
+	}
+
+	return svc.BreakExecOutput(ctx, ref, execID)
+}
+
 func (l *lifecycle) DeleteExec(ctx context.Context, ref, execID string) error {
 	svc, err := l.service()
 	if err != nil {
