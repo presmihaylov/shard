@@ -104,6 +104,7 @@ The routes that follow a stream, such as an exec attach or a `logs` follow, upgr
 | `POST` | `/v0/sandboxes/{id}/exec` | `exec` | [Execute a command in a running sandbox](/docs/reference/api/exec/#execute-a-command-in-a-running-sandbox) |
 | `GET` | `/v0/sandboxes/{id}/exec` | `exec` | [List the execs of a sandbox](/docs/reference/api/exec/#list-the-execs-of-a-sandbox) |
 | `GET` | `/v0/sandboxes/{id}/exec/{exec}` | `exec` | [Read, wait for or attach to an exec](/docs/reference/api/exec/#read-wait-for-or-attach-to-an-exec) |
+| `GET` | `/v0/sandboxes/{id}/ssh` | `ssh` | [Open an ssh connection into a running sandbox](/docs/reference/api/exec/#open-an-ssh-connection-into-a-running-sandbox) |
 | `POST` | `/v0/sandboxes/{id}/exec/{exec}/kill` | `exec` | [Send a signal to a running exec](/docs/reference/api/exec/#send-a-signal-to-a-running-exec) |
 | `DELETE` | `/v0/sandboxes/{id}/exec/{exec}` | `exec` | [Forget an exec that ended](/docs/reference/api/exec/#forget-an-exec-that-ended) |
 | `POST` | `/v0/sandboxes/{id}/exec/{exec}/resize` | `exec` | [Resize the terminal of an exec](/docs/reference/api/exec/#resize-the-terminal-of-an-exec) |
@@ -162,6 +163,13 @@ The routes that follow a stream, such as an exec attach or a `logs` follow, upgr
 | `PUT` | `/v0/sandboxes/{id}/ports/{host_port}` | `port:write` | [Forward a host port into a sandbox, or change that forward](/docs/reference/api/ports/#forward-a-host-port-into-a-sandbox-or-change-that-forward) |
 | `DELETE` | `/v0/sandboxes/{id}/ports/{host_port}` | `port:write` | [Remove the forward on a host port](/docs/reference/api/ports/#remove-the-forward-on-a-host-port) |
 
+**Tokens**
+
+| Method | Path | Scope | Description |
+| --- | --- | --- | --- |
+| `POST` | `/v0/tokens` | `token:write` | [Create a token limited to given sandboxes](/docs/reference/api/tokens/#create-a-token-limited-to-given-sandboxes) |
+| `DELETE` | `/v0/tokens/{id}` | `token:write` | [Revoke a token made over the API](/docs/reference/api/tokens/#revoke-a-token-made-over-the-api) |
+
 ## Objects
 
 ### Error
@@ -174,7 +182,7 @@ The routes that follow a stream, such as an exec attach or a `logs` follow, upgr
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `code` | string | yes | What a program matches on: invalid\_request, body\_too\_large, not\_found, sandbox\_not\_running, sandbox\_not\_stopped, sandbox\_not\_paused, sandbox\_live, sandbox\_failed, no\_checkpoint, checkpoint\_incompatible, checkpoint\_locked\_session, unsupported, in\_use, name\_taken, exec\_exited, exec\_running, exec\_limit, no\_process, process\_limit, unauthorized, forbidden, connection\_limit, timeout, command\_not\_started or internal. A later daemon may add a code, so a client must take one it does not know. |
+| `code` | string | yes | What a program matches on: invalid\_request, body\_too\_large, not\_found, sandbox\_not\_running, sandbox\_not\_stopped, sandbox\_not\_paused, sandbox\_live, sandbox\_failed, no\_checkpoint, checkpoint\_incompatible, checkpoint\_locked\_session, unsupported, in\_use, name\_taken, exec\_exited, exec\_running, exec\_limit, no\_process, process\_limit, unauthorized, forbidden, connection\_limit, token\_limit, timeout, command\_not\_started or internal. A later daemon may add a code, so a client must take one it does not know. |
 | `exit_code` | integer (int64) | no | The exit code of the command that never started, with command\_not\_started. |
 | `holders` | array of string | no | The sandboxes or snapshots that hold the resource, with in\_use. |
 | `message` | string | yes | A line for a human; match on code, never on this text. |

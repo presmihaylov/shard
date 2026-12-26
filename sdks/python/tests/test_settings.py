@@ -194,6 +194,8 @@ def test_stream_failure_takes_the_status_of_its_code() -> None:
     assert (type(limit), limit.status) == (APIError, 429)
     held = failure_error("connection_limit", "the token holds 1024 connections")
     assert (type(held), held.status) == (APIError, 429)
+    minted = failure_error("token_limit", "the token holds 1024 sandbox tokens")
+    assert (type(minted), minted.status) == (APIError, 429)
 
 
 def test_capture_keeps_the_newest_bytes_across_streams() -> None:

@@ -144,6 +144,7 @@ _CODE_STATUS: Mapping[str, int] = {
     "unauthorized": 401,
     "forbidden": 403,
     "connection_limit": 429,
+    "token_limit": 429,
     "not_found": 404,
     "sandbox_not_running": 409,
     "sandbox_not_stopped": 409,

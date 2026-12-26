@@ -1727,3 +1727,88 @@ func TestSealRootGivesUpOnAFreezeThatHangs(t *testing.T) {
 		t.Fatalf("sealRoot returned %v, want the freeze bound", err)
 	}
 }
+
+// unreadExec runs script in the guest's shell, takes the first bytes of its output and breaks the rest.
+func unreadExec(t *testing.T, dial supervisor.Dialer, stdin *os.File, script string, args ...string) models.ExitStatus {
+	t.Helper()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLater(t, w)
+	go func() {
+		if _, err := r.Read(make([]byte, 1)); err != nil {
+			t.Errorf("read the first output: %v", err)
+		}
+		if err := r.Close(); err != nil {
+			t.Errorf("break the output: %v", err)
+		}
+	}()
+
+	header := supervisor.ExecHeader{Argv: append([]string{"/bin/sh", "-c", script, "sh"}, args...), Env: os.Environ()}
+	exit, err := supervisor.Exec(testContext(t), dial, "sb", header, models.ExecSpec{Stdin: stdin, Stdout: w})
+	if err != nil {
+		t.Fatalf("the exec whose output broke gave %v, want its own exit", err)
+	}
+
+	return exit
+}
+
+// An output nobody reads is a broken pipe in the guest, so it ends the command that writes and leaves the shell to go on.
+func TestTransportABrokenOutputReachesTheWriter(t *testing.T) {
+	const child = `sh -c 'echo $$ >>"$1"; exec yes' sh "$1"`
+	for name, c := range map[string]struct {
+		script string
+		code   int
+		after  bool
+	}{
+		"a foreground child":                 {script: child + ` && echo done`, code: 141},
+		"a foreground child, then more work": {script: child + `; echo ok >"$2"; exit 5`, code: 5, after: true},
+		"a shell that ignores it":            {script: `trap '' PIPE; ` + child + `; echo ok >"$2"; exit 6`, code: 6, after: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dial := startTransport(t)
+			dir := t.TempDir()
+			pids, after := filepath.Join(dir, "pids"), filepath.Join(dir, "after")
+			if exit := unreadExec(t, dial, nil, c.script, pids, after); exit.Code != c.code {
+				t.Errorf("exit = %+v, want code %d", exit, c.code)
+			}
+			for _, pid := range forkedPIDs(t, pids, 1) {
+				if !gone(pid) {
+					t.Errorf("the writer %d outlived its exec", pid)
+				}
+			}
+			if _, err := os.Stat(after); (err == nil) != c.after {
+				t.Errorf("the work after the writer: %v, want it done %t", err, c.after)
+			}
+		})
+	}
+}
+
+// Work that never writes to the broken output runs on, as after any disconnect it was detached for.
+func TestTransportABrokenOutputLeavesTheBackgroundAlone(t *testing.T) {
+	_, dial := startTransport(t)
+	pids := filepath.Join(t.TempDir(), "pids")
+	if exit := unreadExec(t, dial, nil, `nohup sleep 600 >/dev/null 2>&1 & echo $! >>"$1"; exec yes`, pids); exit.Code != 141 {
+		t.Errorf("exit = %+v, want code 141", exit)
+	}
+	for _, pid := range forkedPIDs(t, pids, 1) {
+		if gone(pid) {
+			t.Errorf("the background sleep %d ended with the output", pid)
+		}
+	}
+}
+
+// Input the command never reads fills the exec's own connection, and the break must still get through.
+func TestTransportABrokenOutputPassesInputNobodyReads(t *testing.T) {
+	_, dial := startTransport(t)
+	zero, err := os.Open("/dev/zero")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLater(t, zero)
+	if exit := unreadExec(t, dial, zero, `sleep 1; yes && echo done`); exit.Code != 141 {
+		t.Errorf("exit = %+v, want code 141", exit)
+	}
+}

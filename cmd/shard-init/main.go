@@ -70,6 +70,10 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == supervisor.FilesMode {
 		os.Exit(runFiles())
 	}
+	// An ssh session runs [/.shard/init sftp] through an exec for the sftp subsystem, as the ssh user.
+	if len(os.Args) == 2 && os.Args[1] == supervisor.SFTPMode {
+		os.Exit(runSFTP())
+	}
 	// The daemon runs [/.shard/init process] as root through an exec, to hand PID 1 one process request.
 	if len(os.Args) == 2 && os.Args[1] == supervisor.ProcessMode {
 		// Undumpable, no guest process without CAP_SYS_PTRACE traces the helper into sending a request of its own.
@@ -78,6 +82,14 @@ func main() {
 			os.Exit(1)
 		}
 		os.Exit(runRequest(os.Stdin, os.Stdout))
+	}
+	// The daemon runs [/.shard/init hangup <pid> <grace>] as root through an exec, to hang up a command whose client left.
+	if len(os.Args) > 1 && os.Args[1] == supervisor.HangUpMode {
+		if err := setUndumpable(); err != nil {
+			fmt.Fprintln(os.Stderr, "shard-init:", err)
+			os.Exit(1)
+		}
+		os.Exit(runHangUp(os.Args[2:]))
 	}
 	err := run(os.Args[1:])
 	if err == nil {

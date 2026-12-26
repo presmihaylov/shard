@@ -94,6 +94,7 @@ services/daemon/           shard daemon: the wiring of every layer, and the back
 services/api/              the REST handlers the daemon serves over its unix socket
 services/apiref/           renders the spec as the site's REST API reference, one page per tag
 services/client/           the typed client of that API, which the thin CLI verbs call
+services/sandboxtoken/     the tokens made over the API, each limited to given sandboxes
 services/serve/            the TCP front: a bearer token, and the bytes onto that socket
 services/setup/            shard setup: inspect this host, install a provider and the daemon, or save a remote
 services/provider/gvisor/       implements models.Provider on gVisor
@@ -235,7 +236,10 @@ or a sandbox.
   and unprivileged process that speaks plain HTTP behind a proxy that terminates
   TLS, checks a bearer token and then passes the bytes to the daemon's socket. It is a byte proxy, never a second API. It maps the
   request line to one coarse capability over the daemon's own route patterns and
-  checks the token's scopes cover it, and it parses nothing else.
+  checks the token's scopes cover it, and it parses nothing else. A sandbox token
+  is the daemon's record, so the front asks the daemon to admit it, and the
+  daemon enforces its sandboxes in `checkReach`, before any handler. A route is
+  refused to these tokens until its entry in `routes` says otherwise.
 - **The daemon is the single writer of the state.** Every verb that changes a
   sandbox, an image, a secret or a policy goes over the socket, so nothing else
   writes those stores and they need no lock between processes. `daemon.lock`

@@ -146,11 +146,19 @@ func schemaName(t reflect.Type, hint string) string {
 // adapter registers each operation on the daemon's own mux, so a public route and a local one share one pattern table.
 type adapter struct {
 	mux *http.ServeMux
+	h   *Handler
 }
 
 func (a adapter) Handle(op *huma.Operation, handler func(huma.Context)) {
 	a.mux.HandleFunc(op.Method+" "+op.Path, func(w http.ResponseWriter, r *http.Request) {
-		handler(humago.NewContext(op, prepare(r), w))
+		r = prepare(r)
+		r, err := a.h.checkReach(r, op.Extensions[reachExtension])
+		if err != nil {
+			a.h.writeError(w, r, err)
+
+			return
+		}
+		handler(humago.NewContext(op, r, w))
 	})
 }
 
@@ -166,6 +174,9 @@ func prepare(r *http.Request) *http.Request {
 	ctx := r.Context()
 	if scopes, stamped := stampedScopes(r.Header); stamped {
 		ctx = context.WithValue(ctx, scopesKey{}, scopes)
+	}
+	if token, stamped := stampedParent(r.Header); stamped {
+		ctx = context.WithValue(ctx, parentKey{}, token)
 	}
 
 	r = r.Clone(ctx)
@@ -249,7 +260,7 @@ func operation(tag, id, summary string, status int) huma.Operation {
 
 // register serves every route on mux: a public one through Huma, so the spec describes it, and a local one as a plain handler the spec never sees.
 func (h *Handler) register(mux *http.ServeMux) huma.API {
-	api := huma.NewAPI(h.config(), adapter{mux: mux})
+	api := huma.NewAPI(h.config(), adapter{mux: mux, h: h})
 	registry := api.OpenAPI().Components.Schemas
 	errSchema := registry.Schema(reflect.TypeFor[apiError](), true, "")
 
@@ -263,7 +274,7 @@ func (h *Handler) register(mux *http.ServeMux) huma.API {
 		op := e.op
 		op.Method = e.Method
 		op.Path = e.Pattern
-		op.Extensions = map[string]any{"x-shard-scope": string(e.Scope)}
+		op.Extensions = map[string]any{"x-shard-scope": string(e.Scope), reachExtension: e.Reach}
 		// The cap and the timeout are the decoder's and the server's, so a body Huma reads meets the same bounds as before.
 		op.MaxBodyBytes = maxBody + 1
 		op.BodyReadTimeout = readTimeout

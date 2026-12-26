@@ -33,7 +33,7 @@ func write(b *execBuffer, count, size int) <-chan struct{} {
 func TestASlowFollowerGetsEveryByte(t *testing.T) {
 	const count, size = 384, 64 << 10
 
-	b := newExecBuffer(false)
+	b := newExecBuffer(false, false)
 	b.release()
 
 	var got bytes.Buffer
@@ -80,7 +80,7 @@ func TestASlowFollowerGetsEveryByte(t *testing.T) {
 func TestAFollowerThatTakesNothingIsDetached(t *testing.T) {
 	const size = 1 << 20
 
-	b := newExecBuffer(false)
+	b := newExecBuffer(false, false)
 	b.stall = testStall
 	b.release()
 
@@ -120,7 +120,7 @@ func TestAFollowerThatTakesNothingIsDetached(t *testing.T) {
 func TestADetachMidBatchCountsTheUnsentBytesLost(t *testing.T) {
 	const size = 1 << 20
 
-	b := newExecBuffer(false)
+	b := newExecBuffer(false, false)
 	b.stall = testStall
 	b.release()
 	<-write(b, 4, size)
@@ -161,7 +161,7 @@ func TestADetachMidBatchCountsTheUnsentBytesLost(t *testing.T) {
 func TestTheStallBoundRunsFromTheLastProgress(t *testing.T) {
 	const stall = 400 * time.Millisecond
 
-	b := newExecBuffer(false)
+	b := newExecBuffer(false, false)
 	b.stall = stall
 	b.release()
 
@@ -231,7 +231,7 @@ func waitFollower(t *testing.T, b *execBuffer) {
 func TestTheHoldWaitsForTheFirstAttach(t *testing.T) {
 	const count, size = 12, 1 << 20
 
-	b := newExecBuffer(true)
+	b := newExecBuffer(true, false)
 	b.release()
 	written := write(b, count, size)
 
@@ -250,7 +250,7 @@ func TestTheHoldWaitsForTheFirstAttach(t *testing.T) {
 func TestTheHoldGivesUpAfterTheBound(t *testing.T) {
 	const count, size = 12, 1 << 20
 
-	b := newExecBuffer(true)
+	b := newExecBuffer(true, false)
 	b.stall = testStall
 	b.release()
 	<-write(b, count, size)
@@ -308,7 +308,7 @@ func streamAll(ctx context.Context, b *execBuffer, written <-chan struct{}, got 
 
 // A replay of an exited command has no write to wait on the client, so a client that wedges on one chunk is detached by the bound on that chunk.
 func TestAReplayToAWedgedClientEndsAtTheStallBound(t *testing.T) {
-	b := newExecBuffer(false)
+	b := newExecBuffer(false, false)
 	b.stall = testStall
 	b.release()
 	<-write(b, 2, 1<<10)
@@ -340,7 +340,7 @@ func TestAReplayToAWedgedClientEndsAtTheStallBound(t *testing.T) {
 
 func TestADrainNoCopierFinishesEndsAtTheBudget(t *testing.T) {
 	start := time.Now()
-	err, ended := drain(make(chan error), newExecBuffer(false))
+	err, ended := drain(make(chan error), newExecBuffer(false, false))
 	took := time.Since(start)
 
 	if err != nil || ended {
@@ -352,7 +352,7 @@ func TestADrainNoCopierFinishesEndsAtTheBudget(t *testing.T) {
 }
 
 func TestADrainWaitsWhileOutputKeepsMoving(t *testing.T) {
-	b := newExecBuffer(false)
+	b := newExecBuffer(false, false)
 	drained := make(chan error, 1)
 	moving := drainBudget + drainBudget/2
 	go func() {
@@ -364,5 +364,127 @@ func TestADrainWaitsWhileOutputKeepsMoving(t *testing.T) {
 
 	if _, ended := drain(drained, b); !ended {
 		t.Fatal("drain gave up while a line still arrived every quarter budget")
+	}
+}
+
+// An ssh command is held back from its first byte, launch proven or not, and its client gets every byte.
+func TestAnSSHBufferStaysSmallAndLosesNothing(t *testing.T) {
+	const writes, big = 60_000, 40_000
+
+	b := newExecBuffer(true, true)
+	var want [2]bytes.Buffer
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		for i := range writes {
+			size := i%7 + 1
+			if i%500 == 0 {
+				size = big
+			}
+			data := pattern(i, size)
+			stderr := i%100 < 3
+			b.append(data, stderr)
+			stream := 0
+			if stderr {
+				stream = 1
+			}
+			want[stream].Write(data)
+		}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for b.moved().waits == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the command was never held back before its launch was proven")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if held := b.held(); held > sshBufferCap {
+		t.Errorf("the buffer holds %d bytes, want at most %d", held, sshBufferCap)
+	}
+	b.release()
+
+	var got [2]bytes.Buffer
+	streamed := make(chan error, 1)
+	most := 0
+	go func() {
+		streamed <- b.stream(t.Context(), nil, func(c chunk) error {
+			b.mu.Lock()
+			most = max(most, b.size)
+			b.mu.Unlock()
+			stream := 0
+			if c.stderr {
+				stream = 1
+			}
+			got[stream].Write(c.data)
+
+			return nil
+		})
+	}()
+	<-written
+	b.close()
+	if err := <-streamed; err != nil {
+		t.Fatalf("stream returned %v, want the whole output", err)
+	}
+	for i := range got {
+		if !bytes.Equal(got[i].Bytes(), want[i].Bytes()) {
+			t.Errorf("stream %d got %d bytes, want the %d the command wrote, byte for byte", i, got[i].Len(), want[i].Len())
+		}
+	}
+	if lost := b.lostBytes(); lost != 0 || most > sshBufferCap {
+		t.Errorf("the buffer lost %d bytes and held up to %d, want none lost and at most %d", lost, most, sshBufferCap)
+	}
+}
+
+// A chunk costs more than a byte, so a command that writes one at a time must not make one each.
+func TestAnSSHBufferSharesAChunkBetweenSmallWrites(t *testing.T) {
+	b := newExecBuffer(true, true)
+	for range sshBufferCap {
+		b.append([]byte("a"), false)
+	}
+	if len(b.chunks) > sshBufferCap/sshChunk+1 {
+		t.Errorf("%d one-byte writes made %d chunks", sshBufferCap, len(b.chunks))
+	}
+}
+
+// An ssh client that reads nothing past the stall bound keeps its command waiting, and its leaving frees the command.
+func TestAnSSHFollowerIsNeverDetachedForReadingNothing(t *testing.T) {
+	b := newExecBuffer(true, true)
+	b.stall = testStall
+	b.release()
+
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	gone := errors.New("the connection closed")
+	streamed := make(chan error, 1)
+	go func() {
+		streamed <- b.stream(ctx, nil, func(chunk) error {
+			<-ctx.Done()
+
+			return gone
+		})
+	}()
+	waitFollower(t, b)
+
+	written := write(b, 2, sshBufferCap)
+	select {
+	case <-written:
+		t.Fatal("the command did not wait for its client")
+	case err := <-streamed:
+		t.Fatalf("the attach ended with %v for a client that only paused", err)
+	case <-time.After(4 * testStall):
+	}
+	if lost := b.lostBytes(); lost != 0 {
+		t.Errorf("the buffer lost %d bytes to a client that is still there", lost)
+	}
+
+	leave()
+	select {
+	case <-written:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command still waits for a client that left")
+	}
+	if err := <-streamed; !errors.Is(err, gone) {
+		t.Errorf("stream returned %v, want the client's own end", err)
 	}
 }

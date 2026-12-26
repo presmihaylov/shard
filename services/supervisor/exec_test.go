@@ -308,3 +308,52 @@ func TestATerminalExecRelaysEveryKeyUntouched(t *testing.T) {
 		t.Fatal("the guest's output never reached the terminal")
 	}
 }
+
+// A guest from before the break refuses it, so the exec ends by its cancel rather than run on unread.
+func TestABrokenOutputAnOldGuestRefusesCancelsTheExec(t *testing.T) {
+	canceled := make(chan struct{})
+	refuse := guestDialer(t, func(guest net.Conn) error {
+		return supervisor.WriteJSONFrame(guest, supervisor.StreamExit, supervisor.ExitFrame{Code: 126, Error: "the exec header has no argv"})
+	})
+	run := guestDialer(t, func(guest net.Conn) error {
+		if err := supervisor.WriteFrame(guest, supervisor.StreamStdout, []byte("y\n")); err != nil {
+			return err
+		}
+		for {
+			stream, _, err := supervisor.ReadFrame(guest)
+			if err != nil {
+				return err
+			}
+			if stream == supervisor.StreamCancel {
+				close(canceled)
+
+				return nil
+			}
+		}
+	})
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	next := run
+	dial := func(ctx context.Context, port uint32) (net.Conn, error) {
+		dialer := next
+		next = refuse
+
+		return dialer(ctx, port)
+	}
+	_, err = supervisor.Exec(t.Context(), dial, "sb", supervisor.ExecHeader{Argv: []string{"yes"}}, models.ExecSpec{Stdout: w})
+	if err == nil || !strings.Contains(err.Error(), "no argv") {
+		t.Fatalf("exec gave %v, want the guest's refusal", err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the guest never got the cancel")
+	}
+}

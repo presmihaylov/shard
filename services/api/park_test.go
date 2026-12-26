@@ -32,7 +32,7 @@ func parkOn(t *testing.T, verbs api.Lifecycle) (*httptest.ResponseRecorder, stri
 
 	s := seed(t)
 	var out bytes.Buffer
-	handler := api.NewHandler("v-test", fakeProcess{}, s.repo, nil, verbs, s.stores, s.egress, nil, &out)
+	handler := api.NewHandler("v-test", fakeProcess{}, s.repo, nil, verbs, s.stores, s.egress, nil, nil, &out)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v0/daemon/park", nil))
 

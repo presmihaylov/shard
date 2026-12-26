@@ -111,7 +111,13 @@ func (t *transport) serveExec(conn net.Conn) {
 		return
 	}
 
-	exit, err := s.run(t.g, header)
+	if header.Unread != "" {
+		s.finish(t.breakOutput(header.Unread))
+
+		return
+	}
+
+	exit, err := s.run(t, header)
 	if err != nil {
 		s.finish(supervisor.ExitFrame{Code: startFailureCode(err), Error: err.Error()})
 
@@ -120,8 +126,35 @@ func (t *transport) serveExec(conn net.Conn) {
 	s.finish(supervisor.ExitFrame{Code: exit.Code, Signal: exit.Signal})
 }
 
+// breakOutput closes the guest's end of an exec's stdout, so the command's next write there is a broken pipe; an exec that ended has nothing to break.
+func (t *transport) breakOutput(id string) supervisor.ExitFrame {
+	t.stdoutsMu.Lock()
+	out, running := t.stdouts[id]
+	t.stdoutsMu.Unlock()
+	if !running {
+		return supervisor.ExitFrame{}
+	}
+	if err := out.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		return supervisor.ExitFrame{Code: 1, Error: fmt.Sprintf("close the stdout of an exec: %v", err)}
+	}
+
+	return supervisor.ExitFrame{}
+}
+
+func (t *transport) keepStdout(id string, out *os.File) {
+	t.stdoutsMu.Lock()
+	defer t.stdoutsMu.Unlock()
+	t.stdouts[id] = out
+}
+
+func (t *transport) dropStdout(id string) {
+	t.stdoutsMu.Lock()
+	defer t.stdoutsMu.Unlock()
+	delete(t.stdouts, id)
+}
+
 // run starts the command over three pipes, or one pty, and pumps both directions until it exits.
-func (s *session) run(g *guest, header supervisor.ExecHeader) (models.ExitStatus, error) {
+func (s *session) run(t *transport, header supervisor.ExecHeader) (models.ExitStatus, error) {
 	if len(header.Argv) == 0 {
 		return models.ExitStatus{}, errors.New("the exec header has no argv")
 	}
@@ -140,8 +173,13 @@ func (s *session) run(g *guest, header supervisor.ExecHeader) (models.ExitStatus
 		return models.ExitStatus{}, err
 	}
 
+	if header.ID != "" {
+		t.keepStdout(header.ID, outputs[0])
+		defer t.dropStdout(header.ID)
+	}
+
 	ep := spawnSpec{argv: header.Argv, env: env, dir: header.WorkDir, credential: credential}
-	pid, exited, err := g.spawn(ep, files, header.TTY)
+	pid, exited, err := t.g.spawn(ep, files, header.TTY)
 	// The child holds its own copies, so the supervisor's ends close whether the start took or not.
 	closeAll(files)
 	if err != nil {
@@ -152,7 +190,7 @@ func (s *session) run(g *guest, header supervisor.ExecHeader) (models.ExitStatus
 
 	if err := s.send(supervisor.StreamStarted, supervisor.StartedFrame{PID: pid}); err != nil {
 		// The host never learned the pid, so nothing else can end the command.
-		g.kill(pid)
+		t.g.kill(pid)
 		<-exited
 		s.release(outputs)
 
@@ -167,7 +205,7 @@ func (s *session) run(g *guest, header supervisor.ExecHeader) (models.ExitStatus
 			s.pump(stream, r)
 		}(supervisor.StreamStdout+byte(i), out)
 	}
-	go s.readFrames(g, pid)
+	go s.readFrames(t.g, pid)
 
 	exit := <-exited
 	// A pty's output ends with EIO once the last holder closes, a pipe with EOF; both end the pump, unless a process the command left keeps a write end.

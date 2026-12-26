@@ -676,6 +676,22 @@ it. The supervisor's own process runs as root. So the sandbox's user is recorded
 On runc 1.1.15 and sysbox-runc 0.7.1, runc init opens `/etc/passwd` and `/etc/group` by path on
 every exec, so a guest that swaps its own passwd for a FIFO hangs the exec for its 20 s start budget.
 
+A user named in an exec is looked up in the sandbox's own `/etc/passwd` and `/etc/group` at each exec, so
+one added a second ago is known. Sysbox is the exception: the lookup there reads the image's layers as the
+host mounted them at the start, so a user added in a running sandbox is known by name only after a stop
+and a start. Its numeric `uid:gid` works at once.
+
+A lost ssh connection hangs up its command. Runc and Sysbox do that from the host, so it works in every
+sandbox. On gVisor, Firecracker and vz the guest's own shard-init does it, and a sandbox that has run
+since before an upgrade still has the old one. `CanHangUp` finds that out, and ssh refuses every command
+there until the sandbox has been stopped and started. Port forwards work at once.
+
+When an ssh client's reader leaves, as in `ssh ... | head -1`, the command's next write to stdout fails with
+a broken pipe, and the command keeps its place among the sandbox's until it ends. On Firecracker and vz the
+guest's shard-init breaks its own end of the pipe. On runc and Sysbox the runtime's exec also passes SIGPIPE
+to the command itself, so a shell around the writer ends too. On gVisor the write fails without a SIGPIPE,
+so a program that ignores write errors runs until its client disconnects.
+
 `ExecSpec` carries `*os.File` instead of `io.Reader`, because a TTY is one pty replica that the
 caller allocates on the host, and a pipe cannot be one.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -61,7 +62,16 @@ HOST_PATHS = (
 )
 # A host field may appear only in an object every key of which one of these schemas declares.
 PUBLIC_USES = {"address": ("EgressDecision", "Port", "HostAddress"), "path": ("MkdirRequest",)}
+# The one denied key a client needs: the new sandbox token, in the answer that creates it and nowhere else.
+TOKEN_KEY, TOKEN_SCHEMA, TOKEN_ANSWER = "token", "CreatedToken", "POST /v0/tokens (201)"
 NDJSON = "application/x-ndjson"
+# A WebSocket handshake; the key is any 16 bytes in base64.
+WEBSOCKET = {
+    "Connection": "Upgrade",
+    "Upgrade": "websocket",
+    "Sec-WebSocket-Version": "13",
+    "Sec-WebSocket-Key": "c2hhcmQtZ2F0ZS1zd2VlcA==",
+}
 # A provider may refuse these verbs, so their suite lines may skip; every other check must pass.
 MAY_SKIP = {"lifecycle.pause_resume", "lifecycle.fork", "lifecycle.unsupported_named"}
 # The routes of those verbs, each by the capability that says whether this provider serves it.
@@ -156,6 +166,7 @@ class Gate:
         self.shared: str | None = None
         self.leaks: list[str] = []
         self.host_fields = set(host_fields())
+        self.minted: list[str] = []
         self.secret_value = f"gate-secret-{secrets.token_hex(8)}"
         self.swept: list[tuple[str, str, int]] = []
         self.capabilities: dict[str, Any] = {}
@@ -169,6 +180,8 @@ class Gate:
     def redact(self, text: str) -> str:
         for value, name in ((self.key, "<SHARD_API_KEY>"), (self.wildcard, "<SHARD_SUITE_WILDCARD_KEY>")):
             text = text.replace(value, name)
+        for value in self.minted:
+            text = text.replace(value, "<SANDBOX_TOKEN>")
         return text
 
     def say(self, line: str) -> None:
@@ -453,6 +466,8 @@ class Gate:
         for secret_name, value in values:
             if value in raw:
                 found.append(f"{where} holds the {secret_name} value")
+        if where != TOKEN_ANSWER and any(value in raw for value in self.minted):
+            found.append(f"{where} holds a sandbox token")
         found += [f"{where} holds {path}" for path in self.host_paths if path in raw]
         kind = answer.headers.get("Content-Type", "")
         if "json" not in kind or not answer.body:
@@ -463,7 +478,8 @@ class Gate:
         except json.JSONDecodeError:
             return [*found, f"{where} says it is JSON and is not"]
         for body in bodies:
-            found += [f"{where} has the key {key}" for key in keys(body) if DENIED_KEY.search(key)]
+            shown = {k: v for k, v in body.items() if k != TOKEN_KEY} if where == TOKEN_ANSWER else body
+            found += [f"{where} has the key {key}" for key in keys(shown) if DENIED_KEY.search(key)]
             found += [f"{where} has the host field {key}" for key in self.host_fields_in(body)]
         return found
 
@@ -481,7 +497,11 @@ class Gate:
         text = spec_file.read_text()
         spec = json.loads(text)
         found = [f"the spec holds {path}" for path in self.host_paths if path in text]
-        found += [f"the spec has the property {name}" for name in properties(spec) if DENIED_KEY.search(name)]
+        found += [
+            f"the spec has the property {name} in {owner or 'an inline schema'}"
+            for owner, name in owned_properties(spec)
+            if DENIED_KEY.search(name) and (owner, name) != (TOKEN_SCHEMA, TOKEN_KEY)
+        ]
         # A renamed schema must fail here by name, not as a KeyError in leak.responses.
         found += [f"PUBLIC_USES names {schema}, which the spec does not declare" for uses in PUBLIC_USES.values() for schema in uses if schema not in spec["components"]["schemas"]]
         found += [
@@ -533,11 +553,26 @@ class Gate:
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        got = self.request(method, path, key, data, headers)
+        return self.note(method, path, self.request(method, path, key, data, headers))
+
+    def note(self, method: str, path: str, got: Answer) -> Answer:
         self.record(method, path, got)
         self.swept.append((method, path.split("?")[0], got.status))
         self.leaks.extend(self.leaks_in(f"{method} {path} ({got.status})", got))
         return got
+
+    def handshake(self, path: str) -> Answer:
+        """A WebSocket handshake, closed once answered: urllib always sends Connection: close, which no upgrade survives."""
+        url = urllib.parse.urlsplit(self.remote + path)
+        conn: http.client.HTTPConnection = http.client.HTTPConnection(url.netloc, timeout=120)
+        if url.scheme == "https":
+            conn = http.client.HTTPSConnection(url.netloc, timeout=120, context=self.tls())
+        try:
+            conn.request("GET", url.path, headers={**WEBSOCKET, "Authorization": f"Bearer {self.key}"})
+            resp = conn.getresponse()
+            return self.note("GET", path, Answer(resp.status, dict(resp.headers.items()), b""))
+        finally:
+            conn.close()
 
     def leak_responses(self) -> str:
         (self.out / "responses").mkdir(exist_ok=True)
@@ -553,6 +588,7 @@ class Gate:
         self.sweep_files(box)
         self.sweep_grants(box, sid)
         self.sweep_ports(box)
+        self.sweep_tokens(sid)
         self.sweep_processes()
         self.sweep_errors(box)
         if self.sweep("DELETE", f"{box}?force=true").status < 300:
@@ -590,6 +626,7 @@ class Gate:
         self.sweep("POST", f"{held}/kill", {"signal": "KILL"})
         self.sweep("GET", f"{held}?wait=true")
         self.sweep("DELETE", held)
+        self.handshake(f"{box}/ssh")
 
     def sweep_files(self, box: str) -> None:
         file, archive = f"{box}/files?path=/tmp/gate-sweep.txt", f"{box}/archive?path=/tmp/gate-sweep-dir"
@@ -638,6 +675,19 @@ class Gate:
         for path in (f"{box}/ports", "/v0/ports"):
             self.sweep("GET", path)
         self.sweep("DELETE", forward)
+
+    def sweep_tokens(self, sid: str) -> None:
+        """A token for one sandbox, made and revoked; it is kept out of the recorded answers."""
+        body = json.dumps({"scopes": ["sandbox:read"], "sandboxes": [sid], "expires_in_seconds": 300}).encode()
+        made = self.request("POST", "/v0/tokens", self.key, body, {"Content-Type": "application/json"})
+        if made.status == 201:
+            self.minted.append(made.json()[TOKEN_KEY])
+        self.note("POST", "/v0/tokens", made)
+        expect(made.status == 201, f"the create of a sandbox token answered {made.status}")
+        self.sweep("GET", f"/v0/sandboxes/{sid}", key=self.minted[-1])
+        self.sweep("GET", "/v0/sandboxes", key=self.minted[-1])
+        self.sweep("POST", "/v0/tokens", {}, key=self.minted[-1])
+        self.sweep("DELETE", f"/v0/tokens/{made.json()['id']}")
 
     def sweep_processes(self) -> None:
         made = {"image": self.image, "name": f"gate-proc-{self.tag}"}

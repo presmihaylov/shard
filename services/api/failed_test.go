@@ -36,7 +36,7 @@ func TestEveryVerbButGetAndRmIs409OnAFailedSandbox(t *testing.T) {
 	subst := strings.NewReplacer("{id}", failed.ID, "{exec}", "e1", "{name}", "n1", "{host_port}", "8080")
 	walked := 0
 	for _, route := range api.Routes() {
-		if !strings.Contains(route.Pattern, "{id}") || getAndRm[route.Method+" "+route.Pattern] {
+		if !strings.HasPrefix(route.Pattern, "/v0/sandboxes/{id}") || getAndRm[route.Method+" "+route.Pattern] {
 			continue
 		}
 		walked++
