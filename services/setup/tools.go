@@ -77,8 +77,8 @@ func (d *download) deb() bool { return strings.HasSuffix(d.URL, ".deb") }
 // The pins, one per GOARCH: bump each one with its sha256 from the release page, never by name alone.
 var (
 	gvisorRelease = map[string]*download{
-		"amd64": gvisorDownload("x86_64", "1f2a732d12072eda6b8a64eccf9829fe9f4a1893d3292a7e8005a82089811d8d"),
-		"arm64": gvisorDownload("aarch64", "fc23acbf56a98f9e95267eec431870cff9354dca7e0620da48749f881eed85b6"),
+		"amd64": gvisorDownload("x86_64", "e4423520273a343a3ad51b3147036999553facaec9a06fdf1039282d868b6496"),
+		"arm64": gvisorDownload("aarch64", "10e4a3cc4433f6b9877cb3753d9ef696929f0a6dc4060ee04d3fb8dbf1471b09"),
 	}
 	firecrackerRelease = map[string]*download{
 		"amd64": firecrackerDownload("x86_64", "06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558"),
@@ -93,16 +93,18 @@ var (
 func gvisorDownload(arch, sha256 string) *download {
 	return &download{
 		Title:  "runsc",
-		URL:    "https://storage.googleapis.com/gvisor/releases/release/20260928.0/" + arch + "/gvisor.tar.zstd",
+		URL:    "https://storage.googleapis.com/gvisor/releases/release/20261222.0/" + arch + "/gvisor.tar.zstd",
 		SHA256: sha256,
 		// runsc execs its sidecars from gvisor-bin beside itself, so they move together; the containerd shim is for containerd only.
 		Files: map[string]string{
 			"runsc":                              "/usr/local/bin/runsc",
 			"gvisor-bin/checkpointgofer":         "/usr/local/bin/gvisor-bin/checkpointgofer",
+			"gvisor-bin/gvisor-proc-umounter":    "/usr/local/bin/gvisor-bin/gvisor-proc-umounter",
 			"gvisor-bin/gvisor-sentry-prewarmer": "/usr/local/bin/gvisor-bin/gvisor-sentry-prewarmer",
 			"gvisor-bin/gvisor_sentry":           "/usr/local/bin/gvisor-bin/gvisor_sentry",
 			"gvisor-bin/runsc-fd-parking":        "/usr/local/bin/gvisor-bin/runsc-fd-parking",
 			"gvisor-bin/runsc-metric-server":     "/usr/local/bin/gvisor-bin/runsc-metric-server",
+			"gvisor-bin/runsc-netgofer":          "/usr/local/bin/gvisor-bin/runsc-netgofer",
 		},
 	}
 }
