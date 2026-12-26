@@ -686,6 +686,12 @@ sandbox. On gVisor, Firecracker and vz the guest's own shard-init does it, and a
 since before an upgrade still has the old one. `CanHangUp` finds that out, and ssh refuses every command
 there until the sandbox has been stopped and started. Port forwards work at once.
 
+When an ssh client's reader leaves, as in `ssh ... | head -1`, the command's next write to stdout fails with
+a broken pipe, and the command keeps its place among the sandbox's until it ends. On Firecracker and vz the
+guest's shard-init breaks its own end of the pipe. On runc and Sysbox the runtime's exec also passes SIGPIPE
+to the command itself, so a shell around the writer ends too. On gVisor the write fails without a SIGPIPE,
+so a program that ignores write errors runs until its client disconnects.
+
 `ExecSpec` carries `*os.File` instead of `io.Reader`, because a TTY is one pty replica that the
 caller allocates on the host, and a pipe cannot be one.
 

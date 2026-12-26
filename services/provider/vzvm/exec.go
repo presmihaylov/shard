@@ -41,13 +41,20 @@ func (p *Provider) Exec(ctx context.Context, id string, spec models.ExecSpec) (m
 		m.admit.RLock()
 		defer m.admit.RUnlock()
 		if verb := m.holder.Load(); verb != nil {
-			refused = holdRefusal(id, *verb)
+			held := holdRefusal(id, *verb)
+			if conn == nil {
+				refused = held
+			}
 
-			return nil, refused
+			return nil, held
 		}
 		opened, err := m.dial(ctx, port)
 		if err != nil {
 			return nil, err
+		}
+		// A later connection only breaks this exec's output, under a bound of its own.
+		if conn != nil {
+			return opened, nil
 		}
 		conn = opened
 		m.openExec(opened)

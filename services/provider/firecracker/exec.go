@@ -39,6 +39,10 @@ func (p *Provider) Exec(ctx context.Context, id string, spec models.ExecSpec) (m
 		if err != nil {
 			return nil, err
 		}
+		// A later connection only breaks this exec's output, under a bound of its own.
+		if conn != nil {
+			return opened, nil
+		}
 		conn = opened
 		m.openExec(opened)
 

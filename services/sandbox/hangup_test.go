@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -214,16 +215,18 @@ func forgotten(t *testing.T, svc *sandbox.Service, execID string) {
 	}
 }
 
-// The guest writes into the pipe itself or through its provider, and either way the exec ends as a broken pipe ends one.
+// The write end the provider got meets a broken pipe, and the exec ends as its command does.
 func TestABrokenOutputFailsTheNextWrite(t *testing.T) {
 	svc, l := newService(t, &recorder{}, running())
 	broken := make(chan struct{})
 	l.provider.serve = func(spec models.ExecSpec) (models.ExitStatus, error) {
 		spec.Report(4242)
 		<-broken
-		_, err := spec.Stdout.WriteString("more")
+		if _, err := spec.Stdout.WriteString("more"); !errors.Is(err, syscall.EPIPE) {
+			return models.ExitStatus{}, fmt.Errorf("the write after the break gave %w, want a broken pipe", err)
+		}
 
-		return models.ExitStatus{}, err
+		return models.ExitStatus{Code: 141}, nil
 	}
 	exec := sshExec(t, svc)
 

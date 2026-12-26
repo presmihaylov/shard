@@ -40,6 +40,9 @@ type transport struct {
 	// sinks hold each process's output for its logs connection, under sinksMu.
 	sinks   map[string]*logSink
 	sinksMu sync.Mutex
+	// stdouts holds the read end of each running exec's stdout by the exec's ID, under stdoutsMu.
+	stdouts   map[string]*os.File
+	stdoutsMu sync.Mutex
 	// ending counts the ends still waiting for their output's ack, which the power off waits for.
 	ending sync.WaitGroup
 	// ends are where the sink of a name let go of stopped, so a later process of that name goes on from there and a host's cursor never skips its output.
@@ -99,7 +102,7 @@ func serveTransport(name string, boot guestBoot) error {
 		listeners = append(listeners, r)
 	}
 
-	t := &transport{shown: map[string]models.ProcessReport{}, attached: make(chan struct{}, 1), sinks: map[string]*logSink{}, ends: map[string]uint64{}, bound: bound, root: root, swap: boot.SwapMiB > 0}
+	t := &transport{shown: map[string]models.ProcessReport{}, attached: make(chan struct{}, 1), sinks: map[string]*logSink{}, ends: map[string]uint64{}, stdouts: map[string]*os.File{}, bound: bound, root: root, swap: boot.SwapMiB > 0}
 	t.g = newGuest(t)
 	t.g.bound = bound
 	// Only a VM has the bound and a crng of its own; a test on a Linux host runs unconfined and would read its own cgroup.

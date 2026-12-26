@@ -44,6 +44,9 @@ var startTimeout = requestTimeout
 // cancelBudget bounds the cancel frame of an exec, so a guest that stopped reading never holds the close.
 const cancelBudget = time.Second
 
+// breakBudget bounds the whole break of an exec's output, whose stream waits meanwhile.
+const breakBudget = 10 * time.Second
+
 // Control is the host end of the control connection. A request waits for the guest's answer; the events between them queue for Next.
 type Control struct {
 	conn net.Conn
@@ -345,6 +348,7 @@ func Exec(ctx context.Context, dial Dialer, id string, header ExecHeader, spec m
 			return models.ExitStatus{}, fmt.Errorf("exec %q: relay the terminal: %w", header.Argv[0], err)
 		}
 	}
+	header.ID = rand.Text()
 	conn, err := dial(ctx, ExecPort)
 	if err != nil {
 		return models.ExitStatus{}, fmt.Errorf("open an exec connection: %w", err)
@@ -368,7 +372,8 @@ func Exec(ctx context.Context, dial Dialer, id string, header ExecHeader, spec m
 	go func() { fed <- feedStdin(conn, &writes, spec.Stdin, unread) }()
 	go feedResizes(ctx, conn, &writes, spec.Resizes)
 
-	exit, err := readExec(ctx, conn, id, spec)
+	breakIt := func() error { return breakOutput(ctx, dial, header.ID) }
+	exit, err := readExec(ctx, conn, id, spec, breakIt)
 	// The guest can report the killed command's exit before the cancel hangs up, and that exec was still cancelled.
 	if err == nil {
 		err = ctx.Err()
@@ -496,8 +501,45 @@ func feedResizes(ctx context.Context, conn net.Conn, writes *sync.Mutex, resizes
 	}
 }
 
+// breakOutput has the guest close its end of the exec's stdout, so the command's next write there is a broken pipe.
+// It takes a connection of its own, since input the command never reads can hold up the exec's.
+func breakOutput(ctx context.Context, dial Dialer, exec string) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, breakBudget)
+	defer cancel()
+	conn, err := dial(ctx, ExecPort)
+	if err != nil {
+		return fmt.Errorf("open a connection to break the exec's output: %w", err)
+	}
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return fmt.Errorf("bound the break of the exec's output: %w", err)
+	}
+	if err := WriteMessage(conn, ExecHeader{Unread: exec}); err != nil {
+		return fmt.Errorf("break the exec's output: %w", err)
+	}
+	stream, payload, err := ReadFrame(conn)
+	if err != nil {
+		return fmt.Errorf("break the exec's output: %w", err)
+	}
+	if stream != StreamExit {
+		return fmt.Errorf("break the exec's output: the guest answered with a frame of stream %d", stream)
+	}
+	var answer ExitFrame
+	if err := DecodeFrame(payload, &answer); err != nil {
+		return err
+	}
+	if answer.Error != "" {
+		return fmt.Errorf("break the exec's output: %s", answer.Error)
+	}
+
+	return nil
+}
+
 // readExec takes the guest's frames until the exit one; the output files get their bytes as they come.
-func readExec(ctx context.Context, conn net.Conn, id string, spec models.ExecSpec) (models.ExitStatus, error) {
+// A stdout nobody reads any more is broken in the guest too, and the command runs on until it ends by itself.
+func readExec(ctx context.Context, conn net.Conn, id string, spec models.ExecSpec, breakOutput func() error) (models.ExitStatus, error) {
 	r := bufio.NewReader(conn)
 	for first := true; ; first = false {
 		stream, payload, err := ReadFrame(r)
@@ -530,7 +572,12 @@ func readExec(ctx context.Context, conn net.Conn, id string, spec models.ExecSpe
 				spec.Report(started.PID)
 			}
 		case StreamStdout:
-			if err := writeTo(spec.Stdout, payload); err != nil {
+			err := writeTo(spec.Stdout, payload)
+			if errors.Is(err, syscall.EPIPE) {
+				spec.Stdout = nil
+				err = breakOutput()
+			}
+			if err != nil {
 				return models.ExitStatus{}, err
 			}
 		case StreamStderr:

@@ -1062,10 +1062,6 @@ func (s *Service) runPipes(ctx context.Context, id string, session *execSession,
 	spec.Stderr = errOut
 
 	exit, execErr := s.cfg.Provider.Exec(ctx, id, spec)
-	// A guest's output is relayed by the provider, which meets the broken pipe itself and ends the command for it.
-	if errors.Is(execErr, syscall.EPIPE) && drainOut.broken.Load() {
-		exit, execErr = models.ExitStatus{Code: 128 + int(syscall.SIGPIPE)}, nil
-	}
 	execErr = s.refusedByPause(id, session, execErr)
 	execErr = s.endedUnderExec(id, session, execErr)
 
@@ -1408,8 +1404,6 @@ func (s *Service) BreakExecOutput(ctx context.Context, ref, execID string) error
 	if _, err := session.waitPID(ctx); err != nil {
 		return err
 	}
-
-	session.stdout.broken.Store(true)
 
 	return session.stdout.cut()
 }
@@ -2036,8 +2030,6 @@ type pipeDrain struct {
 	done   chan error
 	once   sync.Once
 	err    error
-	// broken says the client's reader left, so the cut is no fault of the exec's.
-	broken atomic.Bool
 }
 
 func (d *pipeDrain) cut() error {

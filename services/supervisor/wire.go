@@ -189,6 +189,10 @@ type ExecHeader struct {
 	TTY  bool   `json:"tty,omitempty"`
 	Rows uint16 `json:"rows,omitempty"`
 	Cols uint16 `json:"cols,omitempty"`
+	// ID names the exec for a later Unread.
+	ID string `json:"id,omitempty"`
+	// Unread, with no argv, asks the guest to close its end of the stdout of the exec with that ID, and an older guest refuses it.
+	Unread string `json:"unread,omitempty"`
 }
 
 // The streams an exec frame carries in its first byte, the API's numbers; the host sends stdin, its close, resize and cancel.
