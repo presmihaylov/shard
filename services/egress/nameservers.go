@@ -49,15 +49,22 @@ func (r nameserverResolver) LookupNetIP(ctx context.Context, network, host strin
 }
 
 func (r nameserverResolver) ask(ctx context.Context, nameserver netip.AddrPort, network, host string) ([]netip.Addr, error) {
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	budget, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 
 	// Go's resolver names a server of the host's own resolv.conf here, so every dial goes to this nameserver instead.
 	resolver := net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var dialer net.Dialer
 
-		return dialer.DialContext(ctx, network, nameserver.String())
+		conn, err := dialer.DialContext(ctx, network, nameserver.String())
+		if err != nil {
+			return nil, err
+		}
+		// The resolver returns when the budget ends, but its lookup goes on in the background and would hold the socket for seconds more.
+		context.AfterFunc(budget, func() { _ = conn.Close() })
+
+		return conn, nil
 	}}
 
-	return resolver.LookupNetIP(ctx, network, host)
+	return resolver.LookupNetIP(budget, network, host)
 }
