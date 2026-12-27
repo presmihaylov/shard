@@ -612,22 +612,15 @@ func TestARedirectedGuestReusesASourcePortForAnotherAddress(t *testing.T) {
 	}
 }
 
-// A SYN resent after its guest became redirected keeps the tuple's first NAT answer, and the forwarder refuses it rather than dial past the listener.
-func TestAFlowThatMissedTheRedirectIsDropped(t *testing.T) {
+// A SYN refused before its guest is redirected leaves nothing in connection tracking, so the resent one takes the redirect. Nothing reaches a host before that.
+func TestARefusedSYNTakesTheRedirectOnceItsGuestIsRedirected(t *testing.T) {
 	target, taken := echoTCP(t)
-	var redirected, allow atomic.Bool
-	verdict := func() Verdict {
-		if allow.Load() {
-			return allowed
-		}
-
-		return denied
-	}
-	host, drops, accepted := redirecting(t, func(netip.Addr) bool { return redirected.Load() }, verdict, target)
+	var redirected atomic.Bool
+	host, drops, accepted := redirecting(t, func(netip.Addr) bool { return redirected.Load() }, func() Verdict { return denied }, target)
 	guest := attach(t, host, guestA)
 
 	dialed := make(chan error, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	go func() {
 		conn, err := guest.dialTCP(ctx, netip.AddrPortFrom(remote.Addr(), 443))
@@ -636,39 +629,37 @@ func TestAFlowThatMissedTheRedirectIsDropped(t *testing.T) {
 		}
 		dialed <- err
 	}()
-	rules := func() string {
+	// Two refusals, so a resent SYN is refused as the first one was.
+	for range 2 {
 		select {
 		case got := <-drops:
-			return got.Rule
+			if got.Rule != denied.Rule {
+				t.Fatalf("the SYN was dropped as %q, want %q", got.Rule, denied.Rule)
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("no drop reported")
 		}
+	}
+	select {
+	case <-accepted:
+		t.Fatal("the listener took a flow of a guest not yet redirected")
+	case err := <-dialed:
+		t.Fatalf("the dial ended before the guest was redirected: %v", err)
+	default:
+	}
 
-		return ""
-	}
-	if got := rules(); got != denied.Rule {
-		t.Fatalf("the first SYN was dropped as %q, want %q", got, denied.Rule)
-	}
 	redirected.Store(true)
-	allow.Store(true)
-	// A slow runner can resend before the flip, and that SYN is still denied.
-	for got := rules(); got != RuleRedirect; got = rules() {
-		if got != denied.Rule {
-			t.Fatalf("the resent SYN was dropped as %q, want %q", got, RuleRedirect)
-		}
-	}
-	cancel()
-	if err := <-dialed; err == nil {
-		t.Error("a flow that missed the redirect connected")
-	}
-	if n := taken.Load(); n != 0 {
-		t.Errorf("the host dialed %d flows past the listener", n)
+	if err := <-dialed; err != nil {
+		t.Fatalf("the resent SYN did not connect: %v", err)
 	}
 	select {
 	case server := <-accepted:
-		server.Close()
-		t.Error("the listener took a flow whose first SYN missed the redirect")
-	default:
+		defer server.Close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the listener never took the flow")
+	}
+	if n := taken.Load(); n != 0 {
+		t.Errorf("the host dialed %d flows past the listener", n)
 	}
 }
 

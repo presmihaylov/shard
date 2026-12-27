@@ -62,6 +62,14 @@ func (l *Link) judge(frame []byte) (Drop, bool) {
 	}
 	// A served port off the address stays closed here: the listener binds the port alone and would take the flow before the judge.
 	if !onAddress && s.forwardable(proto, port) {
+		// Connection tracking keeps a tuple's first NAT answer, so a refused SYN must not reach it: the resent one would miss a redirect that began meanwhile.
+		if _, ok := s.cfg.Redirects[port]; ok && opens(ip) {
+			flow := Flow{Guest: l.guest, Protocol: "tcp", Destination: netip.AddrPortFrom(netip.AddrFrom4(ip.DestinationAddress().As4()), port)}
+			if v := s.cfg.Judge(flow); !v.Allow {
+				return flow.judged(v), false
+			}
+		}
+
 		return Drop{}, true
 	}
 
@@ -126,6 +134,11 @@ func transportPort(ip header.IPv4) uint16 {
 	}
 
 	return 0
+}
+
+// opens says a frame whose transportPort is known is the SYN of a new TCP flow.
+func opens(ip header.IPv4) bool {
+	return ip.TransportProtocol() == header.TCPProtocolNumber && header.TCP(ip[ip.HeaderLength():]).Flags()&(header.TCPFlagSyn|header.TCPFlagAck) == header.TCPFlagSyn
 }
 
 func protocolName(proto tcpip.TransportProtocolNumber) string {
