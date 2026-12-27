@@ -188,11 +188,11 @@ The proxy listens on the bridge gateway, on port `30080` for HTTP and `30443` fo
 
 ## Names resolve on the host
 
-When the host applies the rules, it resolves each name rule to its IPv4 addresses through the same nameservers as the resolver. A sandbox that answers its own lookups cannot change this. `policy create` refuses a name that does not resolve, and an apply skips the policy of a `failed` sandbox, which never runs.
+`policy create` looks up each name in the policy through the same nameservers as the resolver, and refuses the policy when a name has no IPv4 address, so a typo is never stored. It does not look up a wildcard or a `suffix:` rule.
 
-When a name stops resolving, only the sandboxes whose policy names it are held. Creating or starting such a sandbox fails, and a running one keeps its last rules as long as its policy and the daemon stay the same. Otherwise it gets closed rules: web traffic goes to the proxy, DNS goes to the resolver, and the rest is dropped. Every other sandbox carries on. The daemon log names each held sandbox and the name.
+After that, shard needs no lookup to apply the rules, so a start of a sandbox or of the daemon does not wait for a nameserver. The proxy resolves the name of each request when it arrives. On other ports the host matches a name through the sandbox's own lookups, which only shard's resolver answers. A sandbox that answers its own lookups cannot change either.
 
-A held sandbox comes back at the next apply after the name resolves. An apply happens on a create, start, resume, fork or remove of any sandbox, a secret grant or ungrant, or a policy change, and on a daemon restart. shard does not retry on a timer.
+When a name stops resolving, only the requests to that name fail. Every sandbox still starts, and every other rule of the policy stays in force.
 
 ## Every decision is logged
 
