@@ -386,14 +386,23 @@ func (ln listener) Accept() (net.Conn, error) {
 			// A server type-asserts an accept error to net.Error, so it goes on as the stack made it.
 			return nil, err
 		}
-		flow, stale, err := ln.stack.stale(conn)
+		local, remote := conn.LocalAddr(), conn.RemoteAddr()
+		// A guest that reset the connection while it waited here left it no remote address, and nobody to serve.
+		if local == nil || remote == nil {
+			if err := conn.Close(); err != nil {
+				return nil, fmt.Errorf("close a connection reset before its accept: %w", err)
+			}
+
+			continue
+		}
+		flow, stale, err := ln.stack.stale(local, remote)
 		if err != nil {
 			return nil, errors.Join(err, conn.Close())
 		}
 		l := ln.stack.linkOf(flow.Guest)
 		// What the listener serves holds a goroutine and an upstream for its life, so it spends the guest's share like a forwarded flow (SHARD-350).
 		if !stale && l != nil && l.admit() {
-			return &admitted{Conn: conn, release: sync.OnceFunc(l.release)}, nil
+			return &admitted{Conn: conn, local: local, remote: remote, release: sync.OnceFunc(l.release)}, nil
 		}
 		rule := RuleLimit
 		if stale {
@@ -408,13 +417,13 @@ func (ln listener) Accept() (net.Conn, error) {
 	}
 }
 
-// stale reads the flow on conn, and whether the NAT table redirected it for a guest it no longer redirects.
-func (s *Stack) stale(conn net.Conn) (Flow, bool, error) {
-	local, err := netip.ParseAddrPort(conn.LocalAddr().String())
+// stale reads the flow between two addresses, and whether the NAT table redirected it for a guest it no longer redirects.
+func (s *Stack) stale(localAddr, remoteAddr net.Addr) (Flow, bool, error) {
+	local, err := netip.ParseAddrPort(localAddr.String())
 	if err != nil {
 		return Flow{}, false, fmt.Errorf("read the local address of an accepted flow: %w", err)
 	}
-	remote, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+	remote, err := netip.ParseAddrPort(remoteAddr.String())
 	if err != nil {
 		return Flow{}, false, fmt.Errorf("read the remote address of an accepted flow: %w", err)
 	}
@@ -435,11 +444,16 @@ func (s *Stack) stale(conn net.Conn) (Flow, bool, error) {
 	return flow, flow.Destination != local && !s.redirected(remote.Addr()), nil
 }
 
-// admitted gives back the share its Accept took, on the first Close.
+// admitted gives back the share its Accept took, on the first Close, and keeps its addresses, which the stack's own connection loses at a reset.
 type admitted struct {
 	net.Conn
-	release func()
+	local, remote net.Addr
+	release       func()
 }
+
+func (c *admitted) LocalAddr() net.Addr { return c.local }
+
+func (c *admitted) RemoteAddr() net.Addr { return c.remote }
 
 func (c *admitted) Close() error {
 	c.release()
