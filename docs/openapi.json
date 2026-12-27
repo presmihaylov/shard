@@ -142,7 +142,7 @@
             "type": "string"
           },
           "stop_grace_seconds": {
-            "description": "How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds. Absent is 30; 0 kills at once.",
+            "description": "How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once.",
             "format": "int64",
             "maximum": 900,
             "minimum": 0,
@@ -1361,7 +1361,7 @@
             "type": "integer"
           },
           "vcpus": {
-            "description": "The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker.",
+            "description": "The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker and up to the framework's limit on vz.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -1994,7 +1994,7 @@
         "additionalProperties": false,
         "properties": {
           "grace_seconds": {
-            "description": "How long this stop gives each process after SIGTERM before the kill, in seconds. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds.",
+            "description": "How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds.",
             "format": "int64",
             "maximum": 900,
             "minimum": 0,

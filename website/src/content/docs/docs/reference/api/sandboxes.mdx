@@ -370,7 +370,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `secret_env` | object | no | The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable. |
 | `secrets` | array of string | no | The names of stored secrets to grant. The sandbox gets a placeholder for each, never the value. |
 | `snapshot` | string | no | The snapshot id or name to create from. A create names exactly one of image and snapshot. |
-| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds. Absent is 30; 0 kills at once. From 0 to 900. |
+| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once. From 0 to 900. |
 | `user` | string | no | The default user for commands. |
 | `workdir` | string | no | The default directory for commands. |
 
@@ -533,7 +533,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `disk_mib` | integer (int64) | no | The disk bound in MiB. Absent or 0 is the snapshot's bound for a create from a snapshot, and 10240 otherwise. From 0 to 16777088. |
 | `memory_mib` | integer (int64) | no | The memory bound in MiB. Absent, a create from a snapshot takes the snapshot's bound. Otherwise absent or 0 is 512 on the firecracker and vz providers, and no bound on gvisor, runc and sysbox. From 0 to 16777216. |
 | `swap_mib` | integer (int64) | no | The swap file in MiB, which the guest makes on its disk and which counts against disk\_mib. Absent is 2048 on the firecracker and vz providers and none on gvisor, runc and sysbox, which refuse any swap but 0. From 0 to 16777088. |
-| `vcpus` | integer (int64) | no | The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker. At least 0. |
+| `vcpus` | integer (int64) | no | The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker and up to the framework's limit on vz. At least 0. |
 
 ### Resources
 
@@ -630,6 +630,6 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `grace_seconds` | integer (int64) | no | How long this stop gives each process after SIGTERM before the kill, in seconds. Absent is the sandbox's own grace, which is 30 unless its create set stop\_grace\_seconds. From 0 to 900. |
+| `grace_seconds` | integer (int64) | no | How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop\_grace\_seconds. From 0 to 900. |
 
 {/* make openapi writes everything above this line. Write by hand below it. */}

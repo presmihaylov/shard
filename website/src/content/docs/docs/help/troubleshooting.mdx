@@ -267,7 +267,7 @@ Setup installs `nft`, so this happens only on a host set up without it. Install 
 <details>
 <summary>Why is a sandbox stopped after a reboot?</summary>
 
-A reboot ends every sandbox process. When the daemon comes back, it starts each sandbox that has a process with the restart policy `always` or `unless-stopped`. A sandbox with no such process stays stopped. `shard list` leaves stopped sandboxes out but says how many there are:
+A reboot ends every sandbox process. When the daemon comes back, it starts each sandbox that has a process with the restart policy `always`. It also starts one that has an `unless-stopped` process, unless you ended that process with `shard kill` or stopped the sandbox yourself. Every other sandbox stays stopped. `shard list` leaves stopped sandboxes out but says how many there are:
 
 ```text
 1 stopped sandbox; shard list --all

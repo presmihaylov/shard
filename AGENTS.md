@@ -169,7 +169,7 @@ make devbox-test     the same, for every package
 `itest` is the loop to use while a ticket is in flight. It installs the two binaries,
 copies the source to `~/shard` on the box, and runs
 `go test -tags integration -count=1 -v $(ITEST_PKG)` as root. `ITEST_PKG` defaults to
-the package the current ticket owns; override it per run:
+the network, gvisor, sysbox and runc packages; override it to run another one:
 
 ```
 make itest ITEST_PKG=./services/image/...

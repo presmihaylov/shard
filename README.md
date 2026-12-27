@@ -200,10 +200,10 @@ Mint an API key on the host, and any machine with that key can drive your sandbo
 Turn on the HTTP API during `shard setup`, then mint a key on the host:
 
 ```sh
-shard tokens mint --name my-agent --duration 24h
+sudo shard tokens mint --signing-key-file /etc/shard/serve.secret --name my-agent --duration 24h
 ```
 
-Its `token` field is the API key. On the machine that runs your code:
+On a Mac, leave out `sudo` and `--signing-key-file`. The `token` field is the API key. On the machine that runs your code:
 
 ```sh
 export SHARD_REMOTE=https://shard.example.com

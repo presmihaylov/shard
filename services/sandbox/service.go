@@ -217,12 +217,12 @@ type CreateRequest struct {
 	// Ports are the host ports forwarded into the sandbox from its first start, as port add would forward them.
 	Ports []models.PortForward `json:"ports,omitempty" doc:"Host ports to forward into the sandbox."`
 	// StopGraceSeconds is how long each stop, rm --force and kill gives a process after SIGTERM; nil is the daemon's 30.
-	StopGraceSeconds *int `json:"stop_grace_seconds,omitempty" minimum:"0" maximum:"900" doc:"How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds. Absent is 30; 0 kills at once."`
+	StopGraceSeconds *int `json:"stop_grace_seconds,omitempty" minimum:"0" maximum:"900" doc:"How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once."`
 }
 
 // StopRequest is how one stop ends the sandbox's processes.
 type StopRequest struct {
-	GraceSeconds *int `json:"grace_seconds,omitempty" minimum:"0" maximum:"900" doc:"How long this stop gives each process after SIGTERM before the kill, in seconds. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds."`
+	GraceSeconds *int `json:"grace_seconds,omitempty" minimum:"0" maximum:"900" doc:"How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds."`
 }
 
 // MaxStopGraceSeconds is models.MaxStopGrace in the seconds the API counts, which the tags above spell as 900.
@@ -249,7 +249,7 @@ func checkGrace(field string, seconds *int) error {
 // ResourceRequest is the bounds a create asks for. A nil memory is an omitted --memory, which a snapshot fills, and 0 is no bound on a container substrate.
 type ResourceRequest struct {
 	MemoryMiB *int64 `json:"memory_mib,omitempty" minimum:"0" maximum:"16777216" doc:"The memory bound in MiB. Absent, a create from a snapshot takes the snapshot's bound. Otherwise absent or 0 is 512 on the firecracker and vz providers, and no bound on gvisor, runc and sysbox."`
-	VCPUs     int    `json:"vcpus" required:"false" minimum:"0" doc:"The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker."`
+	VCPUs     int    `json:"vcpus" required:"false" minimum:"0" doc:"The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker and up to the framework's limit on vz."`
 	DiskMiB   int64  `json:"disk_mib" required:"false" minimum:"0" maximum:"16777088" doc:"The disk bound in MiB. Absent or 0 is the snapshot's bound for a create from a snapshot, and 10240 otherwise."`
 	SwapMiB   *int64 `json:"swap_mib,omitempty" minimum:"0" maximum:"16777088" doc:"The swap file in MiB, which the guest makes on its disk and which counts against disk_mib. Absent is 2048 on the firecracker and vz providers and none on gvisor, runc and sysbox, which refuse any swap but 0."`
 }

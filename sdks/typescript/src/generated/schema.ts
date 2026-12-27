@@ -750,7 +750,7 @@ export interface components {
             secrets?: string[];
             /** @description The snapshot id or name to create from. A create names exactly one of image and snapshot. */
             snapshot?: string;
-            /** @description How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds. Absent is 30; 0 kills at once (int64). */
+            /** @description How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once (int64). */
             stop_grace_seconds?: number;
             /** @description The default user for commands. */
             user?: string;
@@ -1084,7 +1084,7 @@ export interface components {
             memory_mib?: number;
             /** @description The swap file in MiB, which the guest makes on its disk and which counts against disk_mib. Absent is 2048 on the firecracker and vz providers and none on gvisor, runc and sysbox, which refuse any swap but 0 (int64). */
             swap_mib?: number;
-            /** @description The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker (int64). */
+            /** @description The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker and up to the framework's limit on vz (int64). */
             vcpus?: number;
         };
         Resources: {
@@ -1257,7 +1257,7 @@ export interface components {
             snapshots: components["schemas"]["Snapshot"][];
         };
         StopRequest: {
-            /** @description How long this stop gives each process after SIGTERM before the kill, in seconds. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds (int64). */
+            /** @description How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds (int64). */
             grace_seconds?: number;
         };
         TerminalSize: {

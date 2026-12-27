@@ -335,7 +335,7 @@ sandbox.start()
 </TabItem>
 </Tabs>
 
-Processes with the `always` or `unless-stopped` restart policy start again, except those killed.
+Processes with the `always` restart policy start again. So do those with `unless-stopped`, except the ones you killed.
 
 ## sandbox.resize
 
@@ -390,7 +390,7 @@ sandbox.start()
 | `diskMiB` | `disk_mib` | disk limit, which can only grow; 0 is 10240 MiB |
 | `swapMiB` | `swap_mib` | swap file inside the disk limit; 0 is none, and gVisor, runc and Sysbox refuse any other value |
 
-Give at least one. A bound you leave out keeps its value. The disk grows during the call, and the other bounds apply from the next start. A sandbox that is not stopped raises `ConflictError` with the code `sandbox_not_stopped`.
+Give at least one. A bound you leave out keeps its value. The disk grows during the call, and the other bounds apply from the next start. A sandbox that is not stopped raises `ConflictError` with the code `sandbox_live`.
 
 ## sandbox.pause
 

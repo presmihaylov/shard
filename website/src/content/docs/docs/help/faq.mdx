@@ -145,7 +145,7 @@ Sandboxes get IPv4 only. The [egress reference](/docs/security/egress/) has ever
 
 ## Does a sandbox survive a reboot?
 
-Its files do. A reboot ends its processes. When the daemon comes back, it starts each sandbox that has a process with the restart policy `always` or `unless-stopped`, which is the default of `shard run`. A sandbox that you stopped before the reboot stays stopped, unless one of its processes has the policy `always`.
+Its files do. A reboot ends its processes. When the daemon comes back, it starts each sandbox that has a process with the restart policy `always` or `unless-stopped`, which is the default of `shard run`. A process that you ended with `shard kill`, or a sandbox that you stopped before the reboot, comes back only with the policy `always`.
 
 Every other sandbox stays stopped until you run `shard start <name>`.
 

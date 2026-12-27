@@ -110,8 +110,10 @@ You need a server that runs `shard serve`. The daemon itself never serves its AP
 You also need an API key from that server. Mint one on the server:
 
 ```sh
-shard tokens mint --name build-agent --duration 24h
+sudo shard tokens mint --signing-key-file /etc/shard/serve.secret --name build-agent --duration 24h
 ```
+
+That is the key of the service that `shard setup` installs on Linux. On a Mac, or for a `shard serve` that you started by hand without `--signing-key-file`, leave out `sudo` and that flag.
 
 The command prints a JSON record. Its `token` value is the API key.
 
