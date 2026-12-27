@@ -34,24 +34,36 @@ func (s *Stack) dialTCP(ctx context.Context, remote netip.AddrPort) (net.Conn, e
 	return conn, nil
 }
 
-// dialTCPFrom dials from a fixed source port, which a restarted guest can take again.
+// dialTCPFrom dials from a fixed source port, which other connections to other addresses may hold too, as on Linux.
 func (s *Stack) dialTCPFrom(ctx context.Context, port uint16, remote netip.AddrPort) (net.Conn, error) {
-	conn, err := gonet.DialTCPWithBind(ctx, s.stack, tcpip.FullAddress{Port: port}, tcpip.FullAddress{Addr: tcpip.AddrFrom4(remote.Addr().As4()), Port: remote.Port()}, ipv4.ProtocolNumber)
-	if err != nil {
-		return nil, fmt.Errorf("dial %s from port %d: %w", remote, port, err)
-	}
+	return s.dialTCPWith(ctx, remote, func(ep tcpip.Endpoint) tcpip.Error {
+		ep.SocketOptions().SetReusePort(true)
 
-	return conn, nil
+		return ep.Bind(tcpip.FullAddress{Port: port})
+	})
 }
 
 // dialTCPToReset dials a connection whose Close sends a reset, not a FIN.
 func (s *Stack) dialTCPToReset(ctx context.Context, remote netip.AddrPort) (net.Conn, error) {
+	return s.dialTCPWith(ctx, remote, func(ep tcpip.Endpoint) tcpip.Error {
+		ep.SocketOptions().SetLinger(tcpip.LingerOption{Enabled: true})
+
+		return nil
+	})
+}
+
+// dialTCPWith dials from an endpoint that prepare sets up first.
+func (s *Stack) dialTCPWith(ctx context.Context, remote netip.AddrPort, prepare func(tcpip.Endpoint) tcpip.Error) (net.Conn, error) {
 	var wq waiter.Queue
 	ep, err := s.stack.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, &wq)
 	if err != nil {
 		return nil, fmt.Errorf("make an endpoint: %s", err)
 	}
-	ep.SocketOptions().SetLinger(tcpip.LingerOption{Enabled: true})
+	if err := prepare(ep); err != nil {
+		ep.Close()
+
+		return nil, fmt.Errorf("prepare the dial of %s: %s", remote, err)
+	}
 
 	entry, connected := waiter.NewChannelEntry(waiter.WritableEvents)
 	wq.EventRegister(&entry)

@@ -574,6 +574,44 @@ func TestAGuestTheStackDoesNotRedirectReachesTheRedirectedPortDirectly(t *testin
 	}
 }
 
+// A guest may use one source port for two addresses. The redirect makes both one tuple, so the stack takes another port for the second and must still take its SYN.
+func TestARedirectedGuestReusesASourcePortForAnotherAddress(t *testing.T) {
+	host, _, accepted := redirecting(t, func(netip.Addr) bool { return true }, func() Verdict { return allowed }, "")
+	guest := attach(t, host, guestA)
+	const port = 40443
+
+	for _, addr := range []string{"93.184.216.34", "93.184.216.35"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		client, err := guest.dialTCPFrom(ctx, port, netip.AddrPortFrom(netip.MustParseAddr(addr), 443))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		var server net.Conn
+		select {
+		case server = <-accepted:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the listener never took the flow to %s", addr)
+		}
+		defer server.Close()
+		// Each side must reach its own peer, not the other flow of the port.
+		if _, err := server.Write([]byte(addr)); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(addr))
+		if _, err := io.ReadFull(client, got); err != nil || string(got) != addr {
+			t.Fatalf("the flow to %s read %q, %v", addr, got, err)
+		}
+		if guest := netip.MustParseAddrPort(server.RemoteAddr().String()).Addr(); guest != guestA {
+			t.Errorf("the listener saw the flow come from %s, want %s", guest, guestA)
+		}
+	}
+}
+
 // A SYN resent after its guest became redirected keeps the tuple's first NAT answer, and the forwarder refuses it rather than dial past the listener.
 func TestAFlowThatMissedTheRedirectIsDropped(t *testing.T) {
 	target, taken := echoTCP(t)
