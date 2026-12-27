@@ -138,7 +138,7 @@ func (s *Stores) SetPolicy(ctx context.Context, name string, req PolicyRequest) 
 		return PolicyView{}, &RequestError{Err: err}
 	}
 
-	// A stored name that does not resolve fails every apply while a sandbox holds it, other sandboxes' creates included.
+	// Nothing looks the names up again after this, so a typo is refused here or never.
 	if err := s.cfg.Compiler.Compiles(ctx, policy); err != nil {
 		return PolicyView{}, &RequestError{Err: fmt.Errorf("policy %s: %w", name, err)}
 	}

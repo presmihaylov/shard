@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/network"
@@ -36,16 +34,6 @@ type Service struct {
 	gateway netip.Addr
 	local   network.Local
 	floor   network.Floor
-
-	// mu guards good, the last chain each policy sandbox compiled whole, by id; it lives in memory, so a restart forgets it.
-	mu   sync.Mutex
-	good map[string]goodChain
-}
-
-// goodChain is a policy sandbox's last whole chain and the rules it compiled from.
-type goodChain struct {
-	rules []EffectiveRule
-	chain network.Chain
 }
 
 // New wires a compiler over the stores. A nil resolver resolves through the nameservers.
@@ -54,7 +42,7 @@ func New(policies *Store, records Records, gateway netip.Addr, nameservers []net
 		resolver = &net.Resolver{PreferGo: true, Dial: dialNameservers(nameservers)}
 	}
 
-	return &Service{policies: policies, records: records, resolver: resolver, gateway: gateway, good: map[string]goodChain{}}
+	return &Service{policies: policies, records: records, resolver: resolver, gateway: gateway}
 }
 
 // WithFloor opens to the proxy the private ranges the host opened, which a policy rule must still name.
@@ -152,19 +140,20 @@ func Fronted(sb models.Sandbox) bool {
 }
 
 // Chains compiles one chain per fronted sandbox with an address, since a lease outlives a stop; a held sandbox's *network.HeldChains comes with every chain.
+// It asks no nameserver, so a start takes as long with a dead one, however many policies name a host.
 func (s *Service) Chains(ctx context.Context) ([]network.Chain, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// nil log: the daemon tasks already name a bad record, so the compiler just skips it and goes on (SHARD-343).
 	sandboxes, err := sandboxstate.ListReadable(s.records, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	var chains []network.Chain
 	held := map[string]error{}
-	compiled := map[string]bool{}
 	for _, sb := range sandboxes {
 		// A skip would leave a live sandbox no rule can match open, so the compile refuses it (SHARD-565).
 		if Fronted(sb) && sb.State.Live() && !sb.Address.IsValid() {
@@ -187,36 +176,15 @@ func (s *Service) Chains(ctx context.Context) ([]network.Chain, error) {
 			return nil, fmt.Errorf("sandbox %s: %w", sb.ID, err)
 		}
 
-		compiled[sb.ID] = true
-		whole, err := s.compileChain(ctx, chain, effective.Rules)
-		if err == nil {
-			s.good[sb.ID] = goodChain{rules: effective.Rules, chain: whole}
-			chains = append(chains, whole)
+		whole, err := compileChain(chain, effective.Rules)
+		if err != nil {
+			// A chain with no rules is closed: web goes to the proxy, DNS to the resolver, and the rest is dropped.
+			chains = append(chains, chain)
+			held[sb.ID] = fmt.Errorf("policy %s, on a closed chain: %w", sb.Policy, err)
 
 			continue
 		}
-		// A shutdown fails every lookup at once, and that is no reason to hold anyone.
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("sandbox %s policy %s: %w", sb.ID, sb.Policy, err)
-		}
-
-		// Old rules with old addresses could open what the policy now closes, so only an unchanged policy keeps its chain.
-		last, found := s.good[sb.ID]
-		if found && last.chain.Address == chain.Address && reflect.DeepEqual(last.rules, effective.Rules) {
-			chains = append(chains, last.chain)
-			held[sb.ID] = fmt.Errorf("policy %s, on its last good chain: %w", sb.Policy, err)
-
-			continue
-		}
-		// A chain with no rules is closed: web goes to the proxy, DNS to the resolver, and the rest is dropped.
-		chains = append(chains, chain)
-		held[sb.ID] = fmt.Errorf("policy %s, on a closed chain: %w", sb.Policy, err)
-	}
-
-	for id := range s.good {
-		if !compiled[id] {
-			delete(s.good, id)
-		}
+		chains = append(chains, whole)
 	}
 
 	if len(held) != 0 {
@@ -226,10 +194,10 @@ func (s *Service) Chains(ctx context.Context) ([]network.Chain, error) {
 	return chains, nil
 }
 
-// compileChain resolves every rule into the chain, or none: a chain missing one rule may have lost a deny.
-func (s *Service) compileChain(ctx context.Context, chain network.Chain, rules []EffectiveRule) (network.Chain, error) {
+// compileChain puts every rule into the chain, or none: a chain missing one rule may have lost a deny.
+func compileChain(chain network.Chain, rules []EffectiveRule) (network.Chain, error) {
 	for _, rule := range rules {
-		compiled, err := s.compile(ctx, rule)
+		compiled, err := compile(rule)
 		if err != nil {
 			return network.Chain{}, err
 		}
@@ -239,10 +207,17 @@ func (s *Service) compileChain(ctx context.Context, chain network.Chain, rules [
 	return chain, nil
 }
 
-// Compiles resolves every name of the policy the way an apply does, so a policy no apply could take is never stored.
+// Compiles compiles the policy as an apply does, and also looks up every whole name, so a typo never lands in a stored policy.
+// Only a save looks names up: an apply matches a name through the sandbox's own lookups and needs no address.
 func (s *Service) Compiles(ctx context.Context, policy models.Policy) error {
 	for _, rule := range policy.Rules {
-		if _, err := s.compile(ctx, EffectiveRule{Rule: rule}); err != nil {
+		if _, err := compile(EffectiveRule{Rule: rule}); err != nil {
+			return fmt.Errorf("rule %q: %w", FormatRule(rule), err)
+		}
+		if rule.Destination.Kind != models.DestinationDomain || strings.Contains(rule.Destination.Value, "*") {
+			continue
+		}
+		if _, err := s.resolve(ctx, rule.Destination.Value); err != nil {
 			return fmt.Errorf("rule %q: %w", FormatRule(rule), err)
 		}
 	}
@@ -250,7 +225,7 @@ func (s *Service) Compiles(ctx context.Context, policy models.Policy) error {
 	return nil
 }
 
-func (s *Service) compile(ctx context.Context, rule EffectiveRule) (network.Compiled, error) {
+func compile(rule EffectiveRule) (network.Compiled, error) {
 	compiled := network.Compiled{ID: rule.ID, Sum: RuleSum(rule.Rule), Action: rule.Action, Protocol: rule.Protocol, Ports: slices.Clone(rule.Ports)}
 
 	switch rule.Destination.Kind {
@@ -265,13 +240,6 @@ func (s *Service) compile(ctx context.Context, rule EffectiveRule) (network.Comp
 	case models.DestinationDomain:
 		// The chain matches a name through the sandbox's own lookups, never an address the host resolved, which a shared address would open to every name on it.
 		compiled.Host = rule.Destination.Value
-		if strings.Contains(rule.Destination.Value, "*") {
-			break
-		}
-		// A name that does not resolve is still refused, as it always was, so a typo never lands in a policy.
-		if _, err := s.resolve(ctx, rule.Destination.Value); err != nil {
-			return network.Compiled{}, err
-		}
 	case models.DestinationDomainSuffix:
 		compiled.Host, compiled.Suffix = rule.Destination.Value, true
 	default:
@@ -281,7 +249,7 @@ func (s *Service) compile(ctx context.Context, rule EffectiveRule) (network.Comp
 	return compiled, nil
 }
 
-// resolve is done on the host, at apply time, so a guest that answers its own lookups changes nothing.
+// resolve is done on the host, for a save and for the proxy, so a guest that answers its own lookups changes nothing.
 func (s *Service) resolve(ctx context.Context, host string) ([]netip.Prefix, error) {
 	addrs, err := s.resolver.LookupNetIP(ctx, "ip4", host)
 	if err != nil {

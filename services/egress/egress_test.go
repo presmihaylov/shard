@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -810,97 +810,90 @@ func TestChainsKeepAStoppedSandboxesChain(t *testing.T) {
 	}
 }
 
-// A name that does not resolve closes its sandbox's chain and holds no other sandbox (SHARD-335).
-func TestChainsCloseASandboxWhoseNameDoesNotResolve(t *testing.T) {
-	s := newStore(t)
-	if err := s.Set(models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com")}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Set(models.Policy{Name: "closed", Rules: []models.Rule{mustRule(t, models.ActionDeny, "any")}}); err != nil {
-		t.Fatal(err)
-	}
+// countingResolver counts lookups, and fails each one as a dead nameserver does.
+type countingResolver struct{ lookups int }
 
-	records := fakeRecords{
-		{ID: "sandbox1", Policy: "web", Address: netip.MustParsePrefix("10.87.0.2/16")},
-		{ID: "sandbox2", Policy: "closed", Address: netip.MustParsePrefix("10.87.0.3/16")},
-	}
+func (r *countingResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	r.lookups++
 
-	chains, err := New(s, records, gateway, nameservers, fakeResolver{}).Chains(t.Context())
-	held := heldOf(t, err)
-	if len(held.Errs) != 1 || !strings.Contains(err.Error(), "sandbox1") || !strings.Contains(err.Error(), "api.example.com") || !strings.Contains(err.Error(), "closed chain") {
-		t.Errorf("Chains = %v, want sandbox1 on a closed chain, naming the host", err)
-	}
-	if len(chains) != 2 || !chains[0].Policy || chains[0].Rules != nil {
-		t.Fatalf("Chains = %+v, want sandbox1 closed and sandbox2 whole", chains)
-	}
-	if len(chains[1].Rules) == 0 {
-		t.Errorf("sandbox2 compiled to %+v, want its rules", chains[1])
-	}
+	return nil, errors.New("i/o timeout")
 }
 
-// A sandbox whose name stops resolving keeps its last good chain while its policy is unchanged, and gets a closed one once it changes.
-func TestChainsHoldTheLastGoodChainOfAnUnchangedPolicy(t *testing.T) {
+// Every start of the daemon compiles every policy sandbox, so one lookup a name kept the host's rules waiting on a nameserver.
+func TestChainsLookNoNameUp(t *testing.T) {
 	s := newStore(t)
-	if err := s.Set(models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com tcp:443")}}); err != nil {
-		t.Fatal(err)
+	var records fakeRecords
+	for i := range 120 {
+		name := fmt.Sprintf("web%d", i)
+		if err := s.Set(models.Policy{Name: name, Rules: []models.Rule{
+			mustRule(t, models.ActionDeny, fmt.Sprintf("bad%d.example.com tcp:5432", i)),
+			mustRule(t, models.ActionAllow, fmt.Sprintf("api%d.example.com tcp:443,5432", i)),
+			mustRule(t, models.ActionAllow, "*.example.org"),
+			mustRule(t, models.ActionAllow, "suffix:example.net"),
+			mustRule(t, models.ActionDeny, "any"),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, models.Sandbox{
+			ID: fmt.Sprintf("sandbox%d", i), Policy: name, State: models.StateRunning,
+			Address: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 87, 1, byte(i + 1)}), 16),
+		})
 	}
-	records := fakeRecords{{ID: "sandbox1", Policy: "web", Address: netip.MustParsePrefix("10.87.0.2/16")}}
-	resolver := fakeResolver{"api.example.com": {netip.MustParseAddr("93.184.216.34")}}
+
+	resolver := &countingResolver{}
 	svc := New(s, records, gateway, nameservers, resolver)
-
-	good, err := svc.Chains(t.Context())
-	if err != nil || len(good) != 1 || len(good[0].Rules) != 3 {
-		t.Fatalf("Chains = %+v, %v", good, err)
+	// A start compiles more than once: the tables first, then the autostart and the reconcile.
+	for range 3 {
+		chains, err := svc.Chains(t.Context())
+		if err != nil || len(chains) != len(records) {
+			t.Fatalf("Chains = %d chains, %v; want %d and nobody held", len(chains), err, len(records))
+		}
+		for i, chain := range chains {
+			rules := chain.Rules
+			if len(rules) != 7 {
+				t.Fatalf("%s compiled to %+v, want dns udp, dns tcp and its five rules", chain.ID, rules)
+			}
+			if got := rules[2]; got.Action != models.ActionDeny || got.Host != fmt.Sprintf("bad%d.example.com", i) || got.Suffix {
+				t.Errorf("the deny compiled to %+v", got)
+			}
+			if got := rules[3]; got.Action != models.ActionAllow || got.Host != fmt.Sprintf("api%d.example.com", i) || got.Suffix || !slices.Equal(got.Ports, []int{443, 5432}) {
+				t.Errorf("the name compiled to %+v", got)
+			}
+			if got := rules[4]; got.Host != "*.example.org" || got.Suffix {
+				t.Errorf("the wildcard compiled to %+v", got)
+			}
+			if got := rules[5]; got.Host != "example.net" || !got.Suffix {
+				t.Errorf("the suffix compiled to %+v", got)
+			}
+			if got := rules[6]; got.Action != models.ActionDeny || got.Host != "" || len(got.Prefixes) == 0 {
+				t.Errorf("deny any compiled to %+v", got)
+			}
+		}
+	}
+	if resolver.lookups != 0 {
+		t.Errorf("Chains made %d lookups, want none", resolver.lookups)
 	}
 
-	delete(resolver, "api.example.com")
-	chains, err := svc.Chains(t.Context())
-	if heldOf(t, err); !strings.Contains(err.Error(), "last good chain") || !reflect.DeepEqual(chains, good) {
-		t.Errorf("Chains = %+v, %v; want the last good chain", chains, err)
-	}
-
-	if err := s.Set(models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com tcp:80")}}); err != nil {
-		t.Fatal(err)
-	}
-	chains, err = svc.Chains(t.Context())
-	if heldOf(t, err); !strings.Contains(err.Error(), "closed chain") || len(chains) != 1 || chains[0].Rules != nil {
-		t.Errorf("Chains = %+v, %v; want a closed chain once the policy changed", chains, err)
-	}
-
-	resolver["api.example.com"] = []netip.Addr{netip.MustParseAddr("93.184.216.34")}
-	if chains, err := svc.Chains(t.Context()); err != nil || len(chains) != 1 || len(chains[0].Rules) != 3 {
-		t.Errorf("Chains = %+v, %v; want the sandbox whole once the name resolves", chains, err)
+	// The same nameserver still refuses a save, after one lookup.
+	if err := svc.Compiles(t.Context(), models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com")}}); err == nil || resolver.lookups != 1 {
+		t.Errorf("Compiles = %v after %d lookups, want a refusal after one", err, resolver.lookups)
 	}
 }
 
-// A sandbox that left the records forgets its last good chain, so a later one with the same id never inherits it.
-func TestChainsForgetASandboxThatWent(t *testing.T) {
-	s := newStore(t)
-	if err := s.Set(models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com tcp:443")}}); err != nil {
-		t.Fatal(err)
-	}
-	sandbox1 := models.Sandbox{ID: "sandbox1", Policy: "web", Address: netip.MustParsePrefix("10.87.0.2/16")}
-	records := fakeRecords{sandbox1}
-	resolver := fakeResolver{"api.example.com": {netip.MustParseAddr("93.184.216.34")}}
-	svc := New(s, &records, gateway, nameservers, resolver)
-
-	if _, err := svc.Chains(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	records = nil
-	if _, err := svc.Chains(t.Context()); err != nil {
-		t.Fatal(err)
+// A chain missing one rule may have lost a deny, so a rule the host cannot enforce leaves the chain without any.
+func TestCompileChainTakesEveryRuleOrNone(t *testing.T) {
+	rules := []EffectiveRule{
+		{Rule: mustRule(t, models.ActionAllow, "api.example.com")},
+		{Rule: models.Rule{Action: models.ActionDeny, Destination: models.Destination{Kind: "country", Value: "example"}}},
 	}
 
-	records = fakeRecords{sandbox1}
-	delete(resolver, "api.example.com")
-	chains, err := svc.Chains(t.Context())
-	if heldOf(t, err); !strings.Contains(err.Error(), "closed chain") || len(chains) != 1 || chains[0].Rules != nil {
-		t.Errorf("Chains = %+v, %v; want a closed chain, not the forgotten one", chains, err)
+	chain, err := compileChain(network.Chain{ID: "sandbox1", Policy: true}, rules)
+	if err == nil || !strings.Contains(err.Error(), "cannot enforce a country rule") || chain.Rules != nil {
+		t.Errorf("compileChain = %+v, %v; want no rules and the kind it refused", chain, err)
 	}
 }
 
-// A shutdown fails every lookup at once, so it fails the compile whole and holds nobody.
+// A shutdown fails the compile whole and holds nobody.
 func TestChainsFailWholeOnACancelledContext(t *testing.T) {
 	s := newStore(t)
 	if err := s.Set(models.Policy{Name: "web", Rules: []models.Rule{mustRule(t, models.ActionAllow, "api.example.com")}}); err != nil {
@@ -916,18 +909,7 @@ func TestChainsFailWholeOnACancelledContext(t *testing.T) {
 	}
 }
 
-func heldOf(t *testing.T, err error) *network.HeldChains {
-	t.Helper()
-
-	var held *network.HeldChains
-	if !errors.As(err, &held) {
-		t.Fatalf("Chains = %v, want a held compile", err)
-	}
-
-	return held
-}
-
-// A failed create is terminal, so a name of its policy that no longer resolves must not fail every other apply (SHARD-276).
+// A failed create is terminal, and its teardown may have given its address to another sandbox, so it gets no chain (SHARD-276).
 func TestChainsSkipAFailedSandbox(t *testing.T) {
 	s := newStore(t)
 	if err := s.Set(models.Policy{Name: "bad", Rules: []models.Rule{mustRule(t, models.ActionAllow, "gone.example.com")}}); err != nil {

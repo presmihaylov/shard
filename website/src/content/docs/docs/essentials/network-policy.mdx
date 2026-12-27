@@ -341,7 +341,7 @@ A connection that is already open stays open, but its next request through the p
 - **`shard list`** shows each sandbox's policy in its `POLICY` column, or a dash when it has none.
 - **`shard policy show`** leaves out `holders` when no sandbox holds the policy.
 
-A host name in a rule resolves to its addresses each time the host applies the rules: on a create, start, resume, fork or remove of any sandbox, a secret grant or ungrant, or a policy change, and on a daemon restart. To pick up a host's new addresses sooner, store the policy again.
+shard looks up a host name in a rule once, when you store the policy, to refuse a typo. It keeps no address from that lookup, so a host that moves to new addresses needs no change to the policy.
 
 ## Trust an internal certificate authority
 
