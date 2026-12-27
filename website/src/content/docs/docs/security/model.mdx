@@ -186,17 +186,18 @@ A client on another host reaches the daemon through `shard serve`, a separate pr
 Put an HTTPS proxy or a tunnel in front of shard serve before any token crosses a network. Over plain HTTP, the token travels in clear text. `shard serve` logs a line when it starts if its listen address is not loopback.
 </Aside>
 
-- **A bad token never reaches the daemon.** `shard serve` answers `401` to a token that is forged, expired or revoked, before it opens the socket.
+- **A request with a bad token never reaches the daemon.** `shard serve` answers `401` to a token that is forged, expired or revoked. For a [sandbox token](/docs/reference/auth/#sandbox-tokens), it asks the daemon whether the token is valid and forwards nothing until it is.
 - **Scopes limit the routes.** A request outside the token's scopes gets `403`, and so does a create that names a secret, a policy or a port forward the token has no scope for.
 - **A remote create never makes the host pull from a private address.** The daemon refuses every connection the pull makes to loopback, private, link-local and shared address space, after DNS and on every redirect, unless `--private-registry` or `--insecure-registry` names that host. Behind `HTTPS_PROXY` the daemon checks only the proxy's address, and the proxy decides which destinations a pull reaches. `--allowed-registry` narrows remote creates to the registries you name.
-- **A revoke takes effect at once.** The next request with the token gets `401`, and `shard serve` closes its open connections within a second.
+- **A revoke takes effect at once.** The next request with the token gets `401`, and `shard serve` closes the token's open connections within a second. For a sandbox token, that takes about two seconds.
+- **A sandbox token reaches only the sandboxes it names.** It never has a scope that the token which made it lacks.
 - **A token without `--duration` never expires.** Nothing rotates the signing key.
 
 For the scopes, and to mint, list and revoke tokens, see [Authentication](/docs/reference/auth/). To set up `shard serve` and its proxy, see [Mint a token and connect remotely](/docs/essentials/remote-access/).
 
 ## What shard never writes down
 
-- shard never logs a secret value, and never writes one into a state file. A sandbox record names its secrets but never holds their values.
+- shard never logs a secret value, and writes it only to [the secret's own file](/docs/security/secrets/#where-the-value-lives). A sandbox record names its secrets but never holds their values.
 - The proxy logs one line for each request, but never logs a header value.
 - `shard serve` and the CLI never log a token or the signing key. `shard serve` logs the name of the token for each request it lets through.
 - `shard secret list` prints names, destinations and placeholders, but never a value.

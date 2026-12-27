@@ -17,6 +17,205 @@ To upgrade the CLI, run the installer again. To upgrade a host that setup prepar
 
 The `useshards` SDKs for TypeScript and Python have version numbers of their own. Each release below names the SDK version that came with it.
 
+## v0.1.29
+
+27 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.29).
+
+**Fixed**
+
+- On a Mac, a sandbox connection to port 80 or 443 that reuses the source port of an earlier one no longer hangs.
+- On a Mac, a connection that a sandbox opens on port 80 or 443 while the daemon restarts goes through on its next try.
+
+## v0.1.28
+
+27 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.28).
+
+**Fixed**
+
+- A start of a sandbox or of the daemon no longer looks up the names in a policy, so it does not wait for a nameserver. When a name stops resolving, only the requests to that name fail.
+- When a nameserver does not answer within 2 seconds, the proxy and `policy create` ask the next one.
+- A lookup closes its connection to a nameserver when its 2 seconds are over.
+- On a Mac, a connection that is reset before the daemon accepts it no longer stops the daemon.
+
+## v0.1.27
+
+26 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.27).
+
+**New**
+
+- `shard ssh` opens an SSH session into a sandbox. `scp` and port forwarding with `-L` work too. It needs the token scope `ssh`.
+- `POST /v0/tokens` and `DELETE /v0/tokens` make and revoke tokens for named sandboxes. They need the scope `token:write`.
+- A token with every scope (`*`) gains both new scopes.
+
+Stop and start a sandbox from an earlier release before you use `scp` with it. On gVisor, Firecracker and vz, `shard ssh` needs that too.
+
+## v0.1.26
+
+25 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.26).
+
+**Fixed**
+
+- On Linux, the bridge keeps its MAC address when a sandbox goes away, so the connections of the other sandboxes no longer stall for a few seconds.
+- A cancelled `exec` reports the right error.
+- The containerd and netlink modules are up to date.
+
+## v0.1.25
+
+24 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.25).
+
+**New**
+
+- When the host reboots or powers off, `shard-shutdown.service` runs `shard daemon park`, which stops every sandbox cleanly. Each sandbox gets 5 seconds, 32 stop at once, and the whole stop takes at most 90 seconds.
+
+## v0.1.24
+
+24 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.24).
+
+**New**
+
+- After a reboot, the daemon starts several sandboxes at once: one for each CPU, up to 8. `shard daemon --autostart-workers` sets another number.
+
+## v0.1.23
+
+24 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.23).
+
+**New**
+
+- `shard serve` caps open connections at 1024 for each token and 4096 in total. A connection past a cap gets a `429` with the code `connection_limit`.
+- Forwarded ports carry at most 512 connections each and 4096 in total. `--forward-idle-timeout` closes idle ones.
+- Execs, logs and file transfers have caps on how many run at once.
+- `--snapshot-max-total-size` bounds the disk space of all snapshots, 100 GiB by default.
+
+**Fixed**
+
+- A Sysbox sandbox that was running when its host went down gets the owners of its files back. A sandbox that is already broken is repaired by its next stop and start.
+- On Linux, proxy and DNS connections wait while the daemon restarts instead of failing.
+- A policy change also cuts WebSockets and other upgraded connections that the new rules refuse. On a Mac, it cuts every open connection that they refuse.
+- On a Mac, the daemon limits each sandbox to 200,000 network frames a second.
+- The daemon refuses its files and sockets when other users can change them.
+- On a Mac, the log of `shard serve` is capped at 64 MiB, and the log rotation settings ship with the release.
+
+`useshards` 0.1.10 came out with it and reports the `connection_limit` error.
+
+## v0.1.22
+
+24 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.22).
+
+**Breaking**
+
+- A create from a remote client no longer pulls an image from a private address. Name an internal registry with `shard daemon --private-registry`. A create on the daemon host itself is unchanged.
+
+**New**
+
+- `--allowed-registry` limits remote creates to the registries you name.
+- Image pulls have size caps, which the `--image-max-*` flags of the daemon set.
+- `shard serve --trusted-proxy` names the proxy in front of it, so limits apply to each client address. That proxy must send the PROXY protocol header.
+
+**Fixed**
+
+- When a sandbox's rules change, the host cuts the open connections that the new rules refuse.
+- Your own firewall rules stay ahead of shard's. If shard cannot load its tables, the bridge `shard0` stays down until they are back.
+- When a forwarded port stops being public, its open connections end.
+- The host drops traffic from an address that is not on the bridge.
+- The console log of a VM sandbox stays capped while the daemon is down. A sandbox from an earlier release gets this at its next stop and start.
+- A VM sandbox keeps the logs of at most 32 processes on the host.
+- A program cannot forge lines in the daemon log.
+
+`useshards` 0.1.9 came out with it. It adds `maxResponseBytes`, 64 MiB by default, with `ResponseTooLargeError`, and makes directory downloads safer on Windows.
+
+## v0.1.21
+
+23 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.21).
+
+**Fixed**
+
+- Removing a Sysbox sandbox no longer fails with `device or resource busy`.
+
+## v0.1.20
+
+22 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.20).
+
+**New**
+
+- A policy rule with a host name works on any TCP port, not only 80 and 443. It matches the addresses that the sandbox itself looked up.
+
+## v0.1.19
+
+22 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.19).
+
+**Fixed**
+
+- Setup installs Sysbox 0.7.2, which fixes CVE-2026-138002, and shard refuses an older `sysbox-runc`. Run `shard setup` on a Sysbox host to upgrade it.
+- shard is built with containerd 2.4.3, which fixes GO-2026-7007.
+- An image digest that is not sha256 is refused.
+
+## v0.1.18
+
+20 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.18).
+
+**New**
+
+- A sandbox can own secrets of its own, which go away with it. Set them with `shard create --sandbox-secrets` or `shard secret set --sandbox`, or over `/v0/sandboxes/{id}/secrets`.
+
+`useshards` 0.1.8 came out with it and adds `sandboxSecrets` in TypeScript and `sandbox_secrets` in Python.
+
+## v0.1.17
+
+19 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.17).
+
+**Fixed**
+
+- On gVisor, Sysbox and runc, the space of files that a sandbox deletes goes back to the host within seconds. Disks on Firecracker and vz still keep the largest size they reached.
+
+## v0.1.16
+
+18 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.16).
+
+**New**
+
+- `shard resize` changes the memory, vCPU, disk and swap bounds of a stopped sandbox.
+- A secret can be granted under another variable name, or with no variable.
+- A secret with the destination `*` goes to any HTTPS host that the sandbox can reach.
+- The time a sandbox gets to stop can be set for each stop and for each sandbox. It is 30 seconds by default and 15 minutes at most.
+- Setuid binaries such as `sudo` work in a sandbox. A sandbox from an earlier release gets this at its next stop and start.
+- A resume or fork that cannot restore its checkpoint says why, with the code `checkpoint_incompatible`, or `checkpoint_locked_session` on a locked Mac.
+
+**Fixed**
+
+- The host drops every network frame from a sandbox except untagged IPv4 and ARP.
+- When a sandbox rebuilds its certificate bundle, the bundle keeps shard's proxy certificate.
+- shard recognizes the not-found message of gVisor release 20261214.0.
+- shard is built with Go 1.26.12.
+
+`useshards` 0.1.7 came out with it and adds `resize()`, the stop time, the secret variable name and the two checkpoint errors.
+
+## v0.1.15
+
+4 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.15).
+
+**New**
+
+- `shard image load` loads a `docker save` archive, with no registry.
+
+**Fixed**
+
+- shard runs on a host whose kernel lacks the `nft_meta_bridge` module, such as Amazon Linux 2023, and still keeps its sandboxes apart.
+
+## v0.1.14
+
+4 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.14).
+
+**New**
+
+- shard hosts sandboxes on Linux on arm64, and the release has builds for it.
+- `shard daemon --egress-allow-private` opens a private range to the policies that name it.
+- `shard daemon --nameserver` sets the nameservers that sandboxes and policies use.
+
+**Fixed**
+
+- An `exec` no longer fails when Linux 6.12 reports its exit early.
+- A stop records the exit of each process.
+
 ## v0.1.13
 
 31 October 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.13).

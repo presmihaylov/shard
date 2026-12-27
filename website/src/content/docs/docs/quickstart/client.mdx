@@ -150,7 +150,7 @@ For how the CLI and the SDKs reach the daemon, see [Architecture](/docs/concepts
 
 ## Commands that run on the server only
 
-A few commands act on the daemon's own host, so they refuse a remote: `pull`, `image list`, `image remove`, `image prune`, `info`, `daemon status`, `tokens mint`, `tokens list` and `tokens revoke`. Run them on the server.
+A few commands act on the daemon's own host, so they refuse a remote: `pull`, `image list`, `image load`, `image remove`, `image prune`, `info`, `daemon status`, `tokens mint`, `tokens list` and `tokens revoke`. Run them on the server.
 
 You do not need to `pull` before `shard create`. The server fetches a missing image itself.
 

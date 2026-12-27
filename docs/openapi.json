@@ -8,6 +8,7 @@
             "type": "boolean"
           },
           "disk_grow": {
+            "description": "Whether a resize can grow the disk. Older daemons leave it out.",
             "type": "boolean"
           },
           "fork": {
@@ -23,12 +24,14 @@
             "type": "boolean"
           },
           "resize": {
+            "description": "Whether a stopped sandbox's memory, vCPU and swap bounds can change. Older daemons leave it out.",
             "type": "boolean"
           },
           "resume": {
             "type": "boolean"
           },
           "snapshot": {
+            "description": "Whether a stopped sandbox's files can be saved as a snapshot.",
             "type": "boolean"
           },
           "start": {
@@ -38,6 +41,7 @@
             "type": "boolean"
           },
           "swap": {
+            "description": "Whether a sandbox can have a swap file, which only firecracker and vz make.",
             "type": "boolean"
           }
         },
@@ -83,6 +87,7 @@
         "additionalProperties": false,
         "properties": {
           "env": {
+            "description": "Environment variables, each as KEY=VALUE.",
             "items": {
               "type": "string"
             },
@@ -93,12 +98,15 @@
             "type": "string"
           },
           "name": {
+            "description": "A name that works in place of the id.",
             "type": "string"
           },
           "policy": {
+            "description": "The name of the stored network policy to attach.",
             "type": "string"
           },
           "ports": {
+            "description": "Host ports to forward into the sandbox.",
             "items": {
               "$ref": "#/components/schemas/PortForward"
             },
@@ -123,6 +131,7 @@
             "type": "object"
           },
           "secrets": {
+            "description": "The names of stored secrets to grant. The sandbox gets a placeholder for each, never the value.",
             "items": {
               "type": "string"
             },
@@ -133,16 +142,18 @@
             "type": "string"
           },
           "stop_grace_seconds": {
-            "description": "How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once.",
+            "description": "How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds. Absent is 30; 0 kills at once.",
             "format": "int64",
             "maximum": 900,
             "minimum": 0,
             "type": "integer"
           },
           "user": {
+            "description": "The default user for commands.",
             "type": "string"
           },
           "workdir": {
+            "description": "The default directory for commands.",
             "type": "string"
           }
         },
@@ -152,14 +163,14 @@
         "additionalProperties": false,
         "properties": {
           "connect_within_seconds": {
-            "description": "How long the new token opens connections; one already open goes on until the token expires. Absent is as long as the token lasts.",
+            "description": "How long the new token can open connections. An open connection stays until the token expires. Absent is as long as the token lasts.",
             "format": "int64",
             "maximum": 2592000,
             "minimum": 1,
             "type": "integer"
           },
           "expires_in_seconds": {
-            "description": "How long the new token lasts, which ends its open connections too; past this token's own expiry is refused.",
+            "description": "How long the new token lasts, which ends its open connections too. It cannot go past the expiry of the token that makes it.",
             "format": "int64",
             "maximum": 2592000,
             "minimum": 1,
@@ -175,7 +186,7 @@
             "type": "array"
           },
           "scopes": {
-            "description": "The scopes of the new token, each one this token carries; token:write is refused.",
+            "description": "The scopes of the new token. The token that makes it must carry each one, and token:write is refused.",
             "items": {
               "type": "string"
             },
@@ -184,7 +195,7 @@
             "type": "array"
           },
           "single_use": {
-            "description": "Let the token make one request, whatever its answer; an upgrade that request opened goes on until the token expires.",
+            "description": "Let the token make one request, whatever the answer. A connection that request upgraded stays open until the token expires.",
             "type": "boolean"
           }
         },
@@ -211,7 +222,7 @@
             "type": "string"
           },
           "id": {
-            "description": "What revokes the token; it is not a secret.",
+            "description": "The id that revokes the token. It is not a secret.",
             "type": "string"
           },
           "sandboxes": {
@@ -530,6 +541,7 @@
             ]
           },
           "lost_bytes": {
+            "description": "The output bytes the buffer dropped before any client read them.",
             "format": "int64",
             "type": "integer"
           },
@@ -548,6 +560,7 @@
             "type": "string"
           },
           "truncated": {
+            "description": "The output passed the 8 MiB buffer, which dropped its oldest bytes, so a replay is not the whole output.",
             "type": "boolean"
           }
         },
@@ -879,7 +892,7 @@
             "type": "string"
           },
           "stop_grace_seconds": {
-            "description": "How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30.",
+            "description": "How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. A stop can set its own with grace_seconds. Older daemons leave the field out and wait 30.",
             "format": "int64",
             "type": "integer"
           },
@@ -1327,6 +1340,7 @@
         "additionalProperties": false,
         "properties": {
           "disk_mib": {
+            "description": "The disk bound in MiB. Absent or 0 is the snapshot's bound for a create from a snapshot, and 10240 otherwise.",
             "format": "int64",
             "maximum": 16777088,
             "minimum": 0,
@@ -1347,6 +1361,7 @@
             "type": "integer"
           },
           "vcpus": {
+            "description": "The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -1595,7 +1610,7 @@
             "type": "string"
           },
           "stop_grace_seconds": {
-            "description": "How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30.",
+            "description": "How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. A stop can set its own with grace_seconds. Older daemons leave the field out and wait 30.",
             "format": "int64",
             "type": "integer"
           },
@@ -1979,7 +1994,7 @@
         "additionalProperties": false,
         "properties": {
           "grace_seconds": {
-            "description": "How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds.",
+            "description": "How long this stop gives each process after SIGTERM before the kill, in seconds. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds.",
             "format": "int64",
             "maximum": 900,
             "minimum": 0,
@@ -2132,10 +2147,12 @@
         "operationId": "remove-policy",
         "parameters": [
           {
+            "description": "The policy name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The policy name.",
               "type": "string"
             }
           }
@@ -2166,10 +2183,12 @@
         "operationId": "get-policy",
         "parameters": [
           {
+            "description": "The policy name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The policy name.",
               "type": "string"
             }
           }
@@ -2207,10 +2226,12 @@
         "operationId": "put-policy",
         "parameters": [
           {
+            "description": "The policy name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The policy name.",
               "type": "string"
             }
           }
@@ -2442,10 +2463,12 @@
         "operationId": "remove-sandbox",
         "parameters": [
           {
+            "description": "The sandbox id or name.",
             "in": "path",
             "name": "id",
             "required": true,
             "schema": {
+              "description": "The sandbox id or name.",
               "type": "string"
             }
           },
@@ -2486,10 +2509,12 @@
         "operationId": "get-sandbox",
         "parameters": [
           {
+            "description": "The sandbox id or name.",
             "in": "path",
             "name": "id",
             "required": true,
             "schema": {
+              "description": "The sandbox id or name.",
               "type": "string"
             }
           },
@@ -2684,12 +2709,12 @@
             }
           },
           {
-            "description": "Keep the stream open until the sandbox stops or is removed; a WebSocket upgrade requires follow=true.",
+            "description": "Keep the stream open until the sandbox stops, fails or is removed; a WebSocket upgrade requires follow=true.",
             "explode": false,
             "in": "query",
             "name": "follow",
             "schema": {
-              "description": "Keep the stream open until the sandbox stops or is removed; a WebSocket upgrade requires follow=true.",
+              "description": "Keep the stream open until the sandbox stops, fails or is removed; a WebSocket upgrade requires follow=true.",
               "type": "boolean"
             }
           }
@@ -4355,18 +4380,22 @@
         "operationId": "ungrant-secret",
         "parameters": [
           {
+            "description": "The sandbox id or name.",
             "in": "path",
             "name": "id",
             "required": true,
             "schema": {
+              "description": "The sandbox id or name.",
               "type": "string"
             }
           },
           {
+            "description": "The secret name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The secret name.",
               "type": "string"
             }
           }
@@ -4404,18 +4433,22 @@
         "operationId": "grant-secret",
         "parameters": [
           {
+            "description": "The sandbox id or name.",
             "in": "path",
             "name": "id",
             "required": true,
             "schema": {
+              "description": "The sandbox id or name.",
               "type": "string"
             }
           },
           {
+            "description": "The secret name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The secret name.",
               "type": "string"
             }
           }
@@ -4473,10 +4506,12 @@
             }
           },
           {
+            "description": "The secret name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The secret name.",
               "type": "string"
             }
           }
@@ -4523,7 +4558,7 @@
     },
     "/v0/sandboxes/{id}/ssh": {
       "get": {
-        "description": "One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays and keeps its place among the 16 until it ends, so end it from inside the sandbox. A lost connection hangs up its commands, and a daemon restart leaves them running. A command and the ssh user must be UTF-8. The daemon holds at most 256 KiB of a command's output that the client has not read yet, and then the command waits, for as long as the client is there. Once nothing reads the output at the client, as after a pipe into head, the output is dropped, and a second later its stdout is a broken pipe, which on Sysbox and runc ends the shell around the command too; a command with a terminal is hung up instead. A client that answers nothing at all for 3 minutes is taken as lost.",
+        "description": "One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. By default, ssh takes at most 16 of the 32 execs a sandbox can run at once, which leaves the rest to the exec routes. When a connection ends or is lost, each command it still runs gets a hangup and, five seconds later, a kill. A command that ignores the hangup or left the session, as with nohup, setsid or tmux, keeps running and counts toward the 16 until it ends, so end it from inside the sandbox. A daemon restart leaves the commands running. A command and the ssh user must be UTF-8. The daemon holds at most 256 KiB of output that the client has not read, then the command waits. If the client stops reading the output, as after a pipe into head, the daemon drops the output, and a second later the command gets a broken pipe on stdout. On Sysbox and runc that also ends the shell around the command. A command with a terminal gets a hangup instead of the broken pipe. A client that answers nothing for 3 minutes counts as lost.",
         "operationId": "open-ssh",
         "parameters": [
           {
@@ -4539,7 +4574,7 @@
         ],
         "responses": {
           "101": {
-            "description": "A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start.",
+            "description": "A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token already authorized the connection, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start.",
             "headers": {
               "Shard-SSH-Host-Key": {
                 "description": "The daemon's ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh.",
@@ -4762,10 +4797,12 @@
         "operationId": "remove-secret",
         "parameters": [
           {
+            "description": "The secret name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The secret name.",
               "type": "string"
             }
           },
@@ -4806,10 +4843,12 @@
         "operationId": "put-secret",
         "parameters": [
           {
+            "description": "The secret name.",
             "in": "path",
             "name": "name",
             "required": true,
             "schema": {
+              "description": "The secret name.",
               "type": "string"
             }
           }
@@ -5035,7 +5074,7 @@
     },
     "/v0/tokens": {
       "post": {
-        "description": "The new token never has more than the token that makes it: no other scope, no later expiry. It reaches its sandboxes by id and no host-wide route, so it makes no token either. It ends when it expires, when it is revoked, or when the token that made it expires or is revoked; a removed sandbox stays out of its reach though a later one draws the same id. One token has at most 1024 tokens that can still connect and makes 10 a second, past which the answer is 429 token_limit. The daemon socket itself takes no token, so there the answer is 403.",
+        "description": "The new token cannot carry a scope its parent, the token that makes it, lacks, or expire after it. It reaches its sandboxes by id, never by name, and cannot create tokens. It ends when it expires, when it is revoked, or when its parent expires or is revoked. If one of its sandboxes is removed, it does not reach a later sandbox that gets the same id. A parent can have 1024 tokens that can still connect and can make 10 a second; past either limit the answer is 429 token_limit. The daemon socket takes no token, so there the answer is 403.",
         "operationId": "create-token",
         "requestBody": {
           "content": {
@@ -5079,16 +5118,16 @@
     },
     "/v0/tokens/{id}": {
       "delete": {
-        "description": "Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. Only an answer of 204 or 404 says the token is gone: a daemon that is stuck may leave the call unanswered, so send it again until one comes. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included.",
+        "description": "Ends the token and, within about a second, its open connections. This takes at most 16 seconds when the daemon is slow to answer. Only 204 or 404 means the token is gone, so repeat a call that got no answer. A token can revoke the tokens it made, and a token with the * scope can revoke any token made over the API. Any other id answers 404, including the id of a token made with shard tokens mint.",
         "operationId": "revoke-token",
         "parameters": [
           {
-            "description": "The token id its create answered.",
+            "description": "The token id from the create response.",
             "in": "path",
             "name": "id",
             "required": true,
             "schema": {
-              "description": "The token id its create answered.",
+              "description": "The token id from the create response.",
               "type": "string"
             }
           }

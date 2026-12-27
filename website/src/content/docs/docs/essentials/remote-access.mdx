@@ -117,9 +117,11 @@ Setup then:
 3. Starts the service. It starts at boot after the daemon, stops with it, and starts again with it. API requests fail while the daemon is stopped.
 4. Sends an authenticated request to prove the API works.
 
-- **The address:** `127.0.0.1:7850` by default, which accepts connections only from the host. Pass `--listen` with a VPN address, such as `--listen 100.64.0.5:7850`, to permit direct access through that private network.
-- **The API key:** in `/etc/shard/api-key`, which only root can read. Setup shows the file, never the key. A repeated setup keeps the key, and `--replace-api-key` replaces it, which cuts off every client that uses the old key.
-- **On a Mac:** the key is `/var/lib/shard/auth/api-key`, and the service is the LaunchDaemon `/Library/LaunchDaemons/shard.serve.plist`.
+The API listens on `127.0.0.1:7850` by default, which accepts connections only from the host. To allow direct access through a private network, pass `--listen` with a VPN address, such as `--listen 100.64.0.5:7850`.
+
+The API key is in `/etc/shard/api-key`, which only root can read. Setup shows the path of the file, never the key. Running setup again keeps the key. `--replace-api-key` replaces it and cuts off every client that uses the old one.
+
+On a Mac, the key is in `/var/lib/shard/auth/api-key`, and the service is the LaunchDaemon `/Library/LaunchDaemons/shard.serve.plist`.
 
 Read the key on the server:
 
@@ -137,8 +139,8 @@ ssh -N -L 7850:127.0.0.1:7850 <user>@<server>
 
 For more clients, put a proxy or a tunnel in front of it that gives clients an `https` URL on port 443. The proxy must:
 
-- **Pass WebSocket upgrades through, and not buffer responses.** Otherwise `shard exec`, `shard shell` and `shard logs -f` stall.
-- **Not log the `Authorization` header.** That header carries the token.
+- pass WebSocket upgrades through and not buffer responses, or `shard exec`, `shard shell`, `shard ssh` and `shard logs -f` stall
+- not log the `Authorization` header, which carries the token
 
 <Tabs>
 	<TabItem label="Caddy">
@@ -201,11 +203,20 @@ ExecStart=
 ExecStart=/usr/local/bin/shard --root /var/lib/shard serve --signing-key-file /etc/shard/serve.secret --listen 127.0.0.1:7850 --trusted-proxy 127.0.0.2
 ```
 
-- **Every connection from a trusted address must open with a PROXY header,** and a direct request from that address gets `400`. Caddy connects from `127.0.0.2`, so `curl`, an SSH tunnel and the API check of `shard setup` still connect directly from `127.0.0.1`.
-- **Behind Cloudflare,** Caddy puts the address of Cloudflare's edge in the header unless it trusts Cloudflare's ranges and reads `CF-Connecting-IP`. Set `trusted_proxies` and `client_ip_headers CF-Connecting-IP` in Caddy's global `servers` options.
-- **The Cloudflare Tunnel and Tailscale Serve setups above send no PROXY header.** They pass a request on only once its head is whole, so an idle connection holds none of the 32, but a flood of requests still can. Rate-limit floods at the proxy.
+Every connection from a trusted address must open with a PROXY header, and a direct request from that address gets `400`. Caddy connects from `127.0.0.2` here, so `curl`, an SSH tunnel and the API check of `shard setup` can still connect directly from `127.0.0.1`.
 
-A connection with a valid token leaves that limit, since a `logs -f` or an exec holds one open for long. One token holds at most 1024 open connections, and all tokens together at most 4096, fewer when the file descriptor limit is low. [Sandbox tokens](/docs/reference/auth/#sandbox-tokens) have caps of their own, 128 for one and 1024 together, so they never take a connection from your other tokens. A connection past a cap gets `429 connection_limit`. `--max-connections-per-token` and `--max-connections` on `shard serve` change the caps of the other tokens.
+Behind Cloudflare, Caddy puts the address of Cloudflare's edge in the header unless it trusts Cloudflare's ranges and reads `CF-Connecting-IP`. Set `trusted_proxies` and `client_ip_headers CF-Connecting-IP` in Caddy's global `servers` options.
+
+The Cloudflare Tunnel and Tailscale Serve setups above send no PROXY header. They pass a request on only when its head is complete, so an idle connection holds none of the 32, but a flood of requests still can. Rate-limit floods at the proxy.
+
+A connection stops counting toward the 32 once it sends a valid token. Two other caps apply from then on:
+
+| Tokens | Open connections for one token | Open connections together |
+| --- | --- | --- |
+| Tokens from `shard tokens mint` | 1024 | 4096 |
+| [Sandbox tokens](#give-access-to-one-sandbox) | 128 | 1024 |
+
+The caps are lower when the file descriptor limit is low. A connection past a cap gets `429 connection_limit`. `--max-connections-per-token` and `--max-connections` on `shard serve` change the first row.
 
 ## 4. Mint a token
 
@@ -225,7 +236,9 @@ Setup's own key, `shard-setup`, can do everything and never expires. Mint a narr
 
 The `token` field is the client's API key. Give `shard tokens mint`, `list` and `revoke` the same `--signing-key-file`, so the token lands in the ledger that `shard serve` reads.
 
-Without `--scopes`, a token can do everything, secrets and policies included. Without `--duration`, it never expires. [Authentication](/docs/reference/auth/#scopes) lists the scopes and what each one allows.
+Without `--scopes`, a token can do everything, secrets and policies included. Without `--duration`, it never expires.
+
+The scopes above cover the example on this page. Add `ssh` for a client that uses `shard ssh`, and `token:write` for a service that makes [sandbox tokens](#give-access-to-one-sandbox). [Authentication](/docs/reference/auth/#scopes) lists every scope and what it allows.
 
 ## 5. Connect a client
 
@@ -237,11 +250,65 @@ shard setup --remote https://shard.example.com --save -y
 
 Setup writes the server URL and the key to `~/.config/shard/config.json` by default, and only your user can read the file.
 
-- **To connect without saving anything,** set `SHARD_REMOTE` and `SHARD_API_KEY` instead. The SDKs read the same two variables, or take `remote` and `apiKey` (`remote=` and `api_key=` in Python). They never read the saved connection.
-- **If a private CA signed the server's certificate,** set `SHARD_CA_FILE` to that CA's certificate. shard always verifies the certificate, and has no option to skip it.
-- **An `http` URL works too,** but nothing encrypts the key or the requests. Use it only on localhost or through an encrypted VPN. Each command then prints a warning to stderr.
+To connect without saving anything, set `SHARD_REMOTE` and `SHARD_API_KEY` instead. The SDKs read the same two variables, or take `remote` and `apiKey` (`remote=` and `api_key=` in Python). They never read the saved connection.
+
+If a private CA signed the server's certificate, set `SHARD_CA_FILE` to that CA's certificate. shard always verifies the certificate and has no option to skip the check.
+
+An `http` URL works too, but nothing encrypts the key or the requests, and each command prints a warning to stderr. Use one only on localhost or through an encrypted VPN.
 
 [Environment and config](/docs/reference/config/) describes `SHARD_REMOTE`, `SHARD_API_KEY` and `SHARD_CA_FILE`.
+
+## Connect with ssh
+
+`shard ssh` opens an ssh session in a running sandbox. The image needs no ssh server, and you need no key or password, because the API key authorizes the connection. The token needs the `ssh` scope, which is as powerful as `exec`.
+
+```sh
+# Open a shell as root.
+shard ssh web1
+
+# Run one command. The exit code is ssh's exit code.
+shard ssh web1 -- pg_dump app
+
+# Log in as another user.
+shard ssh --user app web1
+
+# Forward port 9222 on your machine to port 9222 in the sandbox.
+shard ssh web1 -L 9222:localhost:9222
+```
+
+`shard ssh` runs the `ssh` on your `PATH`. Options for ssh go after the sandbox, and a command goes after `--`. `-L` and `-D` reach ports on the sandbox's `127.0.0.1` only. shard refuses agent forwarding, X11 and `-R`.
+
+For `scp`, `rsync` or an editor that connects over ssh, add the output of `shard ssh-config` to your ssh config. Every host that ends in `.shard` then connects to the sandbox of that name:
+
+```sh
+shard ssh-config >> ~/.ssh/config
+scp a.txt web1.shard:/tmp/
+```
+
+The config names the server that `shard` used when it printed it. After you change servers, replace the block with a new one. `rsync` also has to be installed in the sandbox.
+
+When a connection ends, a command it still runs gets a hangup, then a kill five seconds later. A command started with `nohup`, `setsid` or `tmux` keeps running. A sandbox takes 32 ssh connections at once, and the [API reference](/docs/reference/api/exec/) lists the other limits.
+
+## Give access to one sandbox
+
+A token from `shard tokens mint` reaches every sandbox on the server. To give a user or a service access to certain sandboxes only, make a sandbox token over the API. The token that makes it needs the `token:write` scope and every scope it passes on.
+
+This request makes a token that can open one ssh connection to one sandbox within the next minute, and ends that connection after an hour:
+
+```sh
+curl -X POST https://shard.example.com/v0/tokens \
+  -H "Authorization: Bearer $SHARD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"scopes":["ssh"],"sandboxes":["calm-otter-1a2b"],"expires_in_seconds":3600,"connect_within_seconds":60,"single_use":true}'
+```
+
+The `token` field of the answer is an API key like any other, so the client puts it in `SHARD_API_KEY`. The client must name the sandbox by ID, because a name gets `403`:
+
+```sh
+SHARD_REMOTE=https://shard.example.com SHARD_API_KEY=<the token field> \
+  shard ssh calm-otter-1a2b
+```
+
+A sandbox token lasts at most 30 days, and ends early when the token that made it expires or is revoked. The CLI and the SDKs have no call that makes one. [Sandbox tokens](/docs/reference/auth/#sandbox-tokens) covers every field, what such a token cannot do, and how to revoke it.
 
 ## Revoke a token
 
@@ -255,11 +322,11 @@ shard tokens list --signing-key-file /etc/shard/serve.secret
 shard tokens revoke --name laptop --signing-key-file /etc/shard/serve.secret
 ```
 
-`shard serve` refuses a revoked token on the next request, and needs no restart. It also closes any open stream that uses that token, such as `shard exec`, `shard shell` or `shard logs -f`, within a second. The command and its sandbox keep running.
+`shard serve` refuses a revoked token on the next request, and needs no restart. Within a second, it also closes any open stream that uses the token, such as `shard exec`, `shard shell` or `shard logs -f`. The command and its sandbox keep running, except that a command started over ssh ends with its connection.
 
 ## Commands that run on the server only
 
-These commands refuse a remote server: `shard pull`, `shard image list`, `shard image remove`, `shard image prune`, `shard daemon`, `shard daemon status`, `shard info`, `shard serve`, and `shard tokens mint`, `list` and `revoke`. Run them on the server.
+These commands refuse a remote server: `shard pull`, `shard image list`, `shard image remove`, `shard image prune`, `shard image load`, `shard daemon`, `shard daemon status`, `shard daemon park`, `shard info`, `shard serve`, and `shard tokens mint`, `list` and `revoke`. Run them on the server.
 
 On a machine with a saved connection, add `--remote ""` to send one command to this machine's daemon:
 

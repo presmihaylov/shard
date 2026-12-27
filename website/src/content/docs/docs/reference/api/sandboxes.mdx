@@ -1,6 +1,6 @@
 ---
 title: Sandboxes
-description: The routes that create and manage sandboxes, read their output and egress decisions, grant secrets and attach policies.
+description: The routes that create and manage sandboxes, read their egress decisions, manage their secrets and attach policies.
 sidebar:
   order: 2
 ---
@@ -45,7 +45,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `id` | path | string | yes |  |
+| `id` | path | string | yes | The sandbox id or name. |
 | `wait` | query | boolean | no | Wait until a pending create finishes, then answer. |
 
 **Responses**
@@ -120,7 +120,7 @@ A create that names secrets or sets sandbox\_secrets also needs the secret:\* sc
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `id` | path | string | yes |  |
+| `id` | path | string | yes | The sandbox id or name. |
 | `force` | query | boolean | no | Stop the sandbox first if it is running or paused. |
 
 **Responses**
@@ -210,7 +210,7 @@ A create that names secrets or sets sandbox\_secrets also needs the secret:\* sc
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | `id` | path | string | yes | The sandbox id or name. |
-| `follow` | query | boolean | no | Keep the stream open until the sandbox stops or is removed; a WebSocket upgrade requires follow=true. |
+| `follow` | query | boolean | no | Keep the stream open until the sandbox stops, fails or is removed; a WebSocket upgrade requires follow=true. |
 
 **Responses**
 
@@ -247,10 +247,10 @@ A create that names secrets or sets sandbox\_secrets also needs the secret:\* sc
 
 **Parameters**
 
-| Name | In | Type | Required |
-| --- | --- | --- | --- |
-| `id` | path | string | yes |
-| `name` | path | string | yes |
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+| `name` | path | string | yes | The secret name. |
 
 **Request body**
 
@@ -273,7 +273,7 @@ The sandbox owns the secret: its value lives on the host, never in the guest, an
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | `id` | path | string | yes | The sandbox id or name. |
-| `name` | path | string | yes |  |
+| `name` | path | string | yes | The secret name. |
 
 **Request body**
 
@@ -293,10 +293,10 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 
 **Parameters**
 
-| Name | In | Type | Required |
-| --- | --- | --- | --- |
-| `id` | path | string | yes |
-| `name` | path | string | yes |
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+| `name` | path | string | yes | The secret name. |
 
 **Responses**
 
@@ -360,19 +360,19 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `env` | array of string | no |  |
+| `env` | array of string | no | Environment variables, each as KEY=VALUE. |
 | `image` | string | no | The image to create from. A create names exactly one of image and snapshot. |
-| `name` | string | no |  |
-| `policy` | string | no |  |
-| `ports` | array of [PortForward](#portforward) | no |  |
+| `name` | string | no | A name that works in place of the id. |
+| `policy` | string | no | The name of the stored network policy to attach. |
+| `ports` | array of [PortForward](#portforward) | no | Host ports to forward into the sandbox. |
 | `resources` | [ResourceRequest](#resourcerequest) | no |  |
 | `sandbox_secrets` | array of [SandboxSecretSpec](#sandboxsecretspec) | no | Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy. |
 | `secret_env` | object | no | The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable. |
-| `secrets` | array of string | no |  |
+| `secrets` | array of string | no | The names of stored secrets to grant. The sandbox gets a placeholder for each, never the value. |
 | `snapshot` | string | no | The snapshot id or name to create from. A create names exactly one of image and snapshot. |
-| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once. From 0 to 900. |
-| `user` | string | no |  |
-| `workdir` | string | no |  |
+| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds. Absent is 30; 0 kills at once. From 0 to 900. |
+| `user` | string | no | The default user for commands. |
+| `workdir` | string | no | The default directory for commands. |
 
 ### Destination
 
@@ -464,7 +464,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `snapshot` | string | no |  |
 | `started_at` | string (date-time) | no |  |
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
-| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. One stop may name its own grace\_seconds. A daemon from before it leaves it out, and gives 30. |
+| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. A stop can set its own with grace\_seconds. Older daemons leave the field out and wait 30. |
 | `stopped_reason` | string | no |  |
 
 ### OOM
@@ -530,10 +530,10 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `disk_mib` | integer (int64) | no | From 0 to 16777088. |
+| `disk_mib` | integer (int64) | no | The disk bound in MiB. Absent or 0 is the snapshot's bound for a create from a snapshot, and 10240 otherwise. From 0 to 16777088. |
 | `memory_mib` | integer (int64) | no | The memory bound in MiB. Absent, a create from a snapshot takes the snapshot's bound. Otherwise absent or 0 is 512 on the firecracker and vz providers, and no bound on gvisor, runc and sysbox. From 0 to 16777216. |
 | `swap_mib` | integer (int64) | no | The swap file in MiB, which the guest makes on its disk and which counts against disk\_mib. Absent is 2048 on the firecracker and vz providers and none on gvisor, runc and sysbox, which refuse any swap but 0. From 0 to 16777088. |
-| `vcpus` | integer (int64) | no | At least 0. |
+| `vcpus` | integer (int64) | no | The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker. At least 0. |
 
 ### Resources
 
@@ -576,7 +576,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `snapshot` | string | no |  |
 | `started_at` | string (date-time) | no |  |
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
-| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. One stop may name its own grace\_seconds. A daemon from before it leaves it out, and gives 30. |
+| `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. A stop can set its own with grace\_seconds. Older daemons leave the field out and wait 30. |
 | `stopped_reason` | string | no |  |
 
 ### SandboxSecretRequest
@@ -630,6 +630,6 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `grace_seconds` | integer (int64) | no | How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop\_grace\_seconds. From 0 to 900. |
+| `grace_seconds` | integer (int64) | no | How long this stop gives each process after SIGTERM before the kill, in seconds. Absent is the sandbox's own grace, which is 30 unless its create set stop\_grace\_seconds. From 0 to 900. |
 
 {/* make openapi writes everything above this line. Write by hand below it. */}

@@ -114,13 +114,15 @@ A sandbox record stores the digest of the sandbox's image in its `digest` key.
 - **No private addresses for remote creates.** A create that comes through `shard serve` never pulls from a private address: loopback, RFC 1918, link-local such as `169.254.169.254`, `100.64.0.0/10`, unique-local IPv6 or multicast. The daemon checks the address each connection reaches after DNS, so a token server, a redirect or a blob host on a private address fails too, with `refusing <host>, which is on a private address: start shard daemon with --private-registry <host> to allow it`. `--private-registry <host>` opens that host on every port, and `<host>:<port>` opens one port. A host given to `--insecure-registry` is open as well. Behind `HTTPS_PROXY` the proxy is the address the daemon dials, so a proxy on a private address needs `--private-registry <proxy host>`, and from then on the proxy decides what a pull reaches. A create on the server itself, over the socket, pulls from any address.
 - **Allowed registries.** Start the daemon with `--allowed-registry <host>`, repeated, and a remote create may name only images on those registries, cached or not. Any other answers `403` with `a remote create may not pull from <registry>`. `docker.io`, `index.docker.io` and `registry-1.docker.io` are one registry. Without the option, a remote create may name any registry.
 - **Timeouts.** The daemon's `--timeout` limits each download, `30m` by default. A registry request also fails if the registry sends no response headers within 30 seconds.
+- **Size limits.** A pull fails when the image passes a limit: 16 GiB of downloaded layers, 32 GiB unpacked, 8 GiB for one file, or 1,000,000 files. The `--image-max-*` options of `shard daemon` change them.
 - **Access refused.** When the registry refuses access, `shard create` fails with `the registry refused access to <image>; ask the server administrator to check the registry credentials`.
 
 ### Manage images on the server
 
-`shard pull`, `shard image list`, `shard image remove` and `shard image prune` work only on the server, and they refuse `--remote`, `SHARD_REMOTE` and a saved connection. Through `shard serve`, the API refuses the four image routes with `403`.
+`shard pull`, `shard image list`, `shard image load`, `shard image remove` and `shard image prune` work only on the server, and they refuse `--remote`, `SHARD_REMOTE` and a saved connection. Through `shard serve`, the API refuses the five image routes with `403`.
 
 - **`shard image list`** prints the columns `REFERENCE`, `DIGEST`, `SIZE` and `CREATED`, or JSON with `--format json`. An image the server cannot read shows `unreadable` in its `SIZE` and `CREATED` columns.
+- **`shard image load`** loads the images of a `docker save` archive, so you can create sandboxes from them without a registry. It reads standard input, or the file that `--input` names, and prints the reference and digest of each image. Without `--tag`, each image keeps the tags it was saved with. It refuses an image built for another platform.
 - **`shard image remove <image>`** deletes an image. While a sandbox or a snapshot uses it, the remove fails with `409 in_use`, and the error names that sandbox or snapshot and how to remove it. `--force` deletes the image anyway, and a sandbox that still needs it then fails to start, resume or fork, with an error that says to pull the image again.
 - **`shard image prune`** deletes every image that no sandbox or snapshot uses, and prints each reference it deletes. A stopped sandbox still uses its image. If the server cannot read a sandbox record, prune deletes nothing and fails, because that sandbox may need an image.
 
@@ -149,6 +151,8 @@ The command fails when:
 - **The source is not stopped.** A running or paused sandbox fails with `409 sandbox_not_stopped`, because a snapshot copies what a stop keeps. Stop it first.
 - **The name is taken.** Another snapshot already has the name: `409 name_taken`.
 - **The image is gone.** The server no longer holds the source's image, or now holds the source's tag at a different digest: `400`, because no sandbox could start from that snapshot.
+
+- **The snapshots would take too much space.** All snapshots on a server share a budget, 100 GiB by default. A create fails with `400` if the source's full `--disk` bound could pass it. shard never deletes a snapshot to make room, so remove one, or start the daemon with a larger `--snapshot-max-total-size`.
 
 How the copy is made depends on the provider:
 

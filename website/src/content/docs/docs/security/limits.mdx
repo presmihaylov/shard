@@ -106,7 +106,8 @@ For the defaults of each bound on each provider, see [Resource bounds by provide
 - **No IPv6.** A sandbox gets one IPv4 address, and the host drops every IPv6 packet it sends.
 - **A name rule on a port other than 80 and 443 needs the sandbox's own lookup.** It matches only an address the sandbox resolved through shard's resolver, for at most an hour after the answer. A program that dials a fixed address, or keeps an address longer than its TTL, gets no match: write an address rule for it.
 - **A name rule names TCP ports only.** A name rule on UDP is refused.
-- **The log does not record every drop.** A packet dropped by another firewall rule on the server leaves no record. On Linux, the host logs at most 2 drops a second for each rule of a sandbox, with a burst of 10.
+- **The log does not record every drop.** A packet dropped by another firewall rule on the server leaves no record. On Linux, the host logs at most 2 drops a second for each rule of a sandbox, with a burst of 10. On a Mac, that limit is for the whole sandbox.
+- **Forwarded ports have a connection cap.** One forwarded port carries at most 512 connections at once, and all of them together carry 4096.
 - **A client that pins a certificate refuses the proxy.** The proxy reads HTTPS using its own certificate authority. Java, and Rust built with `webpki-roots`, need an extra step to trust it.
 
 For policies and the decision log, see [egress](/docs/security/egress/).
@@ -126,6 +127,7 @@ For how the host guards a secret, see [Secrets](/docs/security/secrets/). To gra
 - **The socket grants every right.** A request on the daemon's unix socket carries no token and no scopes, so anyone who can open the socket controls every sandbox and every secret on the server.
 - **`shard serve` speaks plain HTTP.** Put an HTTPS proxy or a tunnel in front of it before a token crosses a network.
 - **A token stays valid until it expires or you revoke it.** A token minted without `--duration` never expires. Nothing rotates the signing key.
+- **`shard serve` caps open connections.** One token can hold 1024 at once, and all tokens together 4096. Sandbox tokens count apart, with 128 for each token and 1024 together. A connection past a cap gets a `429` with the code `connection_limit`.
 
 For who can reach the socket, see [Who can reach the API](/docs/security/model/#who-can-reach-the-api). For tokens and scopes, see [Authentication](/docs/reference/auth/).
 

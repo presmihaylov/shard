@@ -10,7 +10,7 @@ import * as wire from "./wire.js";
 
 type CreateRequest = components["schemas"]["CreateRequest"];
 
-/** SandboxRef is a sandbox handle, or its id, id prefix or name. */
+/** SandboxRef is a sandbox handle, or its id or name. */
 export type SandboxRef = Sandbox | string;
 
 export interface SandboxList {
@@ -26,7 +26,7 @@ export interface SecretList {
 /** CreateOptions make a sandbox from an image or a snapshot, exactly one of them. */
 export interface CreateOptions {
   image?: string;
-  /** A snapshot id, id prefix or name; the sandbox starts from its files. */
+  /** A snapshot id or name; the sandbox starts from its files. */
   snapshot?: string;
   name?: string;
   /** The environment every command in the sandbox starts with. */
@@ -118,7 +118,7 @@ export class Shard {
     return new Sandbox(this.transport, await this.made(createBody(options)));
   }
 
-  /** get returns a sandbox by id, id prefix or name. */
+  /** get returns a sandbox by id or name. */
   async get(ref: string): Promise<Sandbox> {
     const { data } = await this.transport.api.GET("/v0/sandboxes/{id}", { params: { path: { id: ref } } });
 
@@ -287,7 +287,7 @@ export class Snapshots {
     return rows.map(records.snapshot);
   }
 
-  /** inspect returns a snapshot by id, id prefix or name. */
+  /** inspect returns a snapshot by id or name. */
   async inspect(ref: string): Promise<Snapshot> {
     return records.snapshot((await this.transport.api.GET("/v0/snapshots/{ref}", { params: { path: { ref } } })).data);
   }

@@ -132,7 +132,7 @@ func (h *Handler) putSecret(_ context.Context, in *nameRequest[sandbox.SecretReq
 }
 
 type removeSecretInput struct {
-	Name  string `path:"name"`
+	Name  string `path:"name" doc:"The secret name."`
 	Force bool   `query:"force" doc:"Remove the secret even when a sandbox still has a grant on it."`
 }
 

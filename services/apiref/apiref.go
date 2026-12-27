@@ -33,7 +33,7 @@ type page struct {
 // pages are the sidebar entries in order, so a page's position is its sidebar order and an object lives on the first page that uses it.
 var pages = []page{
 	{"index.mdx", "Overview", "The shard REST API, with how to reach it, its tokens, every route and the error body.", ""},
-	{"sandboxes.mdx", "Sandboxes", "The routes that create and manage sandboxes, read their output and egress decisions, grant secrets and attach policies.", "sandboxes"},
+	{"sandboxes.mdx", "Sandboxes", "The routes that create and manage sandboxes, read their egress decisions, manage their secrets and attach policies.", "sandboxes"},
 	{"files.mdx", "Files", "The routes that copy files and directories into and out of a running sandbox.", "files"},
 	{"exec.mdx", "Exec", "The routes that run a command in a running sandbox, attach to it, signal it and resize its terminal.", "exec"},
 	{"snapshots.mdx", "Snapshots", "The routes that save a stopped sandbox's files as a snapshot and manage snapshots.", "snapshots"},

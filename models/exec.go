@@ -21,7 +21,7 @@ type Exec struct {
 	StartedAt  time.Time   `json:"started_at"`
 	ExitedAt   *time.Time  `json:"exited_at"`
 	// Truncated says the 8 MiB output buffer dropped its oldest bytes, so a replay is not the whole output.
-	Truncated bool `json:"truncated"`
+	Truncated bool `json:"truncated" doc:"The output passed the 8 MiB buffer, which dropped its oldest bytes, so a replay is not the whole output."`
 	// LostBytes counts the output the buffer evicted before any client took it, so a nonzero value is a gap.
-	LostBytes int64 `json:"lost_bytes"`
+	LostBytes int64 `json:"lost_bytes" doc:"The output bytes the buffer dropped before any client read them."`
 }

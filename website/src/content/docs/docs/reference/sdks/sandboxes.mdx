@@ -23,8 +23,8 @@ shard.create(options?: CreateOptions): Promise<Sandbox>
 
 ```python
 shard.create(image=None, *, snapshot=None, name=None, env=None, workdir=None, user=None,
-             secrets=None, secret_env=None, policy=None, memory_mib=None, vcpus=None,
-             disk_mib=None, swap_mib=None, ports=None, stop_grace_seconds=None) -> Sandbox
+             secrets=None, secret_env=None, sandbox_secrets=None, policy=None, memory_mib=None,
+             vcpus=None, disk_mib=None, ports=None, swap_mib=None, stop_grace_seconds=None) -> Sandbox
 ```
 
 </TabItem>
@@ -58,18 +58,19 @@ worker = shard.create("python:3.12", secrets=["API_TOKEN"], policy="api-only")
 | TypeScript | Python | Description |
 | --- | --- | --- |
 | `image` | `image` | image to use, such as `alpine:3.20`; the first positional argument in Python |
-| `snapshot` | `snapshot` | snapshot ID or name to start from instead of an image |
+| `snapshot` | `snapshot` | snapshot to start from instead of an image, by ID or name |
 | `name` | `name` | sandbox name to use instead of its ID |
 | `env` | `env` | environment every command in the sandbox starts with |
 | `workdir` | `workdir` | default directory for commands |
 | `user` | `user` | default user for commands, as a name or uid such as `nobody` or `1000` |
 | `secrets` | `secrets` | names of the stored secrets the sandbox may use |
-| `secretEnv` | `secret_env` | the variable each secret's placeholder goes in, by secret name, when it is not the secret's name |
+| `secretEnv` | `secret_env` | the variable each secret's placeholder goes in, by secret name, when it is not the secret's name; an empty string sets no variable |
+| `sandboxSecrets` | `sandbox_secrets` | secrets that this sandbox owns, as `{ name, value, destinations, placeholder, env, noEnv }` or `SandboxSecret(name, value, destinations=None, placeholder=None, env=None, no_env=False)` |
 | `policy` | `policy` | outbound network policy |
 | `memoryMiB` | `memory_mib` | memory limit; a snapshot's own limit, or else 512 MiB on Firecracker and vz and none on gVisor, runc and Sysbox |
 | `vcpus` | `vcpus` | CPU count; the daemon's default when left out |
 | `diskMiB` | `disk_mib` | disk limit; the daemon's default, or a snapshot's own disk size |
-| `swapMiB` | `swap_mib` | swap file inside the disk limit; 2048 MiB by default on Firecracker and vz |
+| `swapMiB` | `swap_mib` | swap file inside the disk limit; 2048 MiB by default on Firecracker and vz, none on the other providers |
 | `ports` | `ports` | host ports to forward from the first start, as `{ hostPort, guestPort, public }` or `PortForward(host_port, guest_port, public=False)` |
 | `stopGraceSeconds` | `stop_grace_seconds` | seconds every stop, forced remove and kill gives a process to exit before the kill, from 0 to 900; 30 by default |
 
@@ -81,6 +82,8 @@ The sandbox starts with no processes. Use [`sandbox.run`](/docs/reference/sdks/p
 
 Store a secret with [`shard.secrets.set`](/docs/reference/sdks/secrets/#shardsecretsset), then name it in `secrets`. Commands receive `$NAME`, or the variable `secretEnv` names, with a placeholder instead of the secret value. In HTTPS request headers sent to the secret's destinations, the server replaces the placeholder with the value. The value stays outside the sandbox.
 
+A secret in `sandboxSecrets` belongs to the new sandbox alone and is removed with it. To change one later, use [`shard.sandboxSecrets.set`](/docs/reference/sdks/secrets/#shardsandboxsecretsset--sandbox_secretsset).
+
 **Network access**
 
 Without a policy, the sandbox can access the internet but not private networks.
@@ -91,7 +94,7 @@ On Firecracker and vz, a memory limit from 1 to 127 MiB is refused. gVisor, runc
 
 ## shard.get
 
-Find a sandbox by ID, ID prefix or name.
+Find a sandbox by ID or name.
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript">
@@ -226,6 +229,20 @@ print(info.state, info.resources.memory_mib)
 
 `sandbox.info` holds the record that the last call on that handle returned, and `sandbox.id` and `sandbox.name` read from it.
 
+A `SandboxInfo` has these fields. Python uses the same names in snake case, such as `failed_reason`:
+
+| Fields | Description |
+| --- | --- |
+| `id`, `name`, `createdAt`, `startedAt` | the sandbox, and when it was created and last started |
+| `image`, `digest`, `snapshot`, `forkedFrom` | what it was made from |
+| `provider`, `kernel` | the server's provider, and the guest kernel of a microVM |
+| `state` | `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped` or `failed` |
+| `stoppedReason`, `failedReason`, `oom` | why it stopped or failed, and the times the host ended it for its memory |
+| `resources`, `stopGraceSeconds` | its memory, CPU, disk and swap bounds, and its stop grace period |
+| `processes` | the processes `sandbox.run` started |
+| `secrets`, `secretEnv`, `sandboxSecrets` | the names of its granted secrets, their variables, and the names of the secrets it owns |
+| `policy`, `ports` | its network policy and its port forwards |
+
 ## sandbox.stop
 
 Stop the sandbox and preserve its files.
@@ -319,6 +336,61 @@ sandbox.start()
 </Tabs>
 
 Processes with the `always` or `unless-stopped` restart policy start again, except those killed.
+
+## sandbox.resize
+
+Change the memory, CPU, disk or swap bounds of a stopped sandbox.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+sandbox.resize(options: { memoryMiB?: number; vcpus?: number; diskMiB?: number; swapMiB?: number }): Promise<void>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+sandbox.resize(*, memory_mib=None, vcpus=None, disk_mib=None, swap_mib=None) -> None
+```
+
+</TabItem>
+</Tabs>
+
+**Examples**
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+await sandbox.stop();
+await sandbox.resize({ memoryMiB: 1024, diskMiB: 20480 });
+await sandbox.start();
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+sandbox.stop()
+sandbox.resize(memory_mib=1024, disk_mib=20480)
+sandbox.start()
+```
+
+</TabItem>
+</Tabs>
+
+**Options**
+
+| TypeScript | Python | Description |
+| --- | --- | --- |
+| `memoryMiB` | `memory_mib` | memory limit; 0 is 512 MiB on Firecracker and vz, and no limit on gVisor, runc and Sysbox |
+| `vcpus` | `vcpus` | CPU count; 0 is every CPU of the host |
+| `diskMiB` | `disk_mib` | disk limit, which can only grow; 0 is 10240 MiB |
+| `swapMiB` | `swap_mib` | swap file inside the disk limit; 0 is none, and gVisor, runc and Sysbox refuse any other value |
+
+Give at least one. A bound you leave out keeps its value. The disk grows during the call, and the other bounds apply from the next start. A sandbox that is not stopped raises `ConflictError` with the code `sandbox_not_stopped`.
 
 ## sandbox.pause
 

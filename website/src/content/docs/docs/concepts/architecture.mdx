@@ -53,16 +53,16 @@ The daemon runs these background tasks. `shard daemon status` lists them:
 | `firewall` | Every 5 seconds on Linux, puts back the host firewall accepts for the sandbox bridge that a reload of ufw or iptables flushes, and keeps them after the host's own rules. Loads shard's nft tables again when a reload of nftables deleted or changed them, and takes the bridge down while they cannot load. |
 | `processes` | Every second, copies the state, restarts and last exit of each process onto its sandbox's record, which `shard ps` reads. |
 | `ports` | Every second, listens on each host port forwarded into a running sandbox, and closes the rest. Each connection goes to the sandbox through its provider. |
-| `autostart` | Once per daemon start, after the `proxy`, `dns` and `firewall` tasks are up, starts the sandboxes and processes whose restart policy brings them back. |
+| `autostart` | Once per daemon start, after the `proxy`, `dns` and `firewall` tasks are up or 30 seconds have passed, starts the sandboxes and processes whose restart policy brings them back. |
 | `held-log-rotation` | Caps each output log that the runtime writes at about 16 MiB, and keeps one older file. |
 | `disk-trim` | At start and once a minute on gVisor, Sysbox and runc, gives the host back the disk space each sandbox freed. |
-| `log-reopen` | Reopens the daemon's own log file, if `shard daemon --log` names one. |
+| `log-reopen` | Reopens the daemon's own log file, if `shard daemon --log` names one. On a Mac, it also moves the file aside once it passes 64 MiB. |
 
 A failed task restarts after a backoff of up to one minute.
 
 ## A sandbox outlives the daemon
 
-Sandboxes that already run normally survive a daemon restart.
+Sandboxes that already run survive a daemon restart.
 
 A sandbox also outlives its processes. When one exits, the sandbox stays `running`, and `shard ps` shows the exit.
 

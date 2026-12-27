@@ -144,6 +144,8 @@ var (
 	limitsNote     = note{title: "Resource limits", lines: []string{"Use sizes such as 512MiB or 2GiB, and whole numbers for CPUs.", "gVisor, runc and Sysbox refuse any --swap but 0."}}
 	signingKeyNote = para("The default signing key is created automatically on first use.", "A custom signing key file must already exist.")
 	hostOnlyNote   = para("Runs only on the daemon host and refuses --remote, " + client.RemoteEnv + " and a saved connection.")
+	// noRemoteNote is hostOnlyNote for daemon and serve, which App.noRemote checks.
+	noRemoteNote = para("Runs only on the daemon host. It refuses --remote and " + client.RemoteEnv + ", and ignores a saved connection.")
 )
 
 const noPolicyLine = "Without a policy, the sandbox can access the internet but not private networks."
@@ -871,7 +873,7 @@ var helps = map[string]verbHelp{
 				"Once exited execs keep more output than --exec-output-budget, the oldest is dropped as if deleted; one created to be attached keeps its output for a minute or until that attach.",
 				"Output a process the command left behind keeps open is cut 2s after the last byte moved, and stderr says so.",
 			),
-			hostOnlyNote,
+			noRemoteNote,
 		},
 		examples: []string{"shard daemon", "shard daemon --provider gvisor", "shard daemon --egress-allow-private 10.20.0.0/16 --nameserver 10.20.0.2"},
 	},
@@ -960,7 +962,7 @@ var helps = map[string]verbHelp{
 	},
 	"info": {
 		usage:   []string{"info [OPTIONS]"},
-		summary: "show available providers and the default for this host",
+		summary: "show the provider a daemon would use on this host, and why",
 		flags:   []flagHelp{formatTableHelp},
 		notes: []note{
 			para(
@@ -991,7 +993,7 @@ var helps = map[string]verbHelp{
 				"Every connection from a trusted address must open with that header, so a direct request from it gets 400.",
 			),
 			signingKeyNote,
-			hostOnlyNote,
+			noRemoteNote,
 		},
 		examples: []string{"shard serve"},
 	},

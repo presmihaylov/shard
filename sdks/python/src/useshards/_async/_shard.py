@@ -127,7 +127,7 @@ class AsyncShard:
         return AsyncSandbox(self._transport, await self._create(body))
 
     async def get(self, ref: str) -> AsyncSandbox:
-        """Return a sandbox by id, id prefix or name."""
+        """Return a sandbox by id or name."""
         record = await self._transport.answer(
             models.Inspection, lambda: get_sandbox.asyncio_detailed(ref, client=self._transport.api)
         )
@@ -362,7 +362,7 @@ class AsyncSnapshots:
         return [_types.snapshot(record) for record in records]
 
     async def inspect(self, ref: str) -> Snapshot:
-        """Return a snapshot by id, id prefix or name."""
+        """Return a snapshot by id or name."""
         record = await self._transport.answer(
             models.Snapshot, lambda: get_snapshot.asyncio_detailed(ref, client=self._transport.api)
         )

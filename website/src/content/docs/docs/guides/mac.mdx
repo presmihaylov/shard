@@ -37,9 +37,9 @@ Each sandbox is a Linux micro VM with a kernel of its own. shard drives Apple's 
 
 ## What you need
 
-- **Apple silicon and macOS 14 or later.** Setup checks both, and refuses the `vz` provider on any other Mac. Pause, resume and fork use the save and restore API of macOS 14.
-- **`codesign`.** It ships with macOS. The daemon signs its VM helper with it, and setup checks that it is there.
-- **Enough memory.** A VM's memory is real memory on the Mac. Eight sandboxes of 512 MiB use 4 GiB.
+- Apple silicon and macOS 14 or later. Setup checks both, and refuses the `vz` provider on any other Mac. Pause, resume and fork use the save and restore API of macOS 14.
+- `codesign`, which ships with macOS. The daemon signs its VM helper with it, and setup checks that it is there.
+- Enough memory. A VM's memory is real memory on the Mac, so eight sandboxes of 512 MiB use 4 GiB.
 
 An Intel Mac cannot host sandboxes. See [A Mac that cannot host sandboxes](#a-mac-that-cannot-host-sandboxes).
 
@@ -78,7 +78,11 @@ Sandboxes also keep running while the Mac sleeps. To leave nothing running on th
 
 ### The log
 
-At 10 MiB, newsyslog moves `daemon.log` aside and keeps seven old files. Within a second the daemon sees the new `daemon.log` and writes to it. An upgrade replaces an older `/etc/newsyslog.d/shard.conf`, which had root signal the process named in a file under `/var/lib/shard`. If you edited that file, setup first keeps a copy beside it as `shard.conf.bak-<time>`. If the upgrade to this version ran from v0.1.21 or older, run `shard setup` again and choose to check or repair the installation, which replaces the file the same way. newsyslog runs once an hour, so the daemon also caps the log itself. Past 64 MiB, it moves the log to `daemon.log.overflow`, which replaces the previous one, and opens a new `daemon.log`.
+At 10 MiB, newsyslog moves `daemon.log` aside and keeps seven old files. Within a second, the daemon sees the new `daemon.log` and writes to it.
+
+newsyslog runs once an hour, so the daemon also caps the log itself. Past 64 MiB, it moves the log to `daemon.log.overflow`, which replaces the previous one, and opens a new `daemon.log`.
+
+The rotation rule is in `/etc/newsyslog.d/shard.conf`. When you upgrade, or check or repair the installation, `shard setup` replaces a file that differs from the current rule. If you edited the file, setup first keeps a copy beside it as `shard.conf.bak-<time>`. After an upgrade from v0.1.22 or older, run `shard setup` once more and choose to check or repair the installation, so that the file is current.
 
 When launchd runs `shard serve`, its log `/var/log/shard/serve.log` has no newsyslog entry. `shard serve` checks the file once a minute and empties it past 64 MiB, leaving a line that says so.
 
@@ -173,18 +177,39 @@ The SDKs warn that `http` does not encrypt the connection. On `127.0.0.1` the tr
 | `shard port add` | Over the VM's virtual socket, to its `127.0.0.1` | Into the sandbox's network namespace, to its `127.0.0.1` |
 | Docker inside a sandbox | Yes, IPv4 only | No |
 
-- **Memory.** A sandbox past its `--memory` swaps first, 2 GiB unless `--swap` says otherwise. It stops once the swap is full too, its record says why, and the daemon starts it again. See [Resource bounds by provider](/docs/concepts/providers/#resource-bounds-by-provider).
-- **Images.** shard pulls an image and turns it into a disk only once. Each sandbox from that image boots from an APFS clone of the disk, so a second sandbox from the same image costs only a boot.
-- **Network.** A sandbox has no route to the Mac or to the LAN. Its traffic reaches the network through the daemon, and an egress policy works the same as on Linux.
-- **Ports.** `shard port add` still reaches a program inside a sandbox. The daemon listens on the Mac and carries each connection to the VM over its virtual socket, so a forward needs no route into the VM. See [Expose a port of a sandbox](/docs/essentials/expose-a-port/).
+A sandbox past its `--memory` swaps first, into 2 GiB unless `--swap` sets another size. When the swap is full too, the sandbox stops, its record says why, and the daemon starts it again. See [Resource bounds by provider](/docs/concepts/providers/#resource-bounds-by-provider).
+
+shard pulls an image and turns it into a disk only once. Each sandbox from that image boots from an APFS clone of the disk, so a second sandbox from the same image costs only a boot.
+
+A sandbox has no route to the Mac or to the LAN. Its traffic reaches the network through the daemon, and an egress policy works the same as on Linux.
+
+For a port forward, the daemon listens on the Mac and carries each connection to the VM over its virtual socket, so a forward needs no route into the VM. See [Expose a port of a sandbox](/docs/essentials/expose-a-port/).
 
 ## When something fails
 
-- **`provider vz does not support pause on this host; use a server that supports pause`.** The daemon runs on an Intel Mac or on macOS 13. Pause, resume and fork need Apple silicon with macOS 14 or later.
-- **`macOS refuses to restore saved memory while the login session is locked`.** A resume or a fork ran while the Mac's screen was locked, and macOS keeps the key to the saved memory until it is unlocked. A resumed sandbox stays paused: unlock the Mac and run `shard resume` again, or run `shard stop` and `shard start` to boot it from its disk without the saved memory. A forked source runs on and no fork is made: unlock the Mac and run `shard fork` again. When the daemon cannot see the session, the message names the lock as the likely cause.
-- **`kernel checksum mismatch`.** The downloaded guest kernel does not match the hash this build expects. If a download was cut short, the daemon fetches the kernel again on its own.
-- **A VM never boots on a managed Mac.** A device management profile can block Virtualization.framework. The error names the framework. Only a change to the profile fixes it.
-- **The daemon does not start.** Read `/var/log/shard/daemon.log`. If the daemon refuses to start, it writes the reason there too.
+### `provider vz does not support pause on this host; use a server that supports pause`
+
+The daemon runs on an Intel Mac or on macOS 13. Pause, resume and fork need Apple silicon with macOS 14 or later.
+
+### `macOS refuses to restore saved memory while the login session is locked`
+
+A resume or a fork ran while the Mac's screen was locked, and macOS keeps the key to the saved memory until you unlock it. When the daemon cannot see the session, the message names the lock as the likely cause.
+
+After a failed resume, the sandbox stays paused. Unlock the Mac and run `shard resume` again, or run `shard stop` and `shard start` to boot it from its disk without the saved memory.
+
+After a failed fork, the source keeps running and there is no fork. Unlock the Mac and run `shard fork` again.
+
+### `kernel checksum mismatch`
+
+The downloaded guest kernel does not match the hash this build expects. If a download was cut short, the daemon fetches the kernel again on its own.
+
+### A VM never boots on a managed Mac
+
+A device management profile can block Virtualization.framework. The error names the framework. Only a change to the profile fixes it.
+
+### The daemon does not start
+
+Read `/var/log/shard/daemon.log`. If the daemon refuses to start, it writes the reason there too.
 
 ## A Mac that cannot host sandboxes
 

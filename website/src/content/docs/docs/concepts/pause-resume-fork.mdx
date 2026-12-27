@@ -143,11 +143,11 @@ To keep a pool of warm sandboxes, prepare one sandbox, then fork it once for eac
 
 ## Upgrades and paused sandboxes
 
-Shard resumes the saved memory of a paused sandbox only under the runtime and on the host that saved it. So at each pause, shard records what the resume depends on:
+shard resumes the saved memory of a paused sandbox only under the runtime and on the host that saved it. So at each pause, shard records what the resume depends on:
 
 | Provider | Recorded at the pause |
 | --- | --- |
-| `firecracker` | The Firecracker version, the host kernel release, the CPU model and its flags |
+| `firecracker` | The Firecracker version, the host kernel release and architecture, the CPU model and its flags |
 | `vz` | The macOS version and build, and the chip |
 | `gvisor` | Nothing more: runsc writes its own version into the checkpoint and refuses a restore under another, which the daemon answers as `internal` |
 
@@ -165,7 +165,7 @@ To bring the sandbox back, stop it and start it. The start boots it from its dis
 
 A running sandbox keeps the Firecracker it started with through an upgrade and a daemon restart. Its next pause records that older version, so a resume after it is refused too. Stop and start the sandbox to move it to the new version.
 
-A sandbox paused by a shard older than this record has none, and its resume is tried as before.
+A sandbox paused by a shard older than this record has no such record. shard tries its resume without the comparison.
 
 ## Fork or snapshot
 
@@ -196,4 +196,4 @@ A sandbox made from a snapshot starts like a new sandbox, with the snapshot's fi
 
 ## Which providers support it
 
-`gvisor`, `firecracker` and `vz` support all three. On Sysbox and runc, each one fails before it changes anything. To see what your server supports, run `shard capabilities`. For the table by provider, see [Providers and capabilities](/docs/concepts/providers/#the-ten-capabilities).
+`gvisor`, `firecracker` and `vz` support all three. On Sysbox and runc, each one fails before it changes anything. To see what your server supports, run `shard capabilities`. For the table by provider, see [Providers and capabilities](/docs/concepts/providers/#the-twelve-capabilities).

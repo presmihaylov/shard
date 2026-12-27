@@ -110,14 +110,11 @@ To change a forward, add the same host port again with another guest port, or wi
 
 ## How a forward behaves
 
-- **Only the host reaches it.** The host listens on `127.0.0.1`, unless you add `--public`.
-- **The program must listen on the sandbox's `127.0.0.1`.** Each connection goes there, so the program listens there or on every interface.
-- **A forward belongs to the sandbox.** It survives a stop, a start, a daemon restart and a reboot of the host.
-- **It listens only while the sandbox runs.** A pause or a stop closes the open connections.
-- **A fork does not copy the forwards.** Add them to the fork yourself.
-- **A host port belongs to one sandbox at a time.** A second sandbox that asks for it gets `409` with the code `in_use`.
-- **A forward waits for a port another program holds.** If a program on the host holds the port when the sandbox starts, `shard port list` shows why the port does not listen, and the daemon tries again every second.
-- **A forward carries TCP over IPv4 only.**
+The host listens on `127.0.0.1` unless you add `--public`, so only programs on the host reach the forward. Each connection goes to the sandbox's `127.0.0.1`, so the program in the sandbox must listen there or on every interface. A forward carries TCP over IPv4 only.
+
+A forward belongs to its sandbox and survives a stop, a start, a daemon restart and a reboot of the host. It listens only while the sandbox runs, and a pause or a stop closes the open connections. A fork does not copy the forwards, so add them to the fork yourself.
+
+One host port belongs to one sandbox at a time. A second sandbox that asks for it gets `409` with the code `in_use`. If another program on the host holds the port when the sandbox starts, `shard port list` shows why the port does not listen, and the daemon tries again every second.
 
 ## Open it to other machines
 

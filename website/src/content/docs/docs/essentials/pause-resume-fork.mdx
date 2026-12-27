@@ -116,8 +116,9 @@ with Shard() as shard:
 
 A paused sandbox uses no memory on the host. It keeps its record, its files and its address, and `resume` continues its processes from the instant they paused.
 
-- **A pause ends running commands.** An `exec` still running ends, and a new one fails with `sandbox base is paused: resume it with shard resume base`.
-- **A stop deletes the checkpoint.** `shard stop` on a paused sandbox ends it, so you can no longer resume it. Its files stay, and `shard start` boots it fresh from them.
+A pause ends any `exec` that is still running. A new one fails with `sandbox base is paused: resume it with shard resume base`.
+
+`shard stop` on a paused sandbox deletes the checkpoint, so you can no longer resume it. Its files stay, and `shard start` boots it fresh from them.
 
 ## What a fork copies
 
@@ -140,14 +141,16 @@ Set up one sandbox with what every task needs, and leave it running. Then fork i
 
 The source freezes for a moment while shard copies its memory and files, then keeps running with the same processes and ID.
 
-- **On gVisor, a freeze of 10 minutes fails the fork.** The source then thaws.
-- **On Firecracker and vz, a running `exec` can lose its stream.** The command keeps running in the source, but nothing reads its output.
-- **On Firecracker and vz, an `exec` that starts during the freeze is refused.** The error ends with `a fork holds the sandbox frozen, and nothing starts in it until that ends: run the command again`. Run it again after the fork returns.
+On gVisor, a fork whose freeze reaches 10 minutes fails, and the source runs again.
+
+On Firecracker and vz, an `exec` that is running during the fork can lose its stream. The command keeps running in the source, but nothing reads its output. An `exec` that starts during the freeze is refused with an error that ends with `a fork holds the sandbox frozen, and nothing starts in it until that ends: run the command again`. Run it again after the fork returns.
 
 ## Where it works
 
-- **A running sandbox only.** A fork of a stopped sandbox fails with `sandbox <name> is stopped: fork takes a running sandbox`. To copy one, take a snapshot: see [Snapshot a sandbox and create from it](/docs/essentials/snapshots/).
-- **gVisor, Firecracker and vz.** On Sysbox and runc, `pause`, `resume` and `fork` fail with an error such as `provider sysbox does not support fork on this host`. `shard capabilities` shows what your server supports: see [Providers and capabilities](/docs/concepts/providers/#the-ten-capabilities).
-- **A token needs `sandbox:write`.** A fork also needs `secret:*` when the source has secret grants, and `policy:*` when it has a network policy.
+`pause`, `resume` and `fork` work on gVisor, Firecracker and vz. On Sysbox and runc, they fail with an error such as `provider sysbox does not support fork on this host`. `shard capabilities` shows what your server supports: see [Providers and capabilities](/docs/concepts/providers/#the-twelve-capabilities).
+
+A fork takes a running sandbox. A fork of a stopped one fails with `sandbox <name> is stopped: fork takes a running sandbox`. To copy a stopped sandbox, take a snapshot: see [Snapshot a sandbox and create from it](/docs/essentials/snapshots/).
+
+A token needs the `sandbox:write` scope. A fork also needs `secret:*` when the source has secret grants, and `policy:*` when it has a network policy.
 
 [Pause, resume and fork](/docs/concepts/pause-resume-fork/) explains how shard keeps the checkpoint and what a daemon restart does to it.

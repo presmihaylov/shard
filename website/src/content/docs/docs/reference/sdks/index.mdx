@@ -96,18 +96,19 @@ Replace `https://shard.example.com` with your server URL and `your-api-key` with
 | [`Shard`](/docs/reference/sdks/client/#shard) | connect to `shard serve` on a server |
 | [`shard.close`](/docs/reference/sdks/client/#shardclose) | release the pooled connections, so the process can exit |
 | [`shard.version`](/docs/reference/sdks/client/#shardversion) | return the versions of the daemon and its API |
-| [`shard.capabilities`](/docs/reference/sdks/client/#shardcapabilities) | report which lifecycle verbs the server's provider supports |
+| [`shard.capabilities`](/docs/reference/sdks/client/#shardcapabilities) | report which lifecycle verbs the server's provider supports, and whether it can give swap and grow a disk |
 
 **Sandboxes**
 
 | Method | Description |
 | --- | --- |
 | [`shard.create`](/docs/reference/sdks/sandboxes/#shardcreate) | create a sandbox and wait until it is running |
-| [`shard.get`](/docs/reference/sdks/sandboxes/#shardget) | find a sandbox by ID, ID prefix or name |
+| [`shard.get`](/docs/reference/sdks/sandboxes/#shardget) | find a sandbox by ID or name |
 | [`shard.list`](/docs/reference/sdks/sandboxes/#shardlist) | list active sandboxes |
 | [`sandbox.inspect`](/docs/reference/sdks/sandboxes/#sandboxinspect) | read the sandbox's record again |
 | [`sandbox.stop`](/docs/reference/sdks/sandboxes/#sandboxstop) | stop the sandbox and preserve its files |
 | [`sandbox.start`](/docs/reference/sdks/sandboxes/#sandboxstart) | start a stopped sandbox with its saved files |
+| [`sandbox.resize`](/docs/reference/sdks/sandboxes/#sandboxresize) | change the memory, CPU, disk or swap bounds of a stopped sandbox |
 | [`sandbox.pause`](/docs/reference/sdks/sandboxes/#sandboxpause) | suspend the sandbox and save its state |
 | [`sandbox.resume`](/docs/reference/sdks/sandboxes/#sandboxresume) | resume a paused sandbox from its saved state |
 | [`sandbox.fork`](/docs/reference/sdks/sandboxes/#sandboxfork) | create a sandbox from a running sandbox's memory and files |
@@ -184,6 +185,9 @@ Replace `https://shard.example.com` with your server URL and `your-api-key` with
 | [`shard.secrets.remove`](/docs/reference/sdks/secrets/#shardsecretsremove) | delete a stored secret |
 | [`shard.secrets.grant`](/docs/reference/sdks/secrets/#shardsecretsgrant) | let a sandbox use a stored secret |
 | [`shard.secrets.ungrant`](/docs/reference/sdks/secrets/#shardsecretsungrant) | remove a sandbox's access to a secret |
+| [`shard.sandboxSecrets.set` / `sandbox_secrets.set`](/docs/reference/sdks/secrets/#shardsandboxsecretsset--sandbox_secretsset) | store a secret that one sandbox owns, or replace its value |
+| [`shard.sandboxSecrets.list` / `sandbox_secrets.list`](/docs/reference/sdks/secrets/#shardsandboxsecretslist--sandbox_secretslist) | list the secrets of one sandbox without their values |
+| [`shard.sandboxSecrets.remove` / `sandbox_secrets.remove`](/docs/reference/sdks/secrets/#shardsandboxsecretsremove--sandbox_secretsremove) | remove a secret from one sandbox |
 
 **Network policies**
 

@@ -33,7 +33,7 @@ type Sandbox struct {
 	SandboxSecrets   []string             `json:"sandbox_secrets,omitempty" doc:"The secrets the sandbox owns, by name; GET /v0/sandboxes/{id}/secrets has their placeholders and destinations."`
 	Policy           string               `json:"policy,omitempty"`
 	Ports            []models.PortForward `json:"ports,omitempty"`
-	StopGraceSeconds int                  `json:"stop_grace_seconds" required:"false" doc:"How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30."`
+	StopGraceSeconds int                  `json:"stop_grace_seconds" required:"false" doc:"How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. A stop can set its own with grace_seconds. Older daemons leave the field out and wait 30."`
 	StartedAt        time.Time            `json:"started_at,omitzero"`
 	CreatedAt        time.Time            `json:"created_at"`
 }

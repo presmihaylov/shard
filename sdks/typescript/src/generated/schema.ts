@@ -515,7 +515,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open an ssh connection into a running sandbox @description One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays and keeps its place among the 16 until it ends, so end it from inside the sandbox. A lost connection hangs up its commands, and a daemon restart leaves them running. A command and the ssh user must be UTF-8. The daemon holds at most 256 KiB of a command's output that the client has not read yet, and then the command waits, for as long as the client is there. Once nothing reads the output at the client, as after a pipe into head, the output is dropped, and a second later its stdout is a broken pipe, which on Sysbox and runc ends the shell around the command too; a command with a terminal is hung up instead. A client that answers nothing at all for 3 minutes is taken as lost. */
+        /** Open an ssh connection into a running sandbox @description One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection_limit. A connection runs at most 10 sessions and forwards 64 ports. By default, ssh takes at most 16 of the 32 execs a sandbox can run at once, which leaves the rest to the exec routes. When a connection ends or is lost, each command it still runs gets a hangup and, five seconds later, a kill. A command that ignores the hangup or left the session, as with nohup, setsid or tmux, keeps running and counts toward the 16 until it ends, so end it from inside the sandbox. A daemon restart leaves the commands running. A command and the ssh user must be UTF-8. The daemon holds at most 256 KiB of output that the client has not read, then the command waits. If the client stops reading the output, as after a pipe into head, the daemon drops the output, and a second later the command gets a broken pipe on stdout. On Sysbox and runc that also ends the shell around the command. A command with a terminal gets a hangup instead of the broken pipe. A client that answers nothing for 3 minutes counts as lost. */
         get: operations["open-ssh"];
         put?: never;
         post?: never;
@@ -656,7 +656,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create a token limited to given sandboxes @description The new token never has more than the token that makes it: no other scope, no later expiry. It reaches its sandboxes by id and no host-wide route, so it makes no token either. It ends when it expires, when it is revoked, or when the token that made it expires or is revoked; a removed sandbox stays out of its reach though a later one draws the same id. One token has at most 1024 tokens that can still connect and makes 10 a second, past which the answer is 429 token_limit. The daemon socket itself takes no token, so there the answer is 403. */
+        /** Create a token limited to given sandboxes @description The new token cannot carry a scope its parent, the token that makes it, lacks, or expire after it. It reaches its sandboxes by id, never by name, and cannot create tokens. It ends when it expires, when it is revoked, or when its parent expires or is revoked. If one of its sandboxes is removed, it does not reach a later sandbox that gets the same id. A parent can have 1024 tokens that can still connect and can make 10 a second; past either limit the answer is 429 token_limit. The daemon socket takes no token, so there the answer is 403. */
         post: operations["create-token"];
         delete?: never;
         options?: never;
@@ -674,7 +674,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke a token made over the API @description Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. Only an answer of 204 or 404 says the token is gone: a daemon that is stuck may leave the call unanswered, so send it again until one comes. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included. */
+        /** Revoke a token made over the API @description Ends the token and, within about a second, its open connections. This takes at most 16 seconds when the daemon is slow to answer. Only 204 or 404 means the token is gone, so repeat a call that got no answer. A token can revoke the tokens it made, and a token with the * scope can revoke any token made over the API. Any other id answers 404, including the id of a token made with shard tokens mint. */
         delete: operations["revoke-token"];
         options?: never;
         head?: never;
@@ -704,16 +704,20 @@ export interface components {
     schemas: {
         Capabilities: {
             create: boolean;
+            /** @description Whether a resize can grow the disk. Older daemons leave it out. */
             disk_grow?: boolean;
             fork: boolean;
             pause: boolean;
             port: boolean;
             remove: boolean;
+            /** @description Whether a stopped sandbox's memory, vCPU and swap bounds can change. Older daemons leave it out. */
             resize?: boolean;
             resume: boolean;
+            /** @description Whether a stopped sandbox's files can be saved as a snapshot. */
             snapshot: boolean;
             start: boolean;
             stop: boolean;
+            /** @description Whether a sandbox can have a swap file, which only firecracker and vz make. */
             swap: boolean;
         };
         CopyRequest: {
@@ -725,11 +729,15 @@ export interface components {
             sandbox?: components["schemas"]["Sandbox"];
         };
         CreateRequest: {
+            /** @description Environment variables, each as KEY=VALUE. */
             env?: string[];
             /** @description The image to create from. A create names exactly one of image and snapshot. */
             image?: string;
+            /** @description A name that works in place of the id. */
             name?: string;
+            /** @description The name of the stored network policy to attach. */
             policy?: string;
+            /** @description Host ports to forward into the sandbox. */
             ports?: components["schemas"]["PortForward"][];
             resources?: components["schemas"]["ResourceRequest"];
             /** @description Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy. */
@@ -738,24 +746,27 @@ export interface components {
             secret_env?: {
                 [key: string]: string;
             };
+            /** @description The names of stored secrets to grant. The sandbox gets a placeholder for each, never the value. */
             secrets?: string[];
             /** @description The snapshot id or name to create from. A create names exactly one of image and snapshot. */
             snapshot?: string;
-            /** @description How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once (int64). */
+            /** @description How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds. Absent is 30; 0 kills at once (int64). */
             stop_grace_seconds?: number;
+            /** @description The default user for commands. */
             user?: string;
+            /** @description The default directory for commands. */
             workdir?: string;
         };
         CreateTokenRequest: {
-            /** @description How long the new token opens connections; one already open goes on until the token expires. Absent is as long as the token lasts (int64). */
+            /** @description How long the new token can open connections. An open connection stays until the token expires. Absent is as long as the token lasts (int64). */
             connect_within_seconds?: number;
-            /** @description How long the new token lasts, which ends its open connections too; past this token's own expiry is refused (int64). */
+            /** @description How long the new token lasts, which ends its open connections too. It cannot go past the expiry of the token that makes it (int64). */
             expires_in_seconds: number;
             /** @description The ids or names of the sandboxes the new token reaches, all of which must exist. */
             sandboxes: string[];
-            /** @description The scopes of the new token, each one this token carries; token:write is refused. */
+            /** @description The scopes of the new token. The token that makes it must carry each one, and token:write is refused. */
             scopes: string[];
-            /** @description Let the token make one request, whatever its answer; an upgrade that request opened goes on until the token expires. */
+            /** @description Let the token make one request, whatever the answer. A connection that request upgraded stays open until the token expires. */
             single_use?: boolean;
         };
         CreatedToken: {
@@ -763,7 +774,7 @@ export interface components {
             connect_before: string | null;
             /** Format: date-time */
             expires_at: string;
-            /** @description What revokes the token; it is not a secret. */
+            /** @description The id that revokes the token. It is not a secret. */
             id: string;
             /** @description The ids of the sandboxes the token reaches; its requests name them by id. */
             sandboxes: string[];
@@ -846,13 +857,14 @@ export interface components {
             exit_status: components["schemas"]["ExitStatus"] | null;
             /** Format: date-time */
             exited_at: string | null;
-            /** Format: int64 */
+            /** @description The output bytes the buffer dropped before any client read them (int64). */
             lost_bytes: number;
             sandbox: string;
             /** Format: date-time */
             started_at: string;
             /** @enum {string} */
             state: "running" | "exited";
+            /** @description The output passed the 8 MiB buffer, which dropped its oldest bytes, so a replay is not the whole output. */
             truncated: boolean;
         };
         ExecRequest: {
@@ -947,7 +959,7 @@ export interface components {
             started_at?: string;
             /** @enum {string} */
             state: "pending" | "created" | "running" | "paused" | "unresponsive" | "stopped" | "failed";
-            /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30 (int64). */
+            /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. A stop can set its own with grace_seconds. Older daemons leave the field out and wait 30 (int64). */
             stop_grace_seconds?: number;
             stopped_reason?: string;
         };
@@ -1066,13 +1078,13 @@ export interface components {
             vcpus?: number;
         };
         ResourceRequest: {
-            /** Format: int64 */
+            /** @description The disk bound in MiB. Absent or 0 is the snapshot's bound for a create from a snapshot, and 10240 otherwise (int64). */
             disk_mib?: number;
             /** @description The memory bound in MiB. Absent, a create from a snapshot takes the snapshot's bound. Otherwise absent or 0 is 512 on the firecracker and vz providers, and no bound on gvisor, runc and sysbox (int64). */
             memory_mib?: number;
             /** @description The swap file in MiB, which the guest makes on its disk and which counts against disk_mib. Absent is 2048 on the firecracker and vz providers and none on gvisor, runc and sysbox, which refuse any swap but 0 (int64). */
             swap_mib?: number;
-            /** Format: int64 */
+            /** @description The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker (int64). */
             vcpus?: number;
         };
         Resources: {
@@ -1143,7 +1155,7 @@ export interface components {
             started_at?: string;
             /** @enum {string} */
             state: "pending" | "created" | "running" | "paused" | "unresponsive" | "stopped" | "failed";
-            /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. One stop may name its own grace_seconds. A daemon from before it leaves it out, and gives 30 (int64). */
+            /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. A stop can set its own with grace_seconds. Older daemons leave the field out and wait 30 (int64). */
             stop_grace_seconds?: number;
             stopped_reason?: string;
         };
@@ -1245,7 +1257,7 @@ export interface components {
             snapshots: components["schemas"]["Snapshot"][];
         };
         StopRequest: {
-            /** @description How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds (int64). */
+            /** @description How long this stop gives each process after SIGTERM before the kill, in seconds. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds (int64). */
             grace_seconds?: number;
         };
         TerminalSize: {
@@ -1335,6 +1347,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The policy name. */
                 name: string;
             };
             cookie?: never;
@@ -1366,6 +1379,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The policy name. */
                 name: string;
             };
             cookie?: never;
@@ -1401,6 +1415,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The policy name. */
                 name: string;
             };
             cookie?: never;
@@ -1540,6 +1555,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description The sandbox id or name. */
                 id: string;
             };
             cookie?: never;
@@ -1574,6 +1590,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description The sandbox id or name. */
                 id: string;
             };
             cookie?: never;
@@ -1677,7 +1694,7 @@ export interface operations {
     "get-sandbox-egress-log": {
         parameters: {
             query?: {
-                /** @description Keep the stream open until the sandbox stops or is removed; a WebSocket upgrade requires follow=true. */
+                /** @description Keep the stream open until the sandbox stops, fails or is removed; a WebSocket upgrade requires follow=true. */
                 follow?: boolean;
             };
             header?: never;
@@ -2732,6 +2749,7 @@ export interface operations {
             path: {
                 /** @description The sandbox id or name. */
                 id: string;
+                /** @description The secret name. */
                 name: string;
             };
             cookie?: never;
@@ -2767,7 +2785,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The sandbox id or name. */
                 id: string;
+                /** @description The secret name. */
                 name: string;
             };
             cookie?: never;
@@ -2803,7 +2823,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The sandbox id or name. */
                 id: string;
+                /** @description The secret name. */
                 name: string;
             };
             cookie?: never;
@@ -2842,7 +2864,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start. */
+            /** @description A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token already authorized the connection, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start. */
             101: {
                 headers: {
                     /** @description The daemon's ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh. */
@@ -2998,6 +3020,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The secret name. */
                 name: string;
             };
             cookie?: never;
@@ -3036,6 +3059,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description The secret name. */
                 name: string;
             };
             cookie?: never;
@@ -3227,7 +3251,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The token id its create answered. */
+                /** @description The token id from the create response. */
                 id: string;
             };
             cookie?: never;

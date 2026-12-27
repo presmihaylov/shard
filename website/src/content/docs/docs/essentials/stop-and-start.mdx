@@ -93,9 +93,9 @@ with Shard() as shard:
 
 A stopped sandbox uses no memory and no CPU on the host. It keeps:
 
-- Its files, so everything you installed or wrote is still there after `start`.
-- Its name, its ID, its granted secrets and its network policy.
-- Its port forwards, which carry traffic again once it runs.
+- its files, so everything you installed or wrote is still there after `start`
+- its name, its ID, its granted secrets and its network policy
+- its port forwards, which carry traffic again once it runs
 
 It loses its memory, its processes and its open connections. `start` boots it fresh from its files.
 
@@ -103,13 +103,9 @@ A process that `shard run` started with the `always` restart policy starts again
 
 ## How a stop ends the processes
 
-`stop` sends SIGTERM to every process in the sandbox, waits out a grace, then kills what is left.
+`stop` sends SIGTERM to every process in the sandbox, waits for a grace period, then kills what is left.
 
-- The grace is 30 seconds unless the sandbox or the stop names another, from 0 seconds to 15 minutes. 0 kills at once.
-- A sandbox that needs longer to flush, such as a database, takes its grace at create, and every stop, forced remove and kill uses it. One stop can name its own.
-- A paused sandbox runs nothing, so its stop ends it at once with its files as they were at the pause.
-- `stop` succeeds only once the processes have ended. If the provider still reports a live process 5 seconds later, the stop fails and the state does not change.
-- A `stop` on a sandbox that is still being created cancels the create.
+The grace period is 30 seconds by default, and can be from 0 seconds to 15 minutes. 0 kills at once. For a sandbox that needs longer to flush, such as a database, set the grace period at create, and every stop, forced remove and kill uses it. A single stop can also set its own:
 
 <Tabs syncKey="lang">
 	<TabItem label="CLI">
@@ -147,9 +143,13 @@ db.stop(grace_seconds=0)
 	</TabItem>
 </Tabs>
 
+A paused sandbox has no running processes, so a stop ends it at once and keeps its files as they were at the pause. A `stop` on a sandbox that is still being created cancels the create.
+
+`stop` succeeds only after the processes have ended. If the provider still reports a live process 5 seconds later, the stop fails and the state does not change.
+
 ## Remove a stopped sandbox
 
-`shard remove` deletes the sandbox and its files. A stopped sandbox needs no `--force`. A running or paused one does, and the remove stops it first.
+`shard remove` deletes the sandbox and its files. A running or paused sandbox needs `--force`, which stops it first.
 
 To keep the files of a sandbox you remove, make a snapshot of it first: see [Snapshot a sandbox and create from it](/docs/essentials/snapshots/).
 
