@@ -19,6 +19,8 @@ import (
 type nameserver struct {
 	addr  netip.AddrPort
 	asked atomic.Int32
+	// from is where the last question came from.
+	from atomic.Pointer[net.UDPAddr]
 }
 
 const silent = dnsmessage.RCode(0xfff)
@@ -41,6 +43,7 @@ func serveNames(t *testing.T, code dnsmessage.RCode) *nameserver {
 				return
 			}
 			ns.asked.Add(1)
+			ns.from.Store(from.(*net.UDPAddr))
 
 			var msg dnsmessage.Message
 			if code == silent || msg.Unpack(buf[:n]) != nil {
@@ -113,6 +116,27 @@ func TestTheNextNameserverIsAskedOnlyWhenOneGivesNoAnswer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A held socket keeps its port, so the port is free again only once the socket is closed.
+func TestALookupHoldsNoSocketAfterItsBudget(t *testing.T) {
+	ns := serveNames(t, silent)
+	if _, err := (nameserverResolver{timeout: 200 * time.Millisecond}).ask(t.Context(), ns.addr, "ip4", "api.example.com"); err == nil {
+		t.Fatal("ask = nil, want an error from a silent nameserver")
+	}
+
+	// Go's own lookup lets go of it after 5 seconds.
+	var err error
+	for range 20 {
+		var conn *net.UDPConn
+		if conn, err = net.ListenUDP("udp4", ns.from.Load()); err == nil {
+			_ = conn.Close()
+
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Errorf("the socket is still open 2 seconds after the budget: %v", err)
 }
 
 func TestACancelledLookupAsksNobodyElse(t *testing.T) {
