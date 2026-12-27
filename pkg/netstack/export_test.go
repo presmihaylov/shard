@@ -10,6 +10,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 // A test plays the guest with a second stack, which needs to dial out, and a default route to do it through.
@@ -40,6 +42,38 @@ func (s *Stack) dialTCPFrom(ctx context.Context, port uint16, remote netip.AddrP
 	}
 
 	return conn, nil
+}
+
+// dialTCPToReset dials a connection whose Close sends a reset, not a FIN.
+func (s *Stack) dialTCPToReset(ctx context.Context, remote netip.AddrPort) (net.Conn, error) {
+	var wq waiter.Queue
+	ep, err := s.stack.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, &wq)
+	if err != nil {
+		return nil, fmt.Errorf("make an endpoint: %s", err)
+	}
+	ep.SocketOptions().SetLinger(tcpip.LingerOption{Enabled: true})
+
+	entry, connected := waiter.NewChannelEntry(waiter.WritableEvents)
+	wq.EventRegister(&entry)
+	defer wq.EventUnregister(&entry)
+	err = ep.Connect(tcpip.FullAddress{Addr: tcpip.AddrFrom4(remote.Addr().As4()), Port: remote.Port()})
+	if _, ok := err.(*tcpip.ErrConnectStarted); ok {
+		select {
+		case <-ctx.Done():
+			ep.Close()
+
+			return nil, fmt.Errorf("dial %s: %w", remote, ctx.Err())
+		case <-connected:
+		}
+		err = ep.LastError()
+	}
+	if err != nil {
+		ep.Close()
+
+		return nil, fmt.Errorf("dial %s: %s", remote, err)
+	}
+
+	return gonet.NewTCPConn(&wq, ep), nil
 }
 
 // connected counts the stack's TCP connections that are not yet fully closed.

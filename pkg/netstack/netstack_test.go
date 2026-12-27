@@ -146,6 +146,96 @@ func TestAGuestReachesATCPListenerOnTheAddress(t *testing.T) {
 	}
 }
 
+// awaitConnected waits until the stack holds want open TCP connections.
+func awaitConnected(t *testing.T, s *Stack, want uint64) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for s.connected() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("the stack holds %d connections, want %d", s.connected(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A connection the guest reset while it waited to be accepted has no remote address: the listener skips it and serves the next one.
+func TestAConnectionResetBeforeTheAcceptIsSkipped(t *testing.T) {
+	host := hostStack(t)
+	guest := attach(t, host, guestA)
+	ln, err := host.ListenTCP(30080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	remote := netip.AddrPortFrom(gateway, 30080)
+	gone, err := guest.dialTCPToReset(ctx, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitConnected(t, host, 1)
+	if err := gone.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitConnected(t, host, 0)
+
+	client, err := guest.dialTCP(ctx, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatalf("accept after the reset: %v", err)
+	}
+	defer server.Close()
+
+	if got, want := server.RemoteAddr().String(), client.LocalAddr().String(); got != want {
+		t.Errorf("the listener handed on the connection from %s, want %s", got, want)
+	}
+	if active := counted(host, host.linkOf(guestA)); active != 2 {
+		t.Errorf("one open connection counts %d on the link and the stack together, want 2", active)
+	}
+}
+
+// A server reads the remote address after the accept, so a reset in between must not take the address away.
+func TestAnAcceptedConnectionKeepsItsAddressesAfterAReset(t *testing.T) {
+	host := hostStack(t)
+	guest := attach(t, host, guestA)
+	ln, err := host.ListenTCP(30080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, err := guest.dialTCPToReset(ctx, netip.AddrPortFrom(gateway, 30080))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	local, remote := server.LocalAddr().String(), server.RemoteAddr().String()
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitConnected(t, host, 0)
+
+	if got := server.RemoteAddr(); got == nil || got.String() != remote {
+		t.Errorf("the remote address after the reset is %v, want %s", got, remote)
+	}
+	if got := server.LocalAddr(); got == nil || got.String() != local {
+		t.Errorf("the local address after the reset is %v, want %s", got, local)
+	}
+}
+
 // A UDP reply goes back out the link that carries the guest it answers.
 func TestAGuestReachesAUDPSocketAndGetsTheReply(t *testing.T) {
 	host := hostStack(t)
