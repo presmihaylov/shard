@@ -172,6 +172,9 @@ func (s *Stack) Attach(frames io.ReadWriteCloser, guest netip.Addr) (*Link, erro
 	s.nextID++
 
 	ep := channel.New(queueLen, MTU, tcpip.LinkAddress(s.cfg.MAC))
+	// gVisor moves a redirected flow to another source port when two would clash, and leaves the TCP checksum as it was.
+	// The frames come over a local socket, which corrupts none, so the stack is told not to check them.
+	ep.LinkEPCapabilities |= stack.CapabilityRXChecksumOffload
 	if err := s.stack.CreateNIC(id, ethernet.New(ep)); err != nil {
 		return nil, fmt.Errorf("create nic %d: %s", id, err)
 	}
