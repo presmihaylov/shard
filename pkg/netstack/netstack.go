@@ -66,6 +66,7 @@ type Config struct {
 	// Overflow receives a link's running count of frames its guest had no room for: at the first, at most once an overflowEvery, and when the link closes.
 	Overflow func(guest netip.Addr, dropped uint64)
 	// Judge rules on a TCP or UDP flow off the address to a port no listener serves; nil keeps every such flow closed.
+	// It must not call the stack, whose lock is held when it rules on a SYN to a Redirects port.
 	Judge func(Flow) Verdict
 	// Dial opens the host side of a flow the judge allowed; nil dials from the host's own stack.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
