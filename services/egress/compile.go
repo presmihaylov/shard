@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -51,7 +50,7 @@ type goodChain struct {
 // New wires a compiler over the stores. A nil resolver resolves through the nameservers.
 func New(policies *Store, records Records, gateway netip.Addr, nameservers []netip.Addr, resolver Resolver) *Service {
 	if resolver == nil {
-		resolver = &net.Resolver{PreferGo: true, Dial: dialNameservers(nameservers)}
+		resolver = ResolveThrough(onDNSPort(nameservers))
 	}
 
 	return &Service{policies: policies, records: records, resolver: resolver, gateway: gateway, good: map[string]goodChain{}}
@@ -64,22 +63,13 @@ func (s *Service) WithFloor(floor network.Floor) *Service {
 	return s
 }
 
-// dialNameservers sends every lookup to the sandbox nameservers, and not to whatever the host resolves through.
-func dialNameservers(nameservers []netip.Addr) func(ctx context.Context, network, address string) (net.Conn, error) {
-	return func(ctx context.Context, network, _ string) (net.Conn, error) {
-		var errs []error
-		for _, ns := range nameservers {
-			var dialer net.Dialer
-
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ns.String(), "53"))
-			if err == nil {
-				return conn, nil
-			}
-			errs = append(errs, err)
-		}
-
-		return nil, fmt.Errorf("no nameserver answered: %w", errors.Join(errs...))
+func onDNSPort(nameservers []netip.Addr) []netip.AddrPort {
+	addrs := make([]netip.AddrPort, 0, len(nameservers))
+	for _, ns := range nameservers {
+		addrs = append(addrs, netip.AddrPortFrom(ns, 53))
 	}
+
+	return addrs
 }
 
 // Effective is what the host enforces for one sandbox: the policy's own rules, and the DNS they need. The record names the policy.

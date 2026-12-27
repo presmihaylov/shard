@@ -149,6 +149,8 @@ A name rule reaches an opened range whenever its name resolves there, so name on
 
 `--nameserver` sets the nameservers that sandboxes and name rules resolve through, `1.1.1.1` and `8.8.8.8` by default, so an internal name such as `api.internal.example` can resolve to an opened address. When a nameserver is private, every sandbox resolves through shard's resolver on the host, which forwards to it.
 
+The daemon asks the nameservers in the order you give them, and each gets 2 seconds before it asks the next one. An answer that the name does not exist is final. For a web request or `policy create`, it also moves on when a nameserver answers with a failure, and goes through the list twice before the lookup fails.
+
 Nothing outside can open a connection into a sandbox unless `shard port add` forwards a host port to it: the host drops any other new connection toward a sandbox before it checks any policy.
 
 ## How the host enforces a policy
