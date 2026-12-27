@@ -37,6 +37,21 @@ it, and `verify` fails when a byte of it changes. A new design replaces the
 files and the hashes in `scripts/verify-dist.mjs` together. A docs color or font
 changes in `tokens.css` only.
 
+## Image
+
+`Dockerfile` puts `dist/` behind Caddy. `Caddyfile` holds what `vercel.json` does for Vercel: the
+redirects, file types and caching. A redirect goes in both files.
+
+```
+npm run build
+docker build -t website .
+docker run --rm -p 8080:8080 website
+npm run verify:server -- http://127.0.0.1:8080
+```
+
+On `main` the workflow publishes the image as `ghcr.io/presmihaylov/shard-website`, with the tags
+`main` and `sha-<commit>`.
+
 ## Vercel
 
 One project serves the whole site. Connect it in the Vercel dashboard:

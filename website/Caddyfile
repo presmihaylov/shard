@@ -1,0 +1,46 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	root * /srv
+
+	# Pages that moved. vercel.json holds the same list.
+	map {path} {moved} {
+		~^/docs/guides/files(/|\.md)?$ /docs/essentials/run-commands
+		~^/docs/guides/fork(/|\.md)?$ /docs/essentials/pause-resume-fork
+		~^/docs/guides/web-service(/|\.md)?$ /docs/essentials/long-running-server
+		~^/docs/guides/api-key(/|\.md)?$ /docs/essentials/credential-brokering
+		~^/docs/guides/network(/|\.md)?$ /docs/essentials/network-policy
+		~^/docs/guides/remote(/|\.md)?$ /docs/essentials/remote-access
+		~^/docs/sdks/(typescript|python)(/|\.md)?$ /docs/reference/sdks
+		~^/docs/sdks/errors(/|\.md)?$ /docs/reference/sdks/errors
+		default ""
+	}
+	@movedMarkdown expression `{moved} != "" && {path}.endsWith(".md")`
+	redir @movedMarkdown {moved}.md 308
+	@moved expression `{moved} != ""`
+	redir @moved {moved}/ 308
+
+	header Access-Control-Allow-Origin *
+	@pages not path /_astro/*
+	header @pages Cache-Control "public, max-age=0, must-revalidate"
+	header /_astro/* Cache-Control "public, max-age=31536000, immutable"
+	header /install Content-Type "text/plain; charset=utf-8"
+	header *.md Content-Type "text/markdown; charset=utf-8"
+
+	# A folder answers with and without the slash at the end.
+	try_files {path} {path}/index.html
+	file_server {
+		disable_canonical_uris
+	}
+
+	handle_errors {
+		header Cache-Control "public, max-age=0, must-revalidate"
+		header Content-Type "text/html; charset=utf-8"
+		rewrite * /404.html
+		file_server
+	}
+}
