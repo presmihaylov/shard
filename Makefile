@@ -12,8 +12,9 @@ LDFLAGS  := -X main.version=$(VERSION) $(STRIP)
 
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.1.4
 
-DEVBOX ?= devbox-shard
-# The HTTPS endpoint keeps its own binaries, which the test runs never replace (docs/https-devbox.md).
+# The SSH name of your own Linux test box. Only the devbox targets and itest need it.
+DEVBOX ?= $(error set DEVBOX to the SSH name of your Linux test box, for example DEVBOX=my-box)
+# Where the binaries land on the box.
 DEVBOX_PREFIX ?= /usr/local/bin
 # PROVIDER is the substrate the e2e daemon runs on: gvisor or sysbox.
 PROVIDER ?= gvisor
@@ -88,7 +89,7 @@ devbox-sync: build-linux build-shard-init-linux
 itest: devbox-sync
 	tar czf - --exclude bin --exclude .git --exclude .claude . | ssh $(DEVBOX) 'rm -rf ~/shard && mkdir -p ~/shard && tar xzf - -C ~/shard && cd ~/shard && sudo $$(command -v go || echo /usr/local/go/bin/go) test -tags integration -count=1 -p 1 -v $(ITEST_PKG)'
 
-# The whole suite, which is the same target with no package filter. gVisor only: Hetzner has no KVM.
+# The whole suite, which is the same target with no package filter. gVisor only: a cloud box usually has no KVM.
 devbox-test: ITEST_PKG = ./...
 devbox-test: itest
 
