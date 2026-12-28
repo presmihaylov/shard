@@ -26,7 +26,7 @@ var Scopes = []Scope{
 	{ScopeSandboxWrite, "Create sandboxes, change their state and create snapshots"},
 	{ScopeSandboxDelete, "Remove sandboxes and snapshots"},
 	{ScopeExec, "Run commands and access sandbox files"},
-	{ScopeSSH, "Open ssh sessions into sandboxes and link them: shell, files and -L, as strong as exec"},
+	{ScopeSSH, "Open ssh sessions into sandboxes: shell, files and -L, as strong as exec"},
 	{ScopeSecret, "Manage secrets and secret grants"},
 	{ScopePolicy, "Manage policies and attach them to sandboxes"},
 	{ScopePortRead, "View the host ports forwarded into sandboxes"},

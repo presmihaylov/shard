@@ -92,7 +92,7 @@ An abort, an asyncio cancel, a Python `timeout` or a dropped connection ends onl
 
 **Input**
 
-In Python, a foreground command takes its whole input as text or bytes, and a background command takes a bool: `True` keeps the input open for `write_stdin`. Any other mix raises `TypeError`.
+In TypeScript, a background command also takes text or bytes as `stdin`: it reads them, and then its input ends. In Python, a foreground command takes its whole input as text or bytes, and a background command takes a bool: `True` keeps the input open for `write_stdin`. Any other mix raises `TypeError`.
 
 In TypeScript, `sandbox.commands.run()` and `sandbox.commands.start()` do the same as `exec()` without and with `background: true`.
 
@@ -239,7 +239,7 @@ cat.close_stdin()
 </TabItem>
 </Tabs>
 
-The command must start with `stdin` set to true.
+The command must start with `stdin` set to true, or on a terminal with `tty`. Otherwise the call fails with a `TypeError` in TypeScript and a `ValueError` in Python.
 
 ## command.closeStdin / close_stdin
 
@@ -316,6 +316,8 @@ await top.resize(40, 120);
 <TabItem label="Python">
 
 ```python
+from useshards import TerminalSize
+
 top = sandbox.exec("top", background=True, tty=TerminalSize(24, 80))
 top.resize(40, 120)
 ```
@@ -530,6 +532,8 @@ const result = await command.wait();
 <TabItem label="Python">
 
 ```python
+import sys
+
 command = sandbox.commands.get(id, on_stdout=sys.stdout.buffer.write)
 result = command.wait()
 ```

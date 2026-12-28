@@ -39,7 +39,7 @@ On a Mac, use `--provider vz`.
 | Host | Providers | Background service |
 | --- | --- | --- |
 | Linux, x86_64 | `firecracker` (needs `/dev/kvm`), `gvisor`, `sysbox`, `runc` | systemd |
-| Linux, arm64 | `gvisor`, `sysbox`, `runc` | systemd |
+| Linux, arm64 | `gvisor`, `sysbox`, `runc` (`firecracker` is not tested on arm64 yet) | systemd |
 | macOS 14 or later, Apple silicon | `vz` | launchd |
 
 Setup runs as you and asks for administrator access when a step needs it. An Intel Mac cannot host sandboxes, but it can connect to a remote server.
@@ -58,6 +58,8 @@ When shard starts at boot, setup installs a service and checks that the daemon a
 Both services restart the daemon one second after a crash, and leave it stopped after a clean exit.
 
 A sandbox outlives the daemon. When the daemon stops or restarts, every sandbox keeps running, and the next daemon takes them back.
+
+A host reboot does stop the sandboxes. On Linux, setup also installs `/etc/systemd/system/shard-shutdown.service`, which stops them cleanly first. See [When the host reboots](/docs/concepts/lifecycle/#when-the-host-reboots).
 
 `shard daemon status` shows the version, the provider, the process details and the background tasks of the running daemon.
 
@@ -91,12 +93,16 @@ Each wizard question has an option, so a script can set up a host without the wi
 shard setup --local --provider firecracker --start-at-boot=true -y
 ```
 
-- `--local`: run sandboxes on this machine. `--provider` and `--start-at-boot` imply it.
-- `--provider <name>`: `firecracker`, `gvisor`, `sysbox`, `runc` or `vz`.
-- `--start-at-boot <true|false>`: install a service that starts the daemon at boot.
-- `--http-api <true|false>`: also run the HTTP API as a background service, on the address `--listen` names. Off by default.
-- `--storage-size <size>`: Firecracker only, the space to reserve for sandbox disks when the filesystem is not XFS or Btrfs.
-- `-y`: apply the changes without asking.
+| Option | What it does |
+| --- | --- |
+| `--local` | Runs sandboxes on this machine. `--provider` and `--start-at-boot` imply it. |
+| `--provider <name>` | `firecracker`, `gvisor`, `sysbox`, `runc` or `vz`. |
+| `--start-at-boot <true\|false>` | Installs a service that starts the daemon at boot. |
+| `--http-api <true\|false>` | Also runs the HTTP API as a background service, which implies start at boot. Off by default. |
+| `--listen <address>` | The address of the HTTP API, `127.0.0.1:7850` by default. Needs `--http-api true`. |
+| `--replace-api-key` | Replaces the API key that an earlier setup made. Needs `--http-api true`. |
+| `--storage-size <size>` | Firecracker only: the space to reserve for sandbox disks when the filesystem is not XFS or Btrfs. |
+| `-y`, `--yes` | Applies the changes without asking. |
 
 ## Next steps
 

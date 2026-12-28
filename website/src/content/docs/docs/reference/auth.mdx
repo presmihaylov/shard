@@ -71,11 +71,11 @@ Both refusals come from `shard serve`, so a refused request never runs. For a sa
 | Scope | Lets a token | Routes |
 | --- | --- | --- |
 | `sandbox:read` | View sandboxes, logs and snapshots | List and get a sandbox, its egress log, list and get its processes, read and attach to a process's logs, list and get a snapshot |
-| `sandbox:write` | Create sandboxes, change their state and create snapshots | Create, start, stop, pause, resume and fork a sandbox, create a snapshot |
+| `sandbox:write` | Create sandboxes, change their state and create snapshots | Create, start, stop, resize, pause, resume and fork a sandbox, create a snapshot |
 | `sandbox:delete` | Remove sandboxes and snapshots | Remove a sandbox, remove a snapshot |
 | `exec` | Run commands and access sandbox files | Every exec route, run and kill a process, and every files, ls, mkdir and archive route |
-| `ssh` | Open ssh sessions into sandboxes: shell, files and `-L`, as strong as `exec` | Open an ssh connection into a sandbox |
-| `secret:*` | Manage secrets and secret grants | Every secrets route, and grant and ungrant on a sandbox |
+| `ssh` | Open ssh sessions into sandboxes: shell, files and `-L` forwards. It gives as much access as `exec`. | Open an ssh connection into a sandbox |
+| `secret:*` | Manage secrets and secret grants | Every secrets route, grant and ungrant on a sandbox, and list, set and remove the secrets a sandbox owns |
 | `policy:*` | Manage policies and attach them to sandboxes | Every policies route, and attach and detach on a sandbox |
 | `port:read` | View the host ports forwarded into sandboxes | List the forwards of every sandbox or of one |
 | `port:write` | Forward host ports into sandboxes, publicly too, and remove the forwards | Add, change and remove a forward |
@@ -86,10 +86,12 @@ A token with no scopes, or with `*`, reaches every route except the host-only on
 
 Some requests need a second scope for what they name:
 
-- **A create that names a secret:** also needs `secret:*`.
-- **A create that names a policy:** also needs `policy:*`.
-- **A create that forwards a port:** also needs `port:write`.
-- **A fork of a sandbox with secret grants or a policy:** needs the same scopes, because the fork copies them.
+| Request | Also needs |
+| --- | --- |
+| A create that names a secret, or gives the sandbox secrets of its own | `secret:*` |
+| A create that names a policy | `policy:*` |
+| A create that forwards a port | `port:write` |
+| A fork of a sandbox that has secrets or a policy, which the fork copies | `secret:*` for the secrets, `policy:*` for the policy |
 
 `shard serve` never reads a request body, so it cannot see what one names. It passes the token's scopes to the daemon in a header, and the daemon refuses the request with `403` before it builds anything:
 
@@ -139,9 +141,9 @@ shard tokens revoke --name ci
 # revoked 1 token(s) named ci
 ```
 
-- **Next request:** a revoke takes effect on the next request, without a restart.
-- **Open connections:** `shard serve` checks the ledger once a second for each open connection, such as an exec session or a log follow, and closes the connection when its token is revoked. A token with an `exp` closes its connections when it expires.
-- **The sandbox keeps running:** a close only detaches the client. The command in the sandbox keeps running, and so does the sandbox.
+A revoke takes effect on the next request, without a restart. `shard serve` also checks the ledger once a second for each open connection, such as an exec session or a log follow, and closes the connection when its token is revoked. A token with an `exp` closes its connections when it expires.
+
+The sandbox keeps running. A closed exec session only detaches the client, so its command keeps running. A closed ssh session sends its command a hangup, then a kill after 5 seconds.
 
 ## Sandbox tokens
 
@@ -154,21 +156,39 @@ curl -X POST https://shard.example.com/v0/tokens \
 # {"id":"<id>","token":"shard_sbx_...","scopes":["ssh"],"sandboxes":["calm-otter-1a2b"],"expires_at":"...","connect_before":"...","single_use":true}
 ```
 
-- **Never more than its parent:** the parent is the token that made it. A sandbox token cannot get a scope the parent lacks or expire after the parent. It ends when the parent expires or is revoked. It cannot carry `token:write`, and it cannot make tokens.
-- **Only its sandboxes:** the list of sandboxes shows only the ones it names. A route that is not about one sandbox, such as a create, a secret or a policy, answers `403`, and so does a sandbox given by name instead of ID.
-- **`expires_in_seconds`** ends the token and its open connections, after at most 30 days.
-- **`connect_within_seconds`** ends only new connections. A session that is already open goes on until the token expires or is revoked.
-- **`single_use`** allows one request, whatever its answer. A refused request spends the token too.
-- **The same sandbox, not its copies:** the token keeps working when its sandbox stops and starts. It never works on a fork, on a sandbox made from a snapshot, or on a later sandbox with the same ID.
-- **Limits:** one parent holds at most 1024 sandbox tokens, and makes 10 a second after a burst of 100. Past either, the answer is `429 token_limit`. An expired, revoked or spent token does not count.
+The body sets what the token can do:
+
+| Field | Meaning |
+| --- | --- |
+| `scopes` | What the token can do, from the scopes of the token that makes it. `token:write` is refused. |
+| `sandboxes` | The sandboxes it reaches, at most 100. |
+| `expires_in_seconds` | When the token and its open connections end, after at most 30 days. |
+| `connect_within_seconds` | How long the token can open connections. A session that is already open goes on until the token expires or is revoked. It cannot be longer than `expires_in_seconds`. |
+| `single_use` | Allow one request, whatever its answer. A refused request spends the token too. |
+
+The token that makes a sandbox token is its parent. A sandbox token cannot have a scope the parent lacks or expire after the parent, and it ends when the parent expires or is revoked. It cannot make tokens itself.
+
+The list of sandboxes shows a sandbox token only the ones it names. It must give a sandbox by ID: a name answers `403`. These requests also answer `403`, whatever its scopes:
+
+- create, fork or resize a sandbox
+- every snapshot, policy and port route
+- every route of the host's secrets, and granting one to a sandbox
+
+With `secret:*`, it can still list, set and remove the secrets that its sandbox owns.
+
+The token keeps working when its sandbox stops and starts. It never works on a fork, on a sandbox made from a snapshot, or on a later sandbox with the same ID.
+
+One parent holds at most 1024 sandbox tokens, and makes 10 a second after a burst of 100. Past either, the answer is `429 token_limit`. An expired, revoked or spent token does not count.
 
 The token is in that one answer only. The daemon stores a hash of it under `<root>/sandbox-tokens`, and no log holds it.
 
-Revoke it with its `id`, which closes its open connections within about two seconds:
+Revoke it with its `id`:
 
 ```sh
 curl -X DELETE https://shard.example.com/v0/tokens/<id> -H "Authorization: Bearer $SHARD_API_KEY"
 ```
+
+A revoke closes the token's open connections within about a second, or 16 seconds at most when the daemon is slow to answer. Only a `204` or a `404` means that the token is gone. After any other answer, send the request again.
 
 A token revokes only the sandbox tokens it made, and a token with every permission revokes any sandbox token. Every other ID gets the same `404`, so an answer never tells whether a token exists. `shard tokens list` and `shard tokens revoke` do not cover sandbox tokens, but revoking the parent there ends them all.
 
@@ -179,12 +199,13 @@ A token revokes only the sandbox tokens it made, and a token with every permissi
 | Signing key | `<root>/auth/signing-key` | `0600`, in an `auth` directory of mode `0700` |
 | Ledger | `serve.tokens` beside the signing key | `0640` |
 
-- **Created on first use:** the first `shard serve` or `shard tokens mint` that finds no key at the default path creates one: 32 random bytes, written as 64 hex characters. `tokens list` and `tokens revoke` never create a key.
-- **Never rotated:** nothing rotates or replaces the key after that.
-- **Refused keys:** shard refuses a key file that is empty, that holds fewer than 32 bytes, that everyone on the host can read, write or execute, that its group can write, or that belongs to a user other than root or the one running the command. The ledger gets the same mode and owner checks. The error names the path.
-- **A key outside the root:** `--signing-key-file` names one. The file must exist, because `serve` and the `tokens` commands never create a named file. `openssl rand -hex 32` prints a key that passes.
-- **The same files everywhere:** give `shard serve` and the `mint`, `list` and `revoke` commands the same `--root` and `--signing-key-file`, so that the tokens you mint land in the ledger that `shard serve` reads.
-- **Replacing the key:** `shard serve` reads the key once, when it starts. When you replace the key, restart `shard serve`, and every token signed with the old key stops working.
+The first `shard serve` or `shard tokens mint` that finds no key at the default path creates one: 32 random bytes, written as 64 hex characters. `tokens list` and `tokens revoke` never create a key, and nothing rotates or replaces it later.
+
+shard refuses a key file that is empty, that holds fewer than 32 bytes, that everyone on the host can read, write or execute, that its group can write, or that belongs to a user other than root or the one running the command. The ledger gets the same mode and owner checks. The error names the path.
+
+To keep the key outside the root, name the file with `--signing-key-file`. The file must exist, because `serve` and the `tokens` commands never create a named file. `openssl rand -hex 32` prints a key that passes. Give `shard serve` and the `mint`, `list` and `revoke` commands the same `--root` and `--signing-key-file`, so that the tokens you mint land in the ledger that `shard serve` reads.
+
+`shard serve` reads the key once, when it starts. When you replace the key, restart `shard serve`, and every token signed with the old key stops working.
 
 The daemon never reads the key or the ledger.
 
@@ -196,10 +217,9 @@ The daemon never reads the key or the ledger.
 | TypeScript | `apiKey` | `SHARD_API_KEY` |
 | Python | `api_key` | `SHARD_API_KEY` |
 
-- **The header:** each client sends the key as `Authorization: Bearer <token>`, and trims the whitespace around it.
-- **A blank key:** the CLI reads a blank `SHARD_API_KEY` as unset, and the SDKs refuse it.
-- **No key:** a remote client with no key refuses to start before it connects, and the error names `SHARD_API_KEY`.
-- **A saved key:** the CLI sends it only to the remote it was saved for.
+Each client sends the key as `Authorization: Bearer <token>`, and trims the whitespace around it. The CLI reads a blank `SHARD_API_KEY` as unset, and the SDKs refuse it.
+
+A remote client with no key fails before it connects, and the error names `SHARD_API_KEY`. The CLI sends a saved key only to the remote it was saved for.
 
 When `shard serve` refuses the key with `401`, the CLI never prints the key itself. It prints which key it sent and how to replace it:
 

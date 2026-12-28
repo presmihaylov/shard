@@ -67,7 +67,7 @@ with open("data.bin", "rb") as f:
 | `user` | `user` | user name or uid in the sandbox that owns the file |
 | | `size` | length of a stream whose length is not known up front |
 
-In Python, a seekable file is written from where it stands to its end. A stream that cannot seek needs `size`, or the call raises `UnknownLengthError`, and a `size` that does not match the data raises `ValueError`.
+In Python, a seekable file is written from where it stands to its end. A stream that cannot seek needs `size`, or the call raises `UnknownLengthError`, and a stream that ends before `size` bytes raises it too. shard sends no more than `size` bytes of a longer stream. For text or bytes, a `size` that does not match the data raises `ValueError`.
 
 ## sandbox.files.read
 
@@ -346,7 +346,7 @@ sandbox.files.upload("./dist/app.tar.gz", "/srv/app.tar.gz")
 | `parents` | `parents` | make the missing parent directories |
 | `user` | `user` | user name or uid in the sandbox that owns the file |
 
-The local path must be a regular file, or the call raises `UnknownLengthError`.
+The local path must be a regular file whose size does not change during the upload, or the call raises `UnknownLengthError`.
 
 ## sandbox.files.download
 

@@ -266,6 +266,8 @@ for await (const chunk of api.followLogs()) process.stdout.write(chunk);
 <TabItem label="Python">
 
 ```python
+import sys
+
 with api.follow_logs() as follow:
     for chunk in follow:
         sys.stdout.buffer.write(chunk)
@@ -318,7 +320,7 @@ print(status.state, status.restarts)
 </TabItem>
 </Tabs>
 
-A `ProcessInfo` holds `name`, `command`, `env`, `workdir`, `user`, `restart`, `killed`, and a `status` with `state`, `restarts`, `exit` and the start time. `state` is `running`, `restarting`, `exited`, `killed`, `gave-up` or `stopped`. `process.info` holds the record that the last call on that handle returned.
+A `ProcessInfo` holds `name`, `command`, `env`, `workdir`, `user`, `restart`, `killed`, and a `status` with `state`, `restarts`, `exit` and the start time. `exit` is how the last run ended: `{ exitCode, signal }` in TypeScript, and an `ExitStatus` with `code` and `signal` in Python. `state` is `running`, `restarting`, `exited`, `killed`, `gave-up` or `stopped`. `process.info` holds the record that the last call on that handle returned.
 
 ## sandbox.processes.list
 

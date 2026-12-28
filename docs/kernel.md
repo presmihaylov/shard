@@ -10,13 +10,13 @@ and arm64 or amd64 on Firecracker (SHARD-232, shared with M8).
 `packaging/kernel/config-<arch>` is a full `.config` with no modules and with initrd support. It
 builds in virtio-blk, virtio-net, virtio-vsock, virtio-console, virtio-pci and virtio-mmio, ext4,
 overlay, cgroups, namespaces and seccomp. The arm64 config also builds in squashfs; the amd64 config
-disables it. The vz provider boots with an initrd that contains `shard-init`. Since build 2 the
-kernel also builds in the bridge, netfilter, conntrack, NAT and nf_tables, which a runtime inside
-the guest needs (SHARD-247). Since build 3 it builds in EROFS with xattrs, ACLs and LZ4, for the
-read-only base disk that Firecracker mounts under its overlay (SHARD-265). Both config files started as the `ch_defconfig` of Cloud
-Hypervisor at its `ch-6.12.8` tag, which hypeman boots on Virtualization.framework in production.
-`olddefconfig` carries them forward to the pinned release. A change to either file means a new
-`Build`.
+disables it. The vz provider boots with an initrd that contains `shard-init`. The kernel also builds
+in the bridge, netfilter, conntrack, NAT and nf_tables, which a runtime inside the guest needs
+(SHARD-247). It builds in EROFS with xattrs, ACLs and LZ4, for the read-only base disk that
+Firecracker mounts under its overlay (SHARD-265). Both config files started as the `ch_defconfig` of
+Cloud Hypervisor at its `ch-6.12.8` tag, which hypeman boots on Virtualization.framework in
+production. `olddefconfig` carries them forward to the pinned release. A change to either file means
+a new `Build`.
 
 Both configs leave MPTCP out. At every boot, `shard-init` adds an nftables rule at the raw
 prerouting hook that drops IPv4 TCP packets carrying IP options, before the guest stack parses them.
@@ -65,8 +65,7 @@ leaves `kernel` empty.
 
 ### The dev path
 
-Before the first release, or to boot a kernel that is not released, a daemon can take a kernel from
-disk:
+To boot a kernel that is not released, a daemon can take a kernel from disk:
 
 ```
 SHARD_KERNEL=/path/to/Image-arm64 SHARD_KERNEL_SHA256=<its sha256> shard daemon ...

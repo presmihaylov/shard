@@ -82,7 +82,7 @@ To set up a server and save a connection to it, see [Mint a token and connect re
 | `SHARD_API_KEY` | CLI, SDKs | The API token. The clients trim the spaces around it and refuse a key with a control character other than a tab. Do not pass the key as a command argument. |
 | `SHARD_CA_FILE` | CLI, SDKs | A PEM file of the certificate authority that signed the server's certificate, for an `https` server only. Without it, the system's certificate authorities verify the server. |
 | `XDG_CONFIG_HOME` | CLI | Moves the saved connection to `$XDG_CONFIG_HOME/shard/config.json`. The CLI ignores a relative path. |
-| `NO_COLOR` | CLI | Any value that is not empty turns off color in `shard setup`. |
+| `NO_COLOR` | CLI | Any value that is not empty turns off color in `shard setup` and in the prompt of `shard prune`. |
 | `SHARD_INIT_PATH` | daemon | The host path of the guest supervisor, `shard-init`. The default on Linux is `/usr/local/bin/shard-init`. On a Mac, the daemon boots the Linux one it carries. |
 | `SHARD_KERNEL`, `SHARD_KERNEL_SHA256` | daemon | A guest kernel file and its SHA-256, in place of the kernel release, for Firecracker and vz. Set both or neither. They are for a developer with a fresh kernel build, not for an install. |
 
@@ -115,11 +115,13 @@ shard: cannot connect to the shard daemon at /srv/shard/shard.sock: is it runnin
 }
 ```
 
-- **Plain text:** the file holds the key as plain text. Setup makes the directory `0700` and the file `0600`, and replaces the whole file on each save.
-- **No other fields:** the CLI refuses a file with any other field.
-- **Change it:** run `shard setup` again. Its first screen names the saved server, and offers to check, replace or remove the connection, or to set up this machine instead.
-- **Set up this machine instead:** local setup, a repair or an upgrade on a machine with a saved connection offers to remove it, and lists the removal among the changes. It removes the connection only once setup succeeds. A `SHARD_REMOTE` in the environment still overrides the local daemon after that.
-- **One server per key:** the CLI sends the saved key only to the saved server: the same scheme, host and port. A `SHARD_REMOTE` or `--remote` that names another server needs its own `SHARD_API_KEY`:
+The file holds the key as plain text. Setup makes the directory `0700` and the file `0600`, and replaces the whole file on each save. The CLI refuses a file with any other field.
+
+To change the connection, run `shard setup` again. Its first screen names the saved server, and offers to check, replace or remove the connection, or to set up this machine instead.
+
+Local setup, a repair or an upgrade on a machine with a saved connection offers to remove it, and lists the removal among the changes. It removes the connection only once setup succeeds. A `SHARD_REMOTE` in the environment still overrides the local daemon after that.
+
+The CLI sends the saved key only to the saved server: the same scheme, host and port. A `SHARD_REMOTE` or `--remote` that names another server needs its own `SHARD_API_KEY`:
 
 ```text
 shard: the saved API key is for https://shard.example.com, so shard does not send it to https://staging.example.com; set SHARD_API_KEY, or run shard setup
@@ -145,22 +147,24 @@ The main paths under the root:
 
 ```text
 /var/lib/shard/
-├── shard.sock     the API socket
-├── daemon.lock    keeps one daemon on this root
-├── sandboxes/     one directory per sandbox: its record and its logs
-├── snapshots/     saved snapshots
-├── checkpoints/   the saved memory of paused sandboxes
-├── images/        the pulled images
-├── secrets/       the secret store
-├── policies/      the network policies
-├── auth/          the signing key and token ledger of shard serve
-├── proxy/         the certificate authority of the egress proxy
-├── kernel/        the guest kernel for Firecracker and vz
-└── .reserve       64 MiB held back, so a full disk can still free space
+├── shard.sock        the API socket
+├── daemon.lock       keeps one daemon on this root
+├── sandboxes/        one directory per sandbox: its record and its logs
+├── snapshots/        saved snapshots
+├── checkpoints/      the saved memory of paused sandboxes
+├── images/           the pulled images
+├── secrets/          the secret store
+├── policies/         the network policies
+├── auth/             the signing key and token ledger of shard serve
+├── sandbox-tokens/   the hashes of the sandbox tokens
+├── network/          the addresses the sandboxes hold
+├── proxy/            the certificate authority of the egress proxy
+├── kernel/           the guest kernel for Firecracker and vz
+└── .reserve          64 MiB held back, so a full disk can still free space
 ```
 
 When the host has a `shard` group, `shard.sock` is `0660` for that group and the root is `0710`, so the group can reach the socket and read nothing else. Otherwise the socket is `0600`, and only its owner can open it.
 
-The lock says whether a daemon is up. For `auth/`, see [Authentication](/docs/reference/auth/#the-signing-key-and-the-ledger).
+For `auth/`, see [Authentication](/docs/reference/auth/#the-signing-key-and-the-ledger).
 
 On Firecracker, the root must be on a filesystem that clones a file by sharing its blocks: XFS with `reflink=1`, or Btrfs. A Firecracker daemon probes the root when it starts. When the root cannot clone, the daemon makes an XFS image beside it at `<root>.xfs`, mounts it over the root, and adds an `/etc/fstab` line for it. No other provider needs this.

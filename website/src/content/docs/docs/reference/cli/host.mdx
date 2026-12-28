@@ -96,7 +96,7 @@ A create through shard serve never pulls from a private address: loopback, RFC 1
 
 An exec or a log follow past its cap answers 429 and names the flag that sets it; nothing running is ended to make room. Once exited execs keep more output than `--exec-output-budget`, the oldest is dropped as if deleted; one created to be attached keeps its output for a minute or until that attach. Output a process the command left behind keeps open is cut 2s after the last byte moved, and stderr says so.
 
-Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
+Runs only on the daemon host. It refuses `--remote` and `SHARD_REMOTE`, and ignores a saved connection.
 
 ### shard daemon status
 
@@ -149,7 +149,7 @@ Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved 
 
 ## shard info
 
-Show available providers and the default for this host.
+Show the provider a daemon would use on this host, and why.
 
 ```text
 shard info [OPTIONS]
@@ -206,7 +206,7 @@ Each client may hold 32 connections that have not yet sent a valid token. Behind
 
 The default signing key is created automatically on first use. A custom signing key file must already exist.
 
-Runs only on the daemon host and refuses `--remote`, `SHARD_REMOTE` and a saved connection.
+Runs only on the daemon host. It refuses `--remote` and `SHARD_REMOTE`, and ignores a saved connection.
 
 ## shard setup
 

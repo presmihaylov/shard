@@ -128,7 +128,7 @@ class Shard:
         return Sandbox(self._transport, self._create(body))
 
     def get(self, ref: str) -> Sandbox:
-        """Return a sandbox by id, id prefix or name."""
+        """Return a sandbox by id or name."""
         record = self._transport.answer(
             models.Inspection, lambda: get_sandbox.sync_detailed(ref, client=self._transport.api)
         )
@@ -359,7 +359,7 @@ class Snapshots:
         return [_types.snapshot(record) for record in records]
 
     def inspect(self, ref: str) -> Snapshot:
-        """Return a snapshot by id, id prefix or name."""
+        """Return a snapshot by id or name."""
         record = self._transport.answer(
             models.Snapshot, lambda: get_snapshot.sync_detailed(ref, client=self._transport.api)
         )

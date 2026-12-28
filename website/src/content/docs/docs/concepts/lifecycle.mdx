@@ -145,6 +145,10 @@ A process with the `always` restart policy starts again from the beginning, and 
 
 To stop and start a sandbox step by step, see [Stop and start a sandbox](/docs/essentials/stop-and-start/).
 
+### `resize`
+
+`resize` changes the `--memory`, `--vcpus`, `--disk` or `--swap` of a `stopped` sandbox, and a bound you leave out keeps its value. The disk can only grow, and it grows at once. The other bounds apply from the next `start`.
+
 ### `pause`
 
 `pause` saves the memory and the processes to disk and frees the memory.
@@ -179,6 +183,10 @@ To make a snapshot and create from it, see [Snapshot a sandbox and create from i
 - It refuses a `running` or `paused` sandbox unless you pass `--force`. Then it stops the sandbox first, with the sandbox's own grace.
 - A `pending` sandbox needs no `--force`: the remove cancels its download.
 
+### `prune`
+
+`prune` removes every stopped sandbox. It lists them and asks for confirmation first, unless you pass `--force`.
+
 ## failed is terminal
 
 A `failed` sandbox refuses every command except `inspect` and `remove`. It answers `409 sandbox_failed` with the reason. Read the reason, then remove the sandbox.
@@ -198,7 +206,7 @@ If the process stays silent for that whole time, the sandbox becomes `unresponsi
 
 Silence alone does not make shard end an `unresponsive` sandbox. The process can come back with the same virtual machine, and when it answers, the sandbox is `running` again.
 
-Until then, `exec`, `start` and `pause` refuse it, and `exec` says `wait for it to answer, or end it with shard stop <id>`. `stop` and `remove --force` give it one more second to answer, then kill it.
+Until then, `exec`, `start` and `pause` refuse it, and `exec` says `wait for it to answer, or end it with shard stop <name>`. `stop` and `remove --force` give it one more second to answer, then kill it.
 
 If the process dies, the sandbox becomes `stopped`. If a `pause` wrote its checkpoint before the process died, the sandbox becomes `paused` with that checkpoint instead.
 
@@ -210,3 +218,11 @@ A sandbox that already runs does not depend on the daemon. When the daemon stops
 - A `paused` sandbox with no checkpoint becomes `stopped`.
 - A create in progress becomes `failed`, with the reason `the daemon restarted before the create finished`.
 - A fork copy in progress becomes `failed`, with the reason `the daemon restarted before the fork finished`.
+
+## When the host reboots
+
+A reboot stops the sandboxes and keeps their files. On a Linux host where setup installed the service, `shard-shutdown.service` stops them cleanly before the host goes down. Each running sandbox gets 5 seconds after SIGTERM, then SIGKILL, and the whole shutdown step takes at most 90 seconds. The sandboxes become `stopped` with the reason `host shutdown`.
+
+When the daemon starts after the reboot, it starts each of those sandboxes that has a process with the `always` restart policy, or an `unless-stopped` one that `shard kill` did not end. The others stay `stopped` until you run `shard start`.
+
+Once the shutdown step has run, the daemon refuses `start`, `create`, `resume` and `fork` until it restarts. If you cancel the shutdown after that, run `systemctl restart shard shard-shutdown` to bring the sandboxes back.

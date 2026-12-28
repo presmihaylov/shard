@@ -19,9 +19,9 @@ any other `--provider`, because the other substrate has never heard of those san
 | Exit code | host-verified, behind the sentry, but an `exec` of code the sandbox controls can forge a named process's (see "Who may start or stop a named process") | **guest-attested**, and lost if PID 1 dies while the daemon is down or the daemon dies mid-stop (see the Sysbox section) | **guest-attested**, because guest root is host root | host-verified, behind the VM | host-verified, behind the VM |
 | Status | every verb | every required verb, no optional verb | every required verb, no optional verb | every verb on Apple silicon with macOS 14+; no pause or resume on 13 or on Intel | every verb |
 
-The capability table uses the CLI names. The first row holds the required verbs. The other rows
-are the optional verbs, the swap file and the resize: `Capabilities` reports each one, and the daemon refuses
-the ones a substrate lacks.
+The capability table uses the CLI names. The first row holds the required verbs. The other rows are
+the optional verbs, the swap file and the resize. `Capabilities` has a flag for each of them except
+the resize of memory, vCPUs and swap, and the daemon refuses the ones a substrate lacks.
 
 | Verb | gVisor | Sysbox | runc | vz | Firecracker |
 |---|---|---|---|---|---|
@@ -29,6 +29,7 @@ the ones a substrate lacks.
 | `pause` | yes | **no** | **no** | Apple silicon on macOS 14+, **no** on 13 or on Intel | yes |
 | `resume` | yes | **no** | **no** | Apple silicon on macOS 14+, **no** on 13 or on Intel | yes |
 | `fork` of a running sandbox | yes | **no** | **no** | Apple silicon on macOS 14+, **no** on 13 or on Intel | yes |
+| `port` | yes | yes | yes | yes | yes |
 | `--swap` above 0 | **no** | **no** | **no** | yes | yes |
 | `resize` of memory, vCPUs and swap | yes | yes | yes | yes | yes |
 | `resize --disk` that grows the disk | yes | yes | yes | yes | yes |
@@ -57,8 +58,9 @@ pass instead.
 **A root leaves room for the sockets under it.** A unix socket path holds at most 107 bytes on Linux
 and 103 on macOS. A vz VM's sockets sit under `<root>/sandboxes/<id>/`. A Firecracker vmm's sockets
 sit in its jail, `<root>/jail/firecracker/<id>/root/`. So at start the daemon refuses a root longer
-than 51 bytes for Firecracker, 58 for vz, or 96 for the container substrates (92 on macOS). The
-refusal names the longest root that fits (SHARD-358, SHARD-306).
+than 51 bytes for Firecracker, 58 for vz, 86 for gVisor, or 96 for Sysbox and runc. gVisor's longest
+socket is the one a port forward uses, under `<root>/exec/`. The refusal names the longest root that
+fits (SHARD-358, SHARD-306).
 
 **A daemon upgrade keeps the output of a running microVM, and a downgrade does not.** A guest booted
 before the logs protocol names no version in its state and sends raw output. A newer daemon lands
@@ -184,10 +186,10 @@ every sandbox would run unconfined. So the daemon refuses the runc provider ther
 
 ## Required verbs against optional verbs
 
-Sixteen verbs are required, beside `Name`. Every substrate must do all of them, and none of them
+Eighteen verbs are required, beside `Name`. Every substrate must do all of them, and none of them
 has a capability flag. They are `CheckResources`, `Create`, `Start`, `Stop`, `Remove`, `Snapshot`,
-`Exec`, `Signal`, `StartProcess`, `StopProcess`, `Processes`, `ProcessLogPath`, `Status`,
-`HeldLogs`, `AdoptStaging`, and `Capabilities` itself.
+`Exec`, `Signal`, `HangUp`, `CanHangUp`, `StartProcess`, `StopProcess`, `Processes`,
+`ProcessLogPath`, `Status`, `HeldLogs`, `AdoptStaging`, and `Capabilities` itself.
 
 `CheckResources` answers whether the substrate can run under a bound before the orchestrator writes
 a record, so a refusal leaves nothing in `list`. A VM's memory is real memory, so vz and
@@ -209,11 +211,13 @@ symlink as a link and never follows it out of the tree. Firecracker reflinks `ov
 `vz` makes an APFS clone of `disk.img`, so the copy shares the source's blocks. A Firecracker root
 always reflinks, because the daemon refuses or provisions any other root at its start.
 
-Three verbs are optional: `Pause`, `Resume` and `Fork`. `Capabilities` reports one boolean per
-optional verb, and it is the only place where one substrate may differ from another. `fork` takes a
-running source and refuses any other state. It freezes the source for a moment, captures its memory
-and files, lets the same runtime run on, and restores the new sandbox from that capture, never from
-an older checkpoint (SHARD-457). gVisor, Firecracker and `vz` fork this way.
+Four verbs are optional: `Pause`, `Resume`, `Fork` and `DialPort`, which carries a `shard port`
+forward and which every substrate has today. `Capabilities` reports one boolean per optional verb,
+plus one for swap and one for a disk that grows, and it is the only place where one substrate may
+differ from another. `fork` takes a running source and refuses any other state. It freezes the
+source for a moment, captures its memory and files, lets the same runtime run on, and restores the
+new sandbox from that capture, never from an older checkpoint (SHARD-457). gVisor, Firecracker and
+`vz` fork this way.
 
 ### What vz does and does not do
 
@@ -406,18 +410,18 @@ names the largest `--disk` that still grows.
 starts the daemon over a root that it turns into an XFS image, and runs `create` with `--memory`. It
 checks the vmm's jail, uid and seccomp filter, its host cgroup and its bounds, then `run`, `ps`,
 `logs`, `exec`, a process that exits under `run --attach` and one that `kill` ends. One guest
-outgrows its memory and stops with its reason, nothing starts it again, and `start` brings it back
-over its kept files with its process. The run then checks the policy and
-the proxy on the vmm's link, a daemon restart that adopts the vmm, and a vmm lost while the daemon
-was down. After that come a live `fork`, `pause`, `resume`, `stop` with the
-cgroup kept empty, a snapshot by reflink, two sandboxes from it, a smaller `--disk` refused by
-name, a larger one that the guest sees grown, `start` back into that cgroup, and `remove`. The last check is a host with no link,
-no namespace, no vmm, no jail, no cgroup, no image and no fstab line left. It runs on demand only.
-It needs `/dev/kvm`, which no CI runner and no cloud devbox has, so CI, `make check`, `make e2e` and
-`make devbox-e2e` never call it. To run it, rent a bare-metal KVM box, run
-`sudo make e2e-firecracker` there with `erofs-utils`, `xfsprogs`, `firecracker`, `jailer` and Go on
-it, and destroy the box. `SHARD_KERNEL` and `SHARD_KERNEL_SHA256` point the run at a kernel on the
-box. When they are unset, the daemon fetches the release.
+outgrows its memory and stops with its reason, and the daemon starts it again over its kept files
+with its process. The run then checks the policy and the proxy on the vmm's link, a daemon restart
+that adopts the vmm, and a vmm lost while the daemon was down. After that come a live `fork`,
+`pause`, `resume`, a `resume` refused under another Firecracker version and the `stop` and `start`
+after it, `stop` with the cgroup kept empty, a snapshot by reflink, two sandboxes from it, a smaller
+`--disk` refused by name, a larger one that the guest sees grown, `start` back into that cgroup, and
+`remove`. The last check is a host with no link, no namespace, no vmm, no jail, no cgroup, no image
+and no fstab line left. It runs on demand only. It needs `/dev/kvm`, which no CI runner and no cloud
+devbox has, so CI, `make check`, `make e2e` and `make devbox-e2e` never call it. To run it, rent a
+bare-metal KVM box, run `sudo make e2e-firecracker` there with `erofs-utils`, `xfsprogs`,
+`firecracker`, `jailer` and Go on it, and destroy the box. `SHARD_KERNEL` and `SHARD_KERNEL_SHA256`
+point the run at a kernel on the box. When they are unset, the daemon fetches the release.
 
 The guest reaches the resolver and the proxy on the bridge address, which a rented box with `ufw`
 on drops in `INPUT`. The daemon lets the bridge through `ufw` and `firewalld` itself, so the suite
@@ -782,6 +786,9 @@ outlives the `shard daemon` that created it, and the next daemon finds it by tha
   seeded from it read that file and share nothing with each other;
 - `Snapshot` keeps a guest symlink to a host path as a link, and never copies the host file;
 - `Snapshot` refuses a source that is running, naming both the sandbox and its state;
+- a setuid binary runs as its owner, and a restart drops the `noNewPrivileges` of an older bundle;
+- a second provider over the same state adopts a running sandbox, and its processes keep logging;
+- `DialPort` carries bytes both ways, and a forward outlives a stop and a start;
 - `Capabilities` and the verbs agree, and every refusal names the provider and the verb.
 
 Every substrate runs it from its own `*_integration_test.go` under `make itest`. On Sysbox and runc
@@ -793,8 +800,9 @@ Firecracker.
 forks one running source several times, and proves that the source runs on with its pid and its
 files after each fork (SHARD-457).
 
-It proves nothing about the network. Every provider on Linux joins a namespace that the network
-service built, and `vz` joins none, so there is nothing to generalize yet.
+Beyond the port forward, it proves nothing about the network. Every provider on Linux joins a
+namespace that the network service built, and `vz` joins none, so there is nothing to generalize
+yet.
 
 It does not prove that systemd runs as a sandbox's own init, because no substrate allows it.
 `shard-init` is PID 1 on every provider, and systemd refuses the system-manager role when it is not

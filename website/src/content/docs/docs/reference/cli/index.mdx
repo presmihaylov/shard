@@ -74,7 +74,7 @@ Run `shard COMMAND --help` for options and examples.
 | --- | --- |
 | [`shard capabilities`](/docs/reference/cli/host/#shard-capabilities) | show the lifecycle verbs, swap and disk grow the server supports |
 | [`shard daemon`](/docs/reference/cli/host/#shard-daemon) | start the daemon or show its status |
-| [`shard info`](/docs/reference/cli/host/#shard-info) | show available providers and the default for this host |
+| [`shard info`](/docs/reference/cli/host/#shard-info) | show the provider a daemon would use on this host, and why |
 | [`shard serve`](/docs/reference/cli/host/#shard-serve) | start an HTTP API server with token authentication |
 | [`shard setup`](/docs/reference/cli/host/#shard-setup) | configure a local sandbox host or a remote connection |
 | [`shard tokens`](/docs/reference/cli/host/#shard-tokens) | create, list and revoke API keys |
@@ -108,7 +108,7 @@ shard: --remote goes before the verb: shard --remote <url> list
 
 A command's own options go before its arguments, as in `shard exec -it web sh`. shard reads an option after an argument as an argument, and the error says to put the flags before the arguments.
 
-`run`, `logs` and `kill` also take their options after the sandbox and the process name, as in `shard logs web api -f`. In `run`, the command starts at the first word that is not an option. Put `--` before a command that starts with a dash.
+`run`, `logs` and `kill` also take their options after the sandbox and the process name, as in `shard logs web api -f`. In `run`, the command starts at the first word that is not an option. Put `--` before a command that starts with a dash. `port add` also takes `--public` after its arguments. `ssh` passes what follows the sandbox to OpenSSH, where a remote command goes after `--`.
 
 ## Remote and local commands
 
@@ -124,20 +124,21 @@ The client refuses `SHARD_CA_FILE` with an `http` remote before it connects.
 
 Some commands act on this host's files and processes, so they run only on the daemon host:
 
-- `pull`, `image list`, `image remove`, `image prune`, `daemon status`, `info`, `tokens mint`, `tokens list` and `tokens revoke` refuse `--remote`, `SHARD_REMOTE` and a saved connection. Their error names the command.
+- `pull`, `image list`, `image load`, `image remove`, `image prune`, `daemon status`, `daemon park`, `info`, `tokens mint`, `tokens list` and `tokens revoke` refuse `--remote`, `SHARD_REMOTE` and a saved connection. Their error names the command.
 - `daemon` and `serve` refuse `--remote` and `SHARD_REMOTE`, and ignore a saved connection.
 - `--remote ""` runs a command on this host even when a connection is saved.
 - `tokens scopes` asks the server, so it follows the remote.
 
 ## Names and aliases
 
-A command has one name. `list` and `remove` also take `ls` and `rm`, at the top level and under `image`, `secret`, `policy` and `snapshot`. `tokens list` takes `ls`. An alias runs the same code and prints the same help, and the help never lists it.
+A command has one name. `list` and `remove` also take `ls` and `rm`, at the top level and under `image`, `port`, `secret`, `policy` and `snapshot`. `tokens list` takes `ls`. An alias runs the same code and prints the same help, and the help never lists it.
 
 Short options:
 
 | Command | Short | Long |
 | --- | --- | --- |
 | `exec` | `-i`, `-t`, `-it` for both | `--interactive`, `--tty` |
+| `image load` | `-i` | `--input` |
 | `list` | `-q` | `--quiet` |
 | `logs`, `policy logs` | `-f` | `--follow` |
 | `run` | `-e`, `-w`, `-u` | `--env`, `--workdir`, `--user` |
@@ -155,6 +156,10 @@ The Format column shows the default `--format`. A dash means the command has no 
 | `create` | - | the id |
 | `run` | - | the process name, or the process's output with `--attach` |
 | `exec` | - | the command's output |
+| `shell` | - | the shell's session |
+| `ssh` | - | the ssh session |
+| `ssh-config` | - | the `Host *.shard` block for `~/.ssh/config` |
+| `ssh-proxy` | - | the bytes of one ssh connection |
 | `list` | table | the sandboxes, or one id per line with `-q` |
 | `ps` | table | the processes of the sandbox |
 | `logs` | - | the output of one process |
@@ -164,11 +169,15 @@ The Format column shows the default `--format`. A dash means the command has no 
 | `remove` | - | the id of each sandbox, or nothing for a missing one with `--force` |
 | `prune` | - | the id of each stopped sandbox it removed |
 | `fork` | - | the new id |
+| `resize` | - | the id |
+| `port add` | - | each address the port answers on, as `INTERFACE ADDRESS:PORT` |
+| `port list` | table | the forwarded ports |
+| `port remove` | - | the host port |
 | `cp` | - | nothing |
 
 Without `--all`, `list` leaves out stopped sandboxes. The table then ends with a count on stderr, such as `2 stopped sandboxes; shard list --all`. JSON and `-q` output have no such line.
 
-`stop`, `remove`, `pause` and `resume` take more than one sandbox, as in `shard stop $(shard list -q)`. Each id prints as soon as its sandbox succeeds. If a sandbox fails, the command goes on to the next one. It prints the failures on stderr at the end and exits with code 1.
+`stop`, `remove`, `pause` and `resume` take more than one sandbox, as in `shard stop $(shard list -q)`. Each id prints as soon as its sandbox succeeds. If a sandbox fails, the command goes on to the next one, unless you interrupted it, the daemon does not answer or the server refused the token. It prints the failures on stderr at the end and exits with code 1. `prune` works the same way.
 
 **Images, snapshots, secrets and network policies**
 
@@ -176,6 +185,7 @@ Without `--all`, `list` leaves out stopped sandboxes. The table then ends with a
 | --- | --- | --- |
 | `pull` | - | the reference and the digest |
 | `image list` | table | the images |
+| `image load` | - | the reference and the digest of each image |
 | `image remove` | - | the reference |
 | `image prune` | - | each reference it removed |
 | `snapshot create` | - | the snapshot id |
@@ -183,7 +193,7 @@ Without `--all`, `list` leaves out stopped sandboxes. The table then ends with a
 | `snapshot inspect` | json | the record |
 | `snapshot remove` | - | the id or name it was given |
 | `secret set`, `secret remove` | - | the name |
-| `secret list` | table | the secrets, never a value |
+| `secret list` | table | the secrets, or those of one sandbox with `--sandbox`, never a value |
 | `secret grant`, `secret ungrant` | - | the sandbox id |
 | `policy create`, `policy remove` | - | the name |
 | `policy show` | json | the policy and the sandboxes that hold it |
@@ -195,9 +205,10 @@ Without `--all`, `list` leaves out stopped sandboxes. The table then ends with a
 
 | Command | Format | Prints |
 | --- | --- | --- |
-| `capabilities` | table | the nine lifecycle verbs and swap, and whether the server supports each |
+| `capabilities` | table | the lifecycle verbs, swap and disk growth, and whether the server supports each |
 | `daemon` | - | its log |
 | `daemon status` | table | the daemon's state and its tasks |
+| `daemon park` | - | `parked <n>, stuck <n>, skipped <n>`, or a line that says no shutdown is queued |
 | `info` | table | the provider a daemon would pick, and why |
 | `serve` | - | its log |
 | `setup` | - | the wizard, or a checklist when you give every answer as an option |
@@ -233,7 +244,7 @@ A `--format json` call writes one value or nothing:
     "image": "python:3.12",
     "provider": "gvisor",
     "state": "running",
-    "resources": {"memory_mib": 512, "vcpus": 1, "disk_mib": 2048},
+    "resources": {"memory_mib": 512, "vcpus": 1, "disk_mib": 2048, "swap_mib": 0},
     "processes": [
       {
         "name": "api",
@@ -251,7 +262,7 @@ A `--format json` call writes one value or nothing:
 ]
 ```
 
-`id`, `image`, `provider`, `state`, `resources`, `stop_grace_seconds` and `created_at` are always present. `state` is `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped` or `failed`. `resources` holds `memory_mib`, `vcpus` and `disk_mib`. Every other field is absent when empty:
+`id`, `image`, `provider`, `state`, `resources`, `stop_grace_seconds` and `created_at` are always present. `state` is `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped` or `failed`. `resources` holds `memory_mib`, `vcpus`, `disk_mib` and `swap_mib`. Every other field is absent when empty:
 
 | Field | Present when |
 | --- | --- |
@@ -259,12 +270,16 @@ A `--format json` call writes one value or nothing:
 | `digest` | the provider created it; the image digest |
 | `snapshot` | `create --snapshot` made it; the snapshot id |
 | `forked_from` | `fork` made it; the id of the source sandbox |
+| `kernel` | the provider boots a guest kernel; the kernel it runs |
 | `stopped_reason` | shard stopped it with no operator, or `shard-init` died on a stop |
-| `oom` | the host ended it for its memory: `{"kills": 1, "killed_at": "2026-10-01T09:40:00Z", "restart_at": "2026-10-01T09:40:05Z"}`, where `restart_at` is a start the daemon still owes |
+| `oom` | the host ended it for its memory: `{"kills": 1, "killed_at": "2026-10-01T09:40:00Z", "restart_at": "2026-10-01T09:40:05Z"}`, where `restart_at` is when the daemon starts it again, absent once a start ran or a stop cancelled it |
 | `failed_reason` | `state` is `failed` |
 | `processes` | `run` started a process in it |
-| `secrets` | it holds a placeholder; the secret names |
+| `secrets` | it holds a grant of a stored secret; the secret names |
+| `secret_env` | a grant uses another variable than the secret's name; the variable by secret name, empty for `--no-env` |
+| `sandbox_secrets` | it owns secrets, set with `secret set --sandbox`; their names |
 | `policy` | it holds a network policy |
+| `ports` | it forwards ports; each `host_port` and `guest_port`, with `public` when true |
 | `started_at` | the daemon started it at least once; a resume keeps the first start |
 
 A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` and `user` when the run set them. `killed` is true once `shard kill` ended it, until a run of the same name. `ps --format json` prints the same records as an array.
@@ -283,7 +298,7 @@ A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` an
   "image": "python:3.12",
   "provider": "gvisor",
   "state": "stopped",
-  "resources": {"memory_mib": 512, "vcpus": 1, "disk_mib": 2048},
+  "resources": {"memory_mib": 512, "vcpus": 1, "disk_mib": 2048, "swap_mib": 0},
   "processes": [
     {
       "name": "api",
@@ -293,6 +308,7 @@ A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` an
     }
   ],
   "policy": "api-only",
+  "stop_grace_seconds": 30,
   "created_at": "2026-10-01T09:30:00Z",
   "egress": {
     "rules": [
@@ -328,6 +344,27 @@ A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` an
 
 `name` and `source_name` are absent when empty. `disk_mib` and `memory_mib` are the bounds the source ran under. `size` is the space the copy takes on the host, in bytes.
 
+### Ports
+
+`port list` prints an array of forwards:
+
+```json
+[
+  {
+    "sandbox": "misty-otter-81c0",
+    "sandbox_name": "web",
+    "host_port": 8080,
+    "guest_port": 3000,
+    "public": false,
+    "address": "127.0.0.1",
+    "listening": true,
+    "reachable_on": [{"interface": "lo", "address": "127.0.0.1"}]
+  }
+]
+```
+
+`listening` is false while the sandbox is not running, or while the host refuses the port, and `reachable_on` is then empty. `error` says why the port of a running sandbox does not listen, or what its last connection hit. `sandbox_name` and `error` are absent when empty.
+
 ### Images, secrets, policies and tokens
 
 `image list` prints an array of images. `digest` is the full digest, `size` is in bytes, and `broken` is absent when empty:
@@ -351,6 +388,21 @@ A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` an
     "name": "API_TOKEN",
     "destinations": ["api.example.com"],
     "placeholder": "mock-API_TOKEN",
+    "updated_at": "2026-10-01T09:30:00Z"
+  }
+]
+```
+
+`secret list --sandbox` prints the secrets of one sandbox. `owner` is `sandbox` for a secret the sandbox owns and `host` for a grant of a stored one. `env` is the variable that holds the placeholder. A secret with no variable has `"no_env": true` instead:
+
+```json
+[
+  {
+    "name": "API_TOKEN",
+    "owner": "host",
+    "placeholder": "mock-API_TOKEN",
+    "destinations": ["api.example.com"],
+    "env": "API_TOKEN",
     "updated_at": "2026-10-01T09:30:00Z"
   }
 ]
@@ -398,16 +450,16 @@ A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` an
   "started_at": "2026-10-01T09:30:00Z",
   "socket": "/var/lib/shard/shard.sock",
   "provider": "gvisor",
-  "capabilities": {"pause": true, "resume": true, "fork": true, "port": true, "swap": false},
+  "capabilities": {"pause": true, "resume": true, "fork": true, "port": true, "swap": false, "disk_grow": true},
   "proxy": {"plain_port": 30080, "tls_port": 30443},
   "tasks": [{"name": "proxy", "state": "running", "restarts": 0}]
 }
 ```
 
-`capabilities` is the body of `GET /v0/capabilities`, with the same ten keys for every provider:
+`capabilities` is the body of `GET /v0/capabilities`, with the same keys for every provider:
 
 ```json
-{"create": true, "start": true, "stop": true, "remove": true, "pause": true, "resume": true, "fork": false, "snapshot": true, "port": true, "swap": false}
+{"create": true, "start": true, "stop": true, "remove": true, "pause": true, "resume": true, "fork": false, "snapshot": true, "port": true, "swap": false, "resize": true, "disk_grow": true}
 ```
 
 `version` prints the client and daemon versions. On a Mac, it adds `shim`, which is `embedded` or `absent`:
@@ -422,13 +474,16 @@ A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` an
 | --- | --- |
 | `list` | `ID NAME IMAGE STATE UPTIME PROCESSES POLICY` |
 | `ps` | `NAME STATE RESTARTS EXIT POLICY COMMAND` |
+| `port list` | `SANDBOX HOST GUEST VISIBILITY REACHABLE-ON` |
 | `image list` | `REFERENCE DIGEST SIZE CREATED` |
 | `snapshot list` | `ID NAME SOURCE IMAGE SIZE CREATED` |
 | `secret list` | `NAME DESTINATIONS PLACEHOLDER UPDATED` |
+| `secret list --sandbox` | `NAME OWNER VARIABLE DESTINATIONS PLACEHOLDER UPDATED` |
 | `policy list` | `NAME RULES` |
 | `tokens list` | `ID NAME ISSUED EXPIRES SCOPES STATUS` |
 | `tokens scopes` | `SCOPE DESCRIPTION` |
 | `capabilities` | `CAPABILITY SUPPORTED` |
+| `info` | `FIELD VALUE` |
 
 In `list`, PROCESSES is the processes that have not ended, of all the sandbox has, such as `2/3`, or `-` for none. In `ps`, RESTARTS is `2/5` for an `on-failure` policy with 5 retries, and EXIT is `-` before the first exit, the exit code, or `signal 15`.
 
@@ -445,8 +500,9 @@ The commands that print JSON by default have these tables:
 | --- | --- |
 | 0 | the verb did what it says |
 | 1 | any failure of shard, or of the request, with `shard: <reason>` on stderr |
-| the command's code | `exec`, and `run --attach` with the process's last code |
-| 126, 127 | `exec` of a command that is not executable, or not found |
+| the command's code | `exec`, `shell`, and `run --attach` with the process's last code |
+| ssh's code | `ssh` |
+| 126, 127 | `exec` of a command that is not executable, or not found; `shell` exits 127 when the sandbox has no shell |
 | 1 or more | `exec` whose output was lost, so a lost stream never reads as a pass |
 | 128 + n | `run --attach` of a process that signal n ended |
 | 125 | `run` when shard itself fails, so a script tells it from a process that exits 1 |
@@ -455,4 +511,4 @@ The commands that print JSON by default have these tables:
 
 Ctrl+C on `run --attach` detaches: the process runs on, and `run` exits 0.
 
-`daemon status` exits 1 when a background task is in backoff, after it prints the whole status.
+`daemon status` exits 1 when a background task is in backoff, after it prints the whole status. `daemon park` exits 1 when a sandbox is stuck.

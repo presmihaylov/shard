@@ -127,16 +127,16 @@ func (h *Handler) reachSandbox(token sandboxtoken.Token, id string) error {
 
 // CreateTokenRequest asks for a token that is never more than the one that asks.
 type CreateTokenRequest struct {
-	Scopes               []string `json:"scopes" minItems:"1" maxItems:"20" doc:"The scopes of the new token, each one this token carries; token:write is refused."`
+	Scopes               []string `json:"scopes" minItems:"1" maxItems:"20" doc:"The scopes of the new token. The token that makes it must carry each one, and token:write is refused."`
 	Sandboxes            []string `json:"sandboxes" minItems:"1" maxItems:"100" doc:"The ids or names of the sandboxes the new token reaches, all of which must exist."`
-	ExpiresInSeconds     int64    `json:"expires_in_seconds" minimum:"1" maximum:"2592000" doc:"How long the new token lasts, which ends its open connections too; past this token's own expiry is refused."`
-	ConnectWithinSeconds int64    `json:"connect_within_seconds,omitempty" minimum:"1" maximum:"2592000" doc:"How long the new token opens connections; one already open goes on until the token expires. Absent is as long as the token lasts."`
-	SingleUse            bool     `json:"single_use,omitempty" doc:"Let the token make one request, whatever its answer; an upgrade that request opened goes on until the token expires."`
+	ExpiresInSeconds     int64    `json:"expires_in_seconds" minimum:"1" maximum:"2592000" doc:"How long the new token lasts, which ends its open connections too. It cannot go past the expiry of the token that makes it."`
+	ConnectWithinSeconds int64    `json:"connect_within_seconds,omitempty" minimum:"1" maximum:"2592000" doc:"How long the new token can open connections. An open connection stays until the token expires. Absent is as long as the token lasts."`
+	SingleUse            bool     `json:"single_use,omitempty" doc:"Let the token make one request, whatever the answer. A connection that request upgraded stays open until the token expires."`
 }
 
 // CreatedToken is a new token, whose value no later request answers.
 type CreatedToken struct {
-	ID            string     `json:"id" doc:"What revokes the token; it is not a secret."`
+	ID            string     `json:"id" doc:"The id that revokes the token. It is not a secret."`
 	Token         string     `json:"token" doc:"The bearer token. This answer is the only one that carries it."`
 	Scopes        []string   `json:"scopes"`
 	Sandboxes     []string   `json:"sandboxes" doc:"The ids of the sandboxes the token reaches; its requests name them by id."`
@@ -146,15 +146,15 @@ type CreatedToken struct {
 }
 
 type tokenPath struct {
-	ID string `path:"id" doc:"The token id its create answered."`
+	ID string `path:"id" doc:"The token id from the create response."`
 }
 
 func describeCreateToken(_ huma.Registry, op *huma.Operation) {
-	op.Description = "The new token never has more than the token that makes it: no other scope, no later expiry. It reaches its sandboxes by id and no host-wide route, so it makes no token either. It ends when it expires, when it is revoked, or when the token that made it expires or is revoked; a removed sandbox stays out of its reach though a later one draws the same id. One token has at most 1024 tokens that can still connect and makes 10 a second, past which the answer is 429 token_limit. The daemon socket itself takes no token, so there the answer is 403."
+	op.Description = "The new token cannot carry a scope its parent, the token that makes it, lacks, or expire after it. It reaches its sandboxes by id, never by name, and cannot create tokens. It ends when it expires, when it is revoked, or when its parent expires or is revoked. If one of its sandboxes is removed, it does not reach a later sandbox that gets the same id. A parent can have 1024 tokens that can still connect and can make 10 a second; past either limit the answer is 429 token_limit. The daemon socket takes no token, so there the answer is 403."
 }
 
 func describeRevokeToken(_ huma.Registry, op *huma.Operation) {
-	op.Description = "Ends the token and, within about a second, its open connections; 16 seconds at most when the daemon is slow to answer. Only an answer of 204 or 404 says the token is gone: a daemon that is stuck may leave the call unanswered, so send it again until one comes. A token revokes the ones it made, and one with the * scope revokes any token made here. Every other id is the same 404, the ids of tokens made with shard tokens mint included."
+	op.Description = "Ends the token and, within about a second, its open connections. This takes at most 16 seconds when the daemon is slow to answer. Only 204 or 404 means the token is gone, so repeat a call that got no answer. A token can revoke the tokens it made, and a token with the * scope can revoke any token made over the API. Any other id answers 404, including the id of a token made with shard tokens mint."
 }
 
 // parent is the ledger token behind a request, which only the front names.

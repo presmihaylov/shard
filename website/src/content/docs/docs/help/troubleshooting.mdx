@@ -23,7 +23,7 @@ client v0.1.2
 shard: cannot connect to the shard daemon at /var/lib/shard/shard.sock: is it set up? shard setup
 ```
 
-`shard capabilities` lists the nine lifecycle verbs and swap, and marks each one `true` or `false` for the provider the server runs.
+`shard capabilities` lists ten lifecycle verbs, swap and disk growth, and marks each one `true` or `false` for the provider the server runs.
 
 The CLI prefixes returned errors with `shard:`. The installer prints `error:` and a reason, and exits with code 1. Setup prints a failure beside the step that failed.
 
@@ -43,13 +43,13 @@ The installer prints the commands that add it, both for new shells and for the s
 </details>
 
 <details>
-<summary>Why does the installer say it has no build for linux-arm64?</summary>
+<summary>Why does the installer say it has no build for my machine?</summary>
 
 ```text
-has no build for linux-arm64
+has no build for linux-armv7l
 ```
 
-shard ships Linux builds for x86-64 only, and the error lists the builds that the release does have.
+shard has builds for Linux and macOS, each on x86-64 and arm64. The error names your system and lists the builds that the release has.
 
 </details>
 
@@ -267,13 +267,13 @@ Setup installs `nft`, so this happens only on a host set up without it. Install 
 <details>
 <summary>Why is a sandbox stopped after a reboot?</summary>
 
-A reboot ends every sandbox process. When the daemon comes back, it marks each sandbox that was running as stopped. `shard list` leaves stopped sandboxes out but says how many there are:
+A reboot ends every sandbox process. When the daemon comes back, it starts each sandbox that has a process with the restart policy `always`. It also starts one that has an `unless-stopped` process, unless you ended that process with `shard kill` or stopped the sandbox yourself. Every other sandbox stays stopped. `shard list` leaves stopped sandboxes out but says how many there are:
 
 ```text
 1 stopped sandbox; shard list --all
 ```
 
-`shard list --all` shows the reason next to the state: `stopped (daemon restarted and found no process)`. `shard start <name>` brings the sandbox back with its files.
+`shard list --all` shows the reason next to the state: `stopped (host shutdown)` after a clean reboot, or `stopped (daemon restarted and found no process)` after a crash or a power cut. `shard start <name>` brings the sandbox back with its files.
 
 An ordinary daemon restart leaves already running sandboxes alive, and the next daemon adopts them. An interrupted create, fork or restore can require cleanup instead.
 

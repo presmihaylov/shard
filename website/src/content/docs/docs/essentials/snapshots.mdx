@@ -100,17 +100,21 @@ with Shard() as shard:
 
 A snapshot is a copy of a stopped sandbox's files. It holds no memory and no processes, and it outlives the sandbox it came from.
 
-- **The source must be stopped.** A snapshot of a running or paused sandbox fails with `409 sandbox_not_stopped`, because its memory holds what a copy of its files would miss.
-- **Each create gets its own copy.** Every sandbox made from a snapshot has its own files, ID and address, so many sandboxes can start from one snapshot.
-- **A snapshot names its image.** A create from it needs that image at the same digest on the server, and never downloads one.
+The source must be stopped. A snapshot of a running or paused sandbox fails with `409 sandbox_not_stopped`, because a copy of its files would miss what is still in memory.
+
+Every sandbox made from a snapshot has its own files, ID and address, so many sandboxes can start from one snapshot.
+
+A snapshot names its image. A create from it needs that image at the same digest on the server, and never downloads one.
 
 ## How much room snapshots take
 
 All snapshots on a host share a budget, 100 GiB unless the daemon's `--snapshot-max-total-size` sets another.
 
-- **A create counts its source's whole disk bound while it copies.** The budget covers every stored snapshot at its real size, plus each copy still running at its source's disk bound. A create that could go past the budget fails with `400 invalid_request`. Remove a snapshot with `shard snapshot remove`, or raise the flag.
-- **shard never deletes a snapshot to make room.** A host that already holds more than the budget keeps every snapshot, but takes no new one until some are removed or the flag is raised.
-- **A smaller disk fills before the budget does.** On a host with less free space than the budget, a copy that runs out of room fails and leaves no partial snapshot. Set the flag below the free space to keep room for the sandboxes themselves.
+A stored snapshot counts at its real size. While a snapshot is being made, it counts at the whole disk bound of its source. If that could go past the budget, `shard snapshot create` fails with `400 invalid_request`. Remove a snapshot with `shard snapshot remove`, or raise the flag.
+
+shard never deletes a snapshot to make room. A host that already holds more than the budget keeps every snapshot, but takes no new one until you remove some or raise the flag.
+
+If the host has less free space than the budget, a copy that runs out of room fails and leaves no partial snapshot. Set the flag below the free space to keep room for the sandboxes themselves.
 
 ## What to pass again
 

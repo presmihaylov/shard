@@ -202,20 +202,20 @@ func New(cfg Config) *Service {
 type CreateRequest struct {
 	Image    string   `json:"image,omitempty" doc:"The image to create from. A create names exactly one of image and snapshot."`
 	Snapshot string   `json:"snapshot,omitempty" doc:"The snapshot id or name to create from. A create names exactly one of image and snapshot."`
-	Name     string   `json:"name,omitempty"`
-	Env      []string `json:"env,omitempty"`
-	WorkDir  string   `json:"workdir,omitempty"`
-	User     string   `json:"user,omitempty"`
+	Name     string   `json:"name,omitempty" doc:"A name that works in place of the id."`
+	Env      []string `json:"env,omitempty" doc:"Environment variables, each as KEY=VALUE."`
+	WorkDir  string   `json:"workdir,omitempty" doc:"The default directory for commands."`
+	User     string   `json:"user,omitempty" doc:"The default user for commands."`
 	// Secrets is what the guest gets a placeholder for, each under its own name unless SecretEnv names another.
-	Secrets   []string          `json:"secrets,omitempty"`
+	Secrets   []string          `json:"secrets,omitempty" doc:"The names of stored secrets to grant. The sandbox gets a placeholder for each, never the value."`
 	SecretEnv map[string]string `json:"secret_env,omitempty" doc:"The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable."`
 	// SandboxSecrets are secrets the sandbox owns: their values are set here, never in the host store, and go with the sandbox.
 	SandboxSecrets []SandboxSecretSpec `json:"sandbox_secrets,omitempty" maxItems:"256" doc:"Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy."`
 	// Policy is what the host enforces for the sandbox.
-	Policy    string          `json:"policy,omitempty"`
+	Policy    string          `json:"policy,omitempty" doc:"The name of the stored network policy to attach."`
 	Resources ResourceRequest `json:"resources" required:"false"`
 	// Ports are the host ports forwarded into the sandbox from its first start, as port add would forward them.
-	Ports []models.PortForward `json:"ports,omitempty"`
+	Ports []models.PortForward `json:"ports,omitempty" doc:"Host ports to forward into the sandbox."`
 	// StopGraceSeconds is how long each stop, rm --force and kill gives a process after SIGTERM; nil is the daemon's 30.
 	StopGraceSeconds *int `json:"stop_grace_seconds,omitempty" minimum:"0" maximum:"900" doc:"How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once."`
 }
@@ -249,8 +249,8 @@ func checkGrace(field string, seconds *int) error {
 // ResourceRequest is the bounds a create asks for. A nil memory is an omitted --memory, which a snapshot fills, and 0 is no bound on a container substrate.
 type ResourceRequest struct {
 	MemoryMiB *int64 `json:"memory_mib,omitempty" minimum:"0" maximum:"16777216" doc:"The memory bound in MiB. Absent, a create from a snapshot takes the snapshot's bound. Otherwise absent or 0 is 512 on the firecracker and vz providers, and no bound on gvisor, runc and sysbox."`
-	VCPUs     int    `json:"vcpus" required:"false" minimum:"0"`
-	DiskMiB   int64  `json:"disk_mib" required:"false" minimum:"0" maximum:"16777088"`
+	VCPUs     int    `json:"vcpus" required:"false" minimum:"0" doc:"The CPU count. Absent or 0 is every CPU of the host, up to 32 on firecracker and up to the framework's limit on vz."`
+	DiskMiB   int64  `json:"disk_mib" required:"false" minimum:"0" maximum:"16777088" doc:"The disk bound in MiB. Absent or 0 is the snapshot's bound for a create from a snapshot, and 10240 otherwise."`
 	SwapMiB   *int64 `json:"swap_mib,omitempty" minimum:"0" maximum:"16777088" doc:"The swap file in MiB, which the guest makes on its disk and which counts against disk_mib. Absent is 2048 on the firecracker and vz providers and none on gvisor, runc and sysbox, which refuse any swap but 0."`
 }
 

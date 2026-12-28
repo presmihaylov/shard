@@ -89,7 +89,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 `GET /v0/sandboxes/{id}/ssh` · scope `ssh`
 
-One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection\_limit. A connection runs at most 10 sessions and forwards 64 ports. Ssh takes at most 16 of a sandbox's 32 running execs, so the exec routes always keep the other half. A command still running when its connection ends gets a hangup and, five seconds later, a kill; what ignores the hangup or left the session, as nohup, setsid and tmux do, stays and keeps its place among the 16 until it ends, so end it from inside the sandbox. A lost connection hangs up its commands, and a daemon restart leaves them running. A command and the ssh user must be UTF-8. The daemon holds at most 256 KiB of a command's output that the client has not read yet, and then the command waits, for as long as the client is there. Once nothing reads the output at the client, as after a pipe into head, the output is dropped, and a second later its stdout is a broken pipe, which on Sysbox and runc ends the shell around the command too; a command with a terminal is hung up instead. A client that answers nothing at all for 3 minutes is taken as lost.
+One sandbox takes at most 32 connections at once, one token 64 and the daemon 256, past which the answer is 429 connection\_limit. A connection runs at most 10 sessions and forwards 64 ports. By default, ssh takes at most 16 of the 32 execs a sandbox can run at once, which leaves the rest to the exec routes. When a connection ends or is lost, each command it still runs gets a hangup and, five seconds later, a kill. A command that ignores the hangup or left the session, as with nohup, setsid or tmux, keeps running and counts toward the 16 until it ends, so end it from inside the sandbox. A daemon restart leaves the commands running. A command and the ssh user must be UTF-8. The daemon holds at most 256 KiB of output that the client has not read, then the command waits. If the client stops reading the output, as after a pipe into head, the daemon drops the output, and a second later the command gets a broken pipe on stdout. On Sysbox and runc that also ends the shell around the command. A command with a terminal gets a hangup instead of the broken pipe. A client that answers nothing for 3 minutes counts as lost.
 
 **Parameters**
 
@@ -101,7 +101,7 @@ One sandbox takes at most 32 connections at once, one token 64 and the daemon 25
 
 | Status | Body | Description |
 | --- | --- | --- |
-| 101 | WebSocket | A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token was the check, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start. |
+| 101 | WebSocket | A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token already authorized the connection, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start. |
 
 **Response headers**
 
@@ -178,11 +178,11 @@ One sandbox takes at most 32 connections at once, one token 64 and the daemon 25
 | `exec` | string | yes |  |
 | `exit_status` | [ExitStatus](/docs/reference/api/sandboxes/#exitstatus) or null | yes |  |
 | `exited_at` | string (date-time) or null | yes |  |
-| `lost_bytes` | integer (int64) | yes |  |
+| `lost_bytes` | integer (int64) | yes | The output bytes the buffer dropped before any client read them. |
 | `sandbox` | string | yes |  |
 | `started_at` | string (date-time) | yes |  |
 | `state` | string | yes | One of `running`, `exited`. |
-| `truncated` | boolean | yes |  |
+| `truncated` | boolean | yes | The output passed the 8 MiB buffer, which dropped its oldest bytes, so a replay is not the whole output. |
 
 ### ExecRequest
 

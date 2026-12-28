@@ -51,20 +51,20 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 ### Capabilities
 
-| Field | Type | Required |
-| --- | --- | --- |
-| `create` | boolean | yes |
-| `disk_grow` | boolean | no |
-| `fork` | boolean | yes |
-| `pause` | boolean | yes |
-| `port` | boolean | yes |
-| `remove` | boolean | yes |
-| `resize` | boolean | no |
-| `resume` | boolean | yes |
-| `snapshot` | boolean | yes |
-| `start` | boolean | yes |
-| `stop` | boolean | yes |
-| `swap` | boolean | yes |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `create` | boolean | yes |  |
+| `disk_grow` | boolean | no | Whether a resize can grow the disk. Older daemons leave it out. |
+| `fork` | boolean | yes |  |
+| `pause` | boolean | yes |  |
+| `port` | boolean | yes |  |
+| `remove` | boolean | yes |  |
+| `resize` | boolean | no | Whether a stopped sandbox's memory, vCPU and swap bounds can change. Older daemons leave it out. |
+| `resume` | boolean | yes |  |
+| `snapshot` | boolean | yes | Whether a stopped sandbox's files can be saved as a snapshot. |
+| `start` | boolean | yes |  |
+| `stop` | boolean | yes |  |
+| `swap` | boolean | yes | Whether a sandbox can have a swap file, which only firecracker and vz make. |
 
 ### Scope
 

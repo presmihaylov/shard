@@ -372,14 +372,14 @@ type Capabilities struct {
 	Resume bool `json:"resume"`
 	Fork   bool `json:"fork"`
 	// Snapshot is the copy of a stopped sandbox's files, which every provider makes.
-	Snapshot bool `json:"snapshot"`
+	Snapshot bool `json:"snapshot" doc:"Whether a stopped sandbox's files can be saved as a snapshot."`
 	Port     bool `json:"port"`
 	// Swap is a swap file on the sandbox's own disk, which only a VM provider makes.
-	Swap bool `json:"swap"`
+	Swap bool `json:"swap" doc:"Whether a sandbox can have a swap file, which only firecracker and vz make."`
 	// Resize changes a stopped sandbox's memory, vCPU and swap bounds, which every provider does. Optional, as a daemon from before it omits it.
-	Resize bool `json:"resize" required:"false"`
+	Resize bool `json:"resize" required:"false" doc:"Whether a stopped sandbox's memory, vCPU and swap bounds can change. Older daemons leave it out."`
 	// DiskGrow is a resize that grows the disk, which every provider does. Optional, as a daemon from before it omits it.
-	DiskGrow bool `json:"disk_grow" required:"false"`
+	DiskGrow bool `json:"disk_grow" required:"false" doc:"Whether a resize can grow the disk. Older daemons leave it out."`
 }
 
 // ScopesResponse lists every scope a token can carry, never the caller's own.
@@ -499,7 +499,7 @@ func (h *Handler) listSandboxes(ctx context.Context, in *listSandboxesInput) (*r
 }
 
 type getSandboxInput struct {
-	ID   string `path:"id"`
+	ID   string `path:"id" doc:"The sandbox id or name."`
 	Wait bool   `query:"wait" doc:"Wait until a pending create finishes, then answer."`
 }
 
@@ -581,14 +581,14 @@ func describeEgressLog(registry huma.Registry, op *huma.Operation) {
 }
 
 type grantInput struct {
-	ID   string `path:"id"`
-	Name string `path:"name"`
+	ID   string `path:"id" doc:"The sandbox id or name."`
+	Name string `path:"name" doc:"The secret name."`
 }
 
 // grantBody is a grant's input; no body puts the placeholder in a variable of the secret's name.
 type grantBody struct {
-	ID   string `path:"id"`
-	Name string `path:"name"`
+	ID   string `path:"id" doc:"The sandbox id or name."`
+	Name string `path:"name" doc:"The secret name."`
 	Body *sandbox.GrantRequest
 }
 
@@ -608,7 +608,7 @@ func (h *Handler) ungrantSecret(ctx context.Context, in *grantInput) (*reply[San
 // sandboxSecretBody is a set's input; the value is required, so Huma refuses a body without one.
 type sandboxSecretBody struct {
 	ID   string `path:"id" doc:"The sandbox id or name."`
-	Name string `path:"name"`
+	Name string `path:"name" doc:"The secret name."`
 	Body sandbox.SandboxSecretRequest
 }
 
@@ -832,7 +832,7 @@ func (h *Handler) stopSandbox(ctx context.Context, in *sandboxBody[sandbox.StopR
 }
 
 type removeInput struct {
-	ID    string `path:"id"`
+	ID    string `path:"id" doc:"The sandbox id or name."`
 	Force bool   `query:"force" doc:"Stop the sandbox first if it is running or paused."`
 }
 

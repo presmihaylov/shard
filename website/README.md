@@ -6,7 +6,7 @@ at `/` and the docs are at `/docs`. It lives outside the Go module and outside
 
 ## Local dev
 
-Node 22 or newer.
+Node 22.23.4 or newer.
 
 ```
 npm ci
@@ -14,11 +14,12 @@ npm run dev       # http://localhost:4321, live reload
 npm run check     # astro check: types and content
 npm run build     # static output in dist/, Pagefind index included
 npm run verify    # every route exists, every internal link resolves, the landing page is byte-identical
-npm run preview   # serve dist/ as Vercel would
+npm run preview   # serve dist/ locally
 ```
 
-`.github/workflows/website.yml` runs `check`, `build` and `verify` on every pull
-request that touches `website/`.
+`.github/workflows/website.yml` runs `check`, `build`, `verify` and `npm test` on every pull request
+and every push to `main` that touches `website/`. It then builds the image and runs `verify:server`
+against it.
 
 ## Layout
 
@@ -39,8 +40,9 @@ changes in `tokens.css` only.
 
 ## Image
 
-`Dockerfile` puts `dist/` behind Caddy. `Caddyfile` holds what `vercel.json` does for Vercel: the
-redirects, file types and caching. A redirect goes in both files.
+`Dockerfile` puts `dist/` behind Caddy, which serves https://useshards.com. `Caddyfile` holds the
+redirects, file types and caching. A redirect also goes in `vercel.json`, the list that
+`npm run verify:server` checks the image against.
 
 ```
 npm run build
@@ -51,16 +53,3 @@ npm run verify:server -- http://127.0.0.1:8080
 
 On `main` the workflow publishes the image as `ghcr.io/presmihaylov/shard-website`, with the tags
 `main` and `sha-<commit>`.
-
-## Vercel
-
-One project serves the whole site. Connect it in the Vercel dashboard:
-
-1. Import `presmihaylov/shard`.
-2. Set **Root Directory** to `website`. Leave the framework preset on Astro.
-3. Add the `useshards.com` domain to the project.
-
-The static site requires no environment variables.
-
-`vercel.json` pins the install, build and output settings. Its `ignoreCommand`
-skips a deploy when a commit changes nothing under `website/`.

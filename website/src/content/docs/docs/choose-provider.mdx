@@ -58,7 +58,7 @@ Setup recommends the first of `vz`, `firecracker` and `gvisor` that runs on the 
 
 A verb that the provider does not support fails with an error that names the provider and the verb, for example `provider sysbox does not support pause on this host; use a server that supports pause`. shard never falls back to a weaker mechanism.
 
-`shard capabilities` lists all nine verbs and swap, and says whether the provider of the server you are connected to supports each one. For how a host picks its provider and what each one supports, see [Providers and capabilities](/docs/concepts/providers/).
+`shard capabilities` lists ten verbs, `swap` and `disk_grow`, and says whether the provider of the server you are connected to supports each one. For how a host picks its provider and what each one supports, see [Providers and capabilities](/docs/concepts/providers/).
 
 ## What setup installs
 
@@ -77,7 +77,8 @@ Setup checks the sha256 of every pinned download before it installs it.
 ## Limits to know before you pick
 
 - **Linux tools.** Every Linux provider also needs `iproute2`, `nftables` and `e2fsprogs`. Setup installs packages with `apt-get`. On a host without it, setup stops and names the tools to install.
-- **Firecracker version.** Setup keeps an installed `firecracker` of 1.13.0 or newer, and refuses an older one.
+- **Installed tools.** Setup keeps an installed `firecracker` of 1.13.0 or newer, `sysbox-runc` of 0.7.2 or newer, or `runsc` of `release-20251006.0` or newer, and refuses an older one.
+- **Firecracker on arm64.** Firecracker is not tested on arm64 yet. Use it on x86_64.
 - **Guest kernel.** On Firecracker and `vz`, the daemon downloads a guest kernel the first time it starts.
 - **Firecracker disk.** Firecracker needs `/var/lib/shard` on XFS or Btrfs. On another filesystem it needs 20 GiB free for an XFS image, which it mounts over `/var/lib/shard`, so that directory must be empty.
 - **Sysbox tenants.** Each sandbox has its own namespaces, including its own network namespace, but all of them share one host uid range and the host kernel. Run one tenant per host.

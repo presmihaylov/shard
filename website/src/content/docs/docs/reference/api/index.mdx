@@ -11,11 +11,11 @@ The shard command line and the SDKs talk to the daemon over this API. This reque
 curl --unix-socket /var/lib/shard/shard.sock -X POST -H 'Content-Type: application/json' -d '{"name":"web","image":"alpine:3.20","resources":{"memory_mib":512}}' http://localhost/v0/sandboxes
 ```
 
-The daemon answers `201` with the [Sandbox](/docs/reference/api/sandboxes/#sandbox) as JSON. Each page under REST API covers one group of routes, and the [Routes](#routes) tables below list them all.
+The daemon answers `201` with the [Sandbox](/docs/reference/api/sandboxes/#sandbox) as JSON, in state `pending` while it pulls the image and starts the sandbox. With `?wait=true` it answers once the create finishes. Each page under REST API covers one group of routes, and the [Routes](#routes) tables below list them all.
 
 ## Reach the API
 
-On the host, the daemon listens on a unix socket, `/var/lib/shard/shard.sock` by default, and never on TCP. The socket needs no token, and a request on it can do anything. If the host has a `shard` group, its members can open the socket without root.
+On the host, the daemon listens on a unix socket, `/var/lib/shard/shard.sock` by default, and never on TCP. The socket needs no token, and a request on it can reach every route except the [token routes](/docs/reference/api/tokens/), which need a token and so work only through `shard serve`. If the host has a `shard` group, its members can open the socket without root.
 
 From another host, you reach the API through `shard serve`. It listens on `127.0.0.1:7850` by default, checks each request's token, then passes the request to the socket. Put a proxy that terminates TLS in front of it. Mint a token on the host, then send it in the `Authorization` header:
 
@@ -36,10 +36,17 @@ Each route names the scope a token needs to reach it. A token with no scopes, or
 | --- | --- | --- |
 | 401 | `unauthorized` | The token is missing, does not verify, has expired, or was revoked. |
 | 403 | `forbidden` | The token's scopes do not cover the route, or the route is unknown or local. |
+| 429 | `connection_limit` | The token, or all tokens together, hold as many open connections as `shard serve` allows. |
 
-A create that names a secret also needs `secret:*`, and one that names a policy also needs `policy:*`. A fork of a sandbox that holds a secret or a policy needs the same scope. Without it, the daemon answers `403` with `forbidden`.
+A create that names a secret or sets `sandbox_secrets` also needs `secret:*`. One that names a policy needs `policy:*`, and one that forwards ports needs `port:write`. A fork of a sandbox that holds a secret needs `secret:*`, and a fork of one with a policy needs `policy:*`. Without the scope, the daemon answers `403` with `forbidden`.
 
-The local routes answer only on the socket, and this reference leaves them out. They are `GET /v0/daemon`, which `shard daemon status` reads, and the four `images` routes, which `shard pull` and `shard image` use.
+The local routes answer only on the socket, and this reference leaves them out. They serve `shard pull`, `shard image`, `shard daemon status`, `shard daemon park` and `shard serve` itself.
+
+### Sandbox tokens
+
+A token with the `token:write` scope can [create a token](/docs/reference/api/tokens/) that reaches only the sandboxes it names. Use one to give a client access to a sandbox without access to the rest of the host. It names its sandboxes by id, never by name, and still needs the scope of each route.
+
+A sandbox token can read, start, stop, pause, resume and remove its sandboxes, and use their files, exec, process, ssh and egress log routes. It can list, set and remove the secrets of its sandboxes, but not grant one from the host store. `GET /v0/sandboxes` lists only its sandboxes, and the [Meta](/docs/reference/api/meta/) routes answer it too. Every other route answers `403`, including create, fork, resize, ports, snapshots, policies and tokens.
 
 ## Lists
 
@@ -56,7 +63,7 @@ A refused request gets a `4xx` or `5xx` status and the [Error](#error) body. A `
 
 ## WebSockets
 
-The routes that follow a stream, such as an exec attach or a `logs` follow, upgrade to a WebSocket and answer `101`. Their sections list the messages. An exec, a process attach and a `logs` follow send binary messages, and each message starts with a stream byte. An `egress-log` follow sends one text message per decision.
+The routes that follow a stream, such as an exec attach or a `logs` follow, upgrade to a WebSocket and answer `101`. Their sections list the messages. An exec attach, a process attach and a `logs` follow send binary messages, and each message starts with a stream byte. An `egress-log` follow sends one text message per decision. The ssh route sends binary messages that hold raw ssh bytes, with no stream byte.
 
 {/* make openapi writes this part from the routes. Edit the routes, not this part. */}
 

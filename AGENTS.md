@@ -1,11 +1,12 @@
 # AGENTS.md
 
-`shard` is a single-node sandbox manager. One binary runs isolated sandboxes on a
-Linux host with or without hardware virtualization, and gives them the same
-lifecycle verbs either way. It drives gVisor by default, Sysbox for Docker inside
-the sandbox, and Firecracker with `/dev/kvm`. Sysbox has no pause, resume or fork
-and is single-tenant, because its sandboxes share one host uid range and the host
-kernel; `docs/provider.md` has the matrix.
+`shard` is a single-node sandbox manager. One binary runs isolated sandboxes on
+a Linux host with or without hardware virtualization, or on an Apple silicon
+Mac, and gives them the same lifecycle verbs. By default it drives Firecracker
+where `/dev/kvm` opens, gVisor on any other Linux host, and vz on a Mac.
+`--provider` also picks Sysbox, for Docker inside the sandbox, or bare runc.
+Sysbox has no pause, resume or fork and is single-tenant, because its sandboxes
+share one host uid range and the host kernel; `docs/provider.md` has the matrix.
 
 `CLAUDE.md` is a symlink to this file. Edit this file, never the symlink. A
 Windows checkout needs `core.symlinks=true`.
@@ -60,6 +61,7 @@ is the shape to grow into, not a checklist to build up front.
 ```
 cmd/shard/                 main only, thin: wire dependencies and exit
 cmd/shard-init/            the guest supervisor, PID 1 in every sandbox
+cmd/shard-vz-shim/         holds one Virtualization.framework VM, darwin only
 cmd/shard-openapi/         writes the spec of the public routes into docs/openapi.json
 cmd/shard-apidocs/         writes the REST API reference pages of the site from the public route spec
 cmd/shard-clidocs/         writes the site's CLI reference pages from the help
@@ -101,6 +103,7 @@ services/provider/gvisor/       implements models.Provider on gVisor
 services/provider/sysbox/       implements models.Provider on Sysbox
 services/provider/runc/         implements models.Provider on bare runc
 services/provider/firecracker/  implements models.Provider on Firecracker
+services/provider/vzvm/         implements models.Provider on Virtualization.framework
 services/provider/conformance/  the test suite every substrate must pass
 
 packaging/systemd/         the unit for the daemon, and the one for the TCP front
@@ -144,8 +147,9 @@ website/                   useshards.com: Astro + Starlight, landing at /, docs 
 
 ## Platform
 
-**Nothing that calls `runsc`, netns or KVM runs on macOS.** `shard` is a Linux
-server tool. Build with `make build-linux` and `scp` to an x86_64 box.
+**Nothing that calls `runsc`, netns or KVM runs on macOS.** For those, build
+with `make build-linux`, which targets x86_64 unless `LINUX_ARCH=arm64`, and
+`scp` to a box. A Mac runs the vz provider, which `make build-darwin` builds.
 
 Any package a developer might import must still compile on macOS. Keep types and
 interfaces pure Go, and put anything that shells out behind a Linux build tag,
@@ -165,7 +169,7 @@ make devbox-test     the same, for every package
 `itest` is the loop to use while a ticket is in flight. It installs the two binaries,
 copies the source to `~/shard` on the box, and runs
 `go test -tags integration -count=1 -v $(ITEST_PKG)` as root. `ITEST_PKG` defaults to
-the package the current ticket owns; override it per run:
+the network, gvisor, sysbox and runc packages; override it to run another one:
 
 ```
 make itest ITEST_PKG=./services/image/...
@@ -180,7 +184,9 @@ Firecracker needs a dedicated server, which is a decision for SHARD-20.
 
 Unit tests run anywhere and need no box. `make test` must stay green on macOS.
 Anything touching `runsc`, netns or KVM goes behind `//go:build integration` and
-runs through `make itest`. CI runs `make check` only.
+runs through `make itest`. CI runs the checks of `make check` one by one, except
+`make e2e-test`, plus `govulncheck` and the SDK checks. It runs no integration
+test.
 
 **The build tag is the whole mechanism.** A file whose first line is `//go:build
 integration` does not exist to the compiler without `-tags integration`, so plain

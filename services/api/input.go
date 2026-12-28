@@ -29,16 +29,16 @@ type execBody[B any] struct {
 }
 
 type namePath struct {
-	Name string `path:"name"`
+	Name string `path:"name" doc:"The policy name."`
 }
 
 type nameBody[B any] struct {
-	Name string `path:"name"`
+	Name string `path:"name" doc:"The policy name."`
 	Body *B
 }
 
 type nameRequest[B any] struct {
-	Name string `path:"name"`
+	Name string `path:"name" doc:"The secret name."`
 	Body B
 }
 
@@ -57,5 +57,5 @@ type filePath struct {
 
 type followInput struct {
 	ID     string `path:"id" doc:"The sandbox id or name."`
-	Follow bool   `query:"follow" doc:"Keep the stream open until the sandbox stops or is removed; a WebSocket upgrade requires follow=true."`
+	Follow bool   `query:"follow" doc:"Keep the stream open until the sandbox stops, fails or is removed; a WebSocket upgrade requires follow=true."`
 }

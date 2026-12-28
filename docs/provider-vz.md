@@ -36,8 +36,9 @@ As a result, the darwin build is a Mac build, because cgo over an ObjC framework
 cross-compile from Linux. `make build-darwin` runs on a Mac with the Command Line Tools. It embeds
 the signed shim and a static linux `shard-init` for the Mac's arch in the daemon, and the daemon
 installs both under `<root>/vz` on first use. `make check` on Linux compiles the stub and never the
-binding. CI builds and unit-tests the darwin binaries on a macOS runner. The tests that boot a VM
-run by hand before a release (`docs/release.md`).
+binding. The release workflow builds the darwin binaries on a macOS runner. The macOS test jobs in
+`ci.yml` are switched off, so the darwin tests run by hand, and so do the tests that boot a VM
+(`docs/release.md`).
 
 ### One signed shim per sandbox, and the daemon never touches the framework
 
@@ -186,15 +187,15 @@ vsock connection outward reaches nothing. The process table travels on the contr
 the host opened at boot. `shard-init` holds that connection as a file descriptor behind a cleared
 dumpable flag, the same way it holds fd 0 on gVisor. A cleared dumpable flag alone is not the
 boundary. A root process with `CAP_SYS_PTRACE` in the initial user namespace passes the `/proc`
-ptrace check anyway, opens `/proc/1/fd/<n>` and forges the exit record. shard-tester proved that
-forge on Sysbox. gVisor never grants the guest that capability, but the VM would. So `shard-init`
-drops `CAP_SYS_PTRACE` from its own bounding set in PID 1 and re-execs itself. Every named process and
+ptrace check anyway, opens `/proc/1/fd/<n>` and forges the exit record. A test proved that forge on
+Sysbox. gVisor never grants the guest that capability, but the VM would. So `shard-init` drops
+`CAP_SYS_PTRACE` from its own bounding set in PID 1 and re-execs itself. Every named process and
 every exec session inherit that reduced bounding set. A bounding set only shrinks, a child user
-namespace holds no capability over the initial one, and the bounding set masks file capabilities,
-so nothing in the guest regains it. The transport ticket (SHARD-216) ships the test: on nairiclaw,
-guest root that opens `/proc/1/fd/<control fd>` gets `EACCES`. With that boundary, guest root cannot reach the
-descriptor and cannot open a second connection that the host would accept. The exit code therefore
-stays host-verified, behind the VM boundary, as `docs/provider.md` promises for a microVM.
+namespace holds no capability over the initial one, and the bounding set masks file capabilities, so
+nothing in the guest regains it. The transport ticket (SHARD-216) ships the test: on a real Mac,
+guest root that opens `/proc/1/fd/<control fd>` gets `EACCES`. With that boundary, guest root cannot
+reach the descriptor and cannot open a second connection that the host would accept. The exit code
+therefore stays host-verified, behind the VM boundary, as `docs/provider.md` promises for a microVM.
 
 Rejected: multiplexing every stream over the virtio console. That leaves one serial line and one
 framing layer to write and to debug, and a log line and an exec byte would fight for the line.
@@ -314,7 +315,7 @@ frames would need a second hop to reach the proxy anyway.
   a record that says running. The next daemon resumes the VM when it adopts the shim, then reseeds
   and thaws the guest, so the fork needs no marker of its own. A completed `pause` has ended its
   shim, so a paused record has no VM to resume. The next daemon's start also tears down the fork it
-  dropped, its capture included, and that fork's record says failed until `rm`.
+  dropped, its capture included, and that fork's record says failed until `shard remove`.
 
 A restore refuses a VM whose configuration differs from the saved one, and the machine identifier
 is part of that configuration. The framework generates a fresh identifier per configuration, so the
@@ -339,28 +340,28 @@ verb means one thing on every substrate: a checkpoint on disk and the memory giv
 
 | Verb | macOS 14+ | macOS 13 |
 |---|---|---|
-| `create`, `start`, `stop`, `remove`, `snapshot create`, `exec`, `logs`, `inspect` | yes | yes |
+| `create`, `start`, `stop`, `remove`, `snapshot create`, `exec`, `run`, `ps`, `logs`, `kill`, `inspect`, `port`, `resize` | yes | yes |
 | `pause` | yes | **no** |
 | `resume` | yes | **no** |
 | `fork` | yes | **no** |
 
 Save and restore are macOS 14 APIs. A pause that frees memory needs the save. So on macOS 13 all
-three optional verbs are `false`, and they refuse by name, for example `provider vz does not support pause on this
-host; use a server that supports pause`, the same as Sysbox. A create with no `--memory` gets 512 MiB on this substrate, and the value is a hard cap,
-because a VM's memory is real memory on a laptop. Past the cap the whole sandbox dies and `Status`
-says `OOMKilled`, as on Linux. `shard-init` bounds the guest under a cgroup 32 MB short of the VM's
-memory. It reports the kill and holds the guest until the host has the marker on disk and says
-stop. `docs/provider.md` has the mechanism. The smallest `--memory` is 128 MiB, and `create`
-refuses less by name.
+three optional verbs are `false`, and they refuse by name, for example `provider vz does not support
+pause on this host; use a server that supports pause`, the same as Sysbox. A create with no
+`--memory` gets 512 MiB on this substrate, and the value is a hard cap, because a VM's memory is
+real memory on a laptop. Past the cap the guest swaps to its swap file, 2048 MiB unless `--swap`
+says otherwise. Once that is full too, the whole sandbox dies and `Status` says `OOMKilled`, as on
+Linux. `shard-init` bounds the guest under a cgroup 32 MB short of the VM's memory. It reports the
+kill and holds the guest until the host has the marker on disk and says stop. `docs/provider.md` has
+the mechanism. The smallest `--memory` is 128 MiB, and `create` refuses less by name.
 
 ## What the spike proved
 
 The spike was a throwaway Go program over Code-Hex/vz v3.7.1, ad-hoc signed with the virtualization
-entitlement. It booted the Alpine 3.22 arm64 `virt` kernel (unwrapped to a raw Image) and
-initramfs, with 1 cpu and 512 MB. The VM had a virtio console on a pipe pair, an entropy device and
-a vsock device, and on the last runs a file-handle network device. It ran on 2026-09-19 on a
-MacBook (M-series, macOS 14.6.1) and on `nairiclaw` (Mac mini M2, macOS 26.6), with the same
-results:
+entitlement. It booted the Alpine 3.22 arm64 `virt` kernel (unwrapped to a raw Image) and initramfs,
+with 1 cpu and 512 MB. The VM had a virtio console on a pipe pair, an entropy device and a vsock
+device, and on the last runs a file-handle network device. It ran on 2026-09-19 on a MacBook
+(M-series, macOS 14.6.1) and on a Mac mini (M2, macOS 26.6), with the same results:
 
 1. The VM boots to the initramfs shell in about 2 s, and the guest answers on the console.
 2. Pause and save take about 280 ms and write 24 MB of state for a 512 MB VM. The source resumes

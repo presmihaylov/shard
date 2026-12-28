@@ -116,7 +116,7 @@ In Python, `Shard(timeout=...)` sets this bound in seconds, and `timeout=None` r
 Calls that wait on the sandbox have no bound, because they take as long as the sandbox needs:
 
 - `create()`, which waits while the server pulls the image, and `run()`.
-- `start()`, `stop()`, `pause()`, `resume()`, `fork()` and `remove()`.
+- `start()`, `stop()`, `resize()`, `pause()`, `resume()`, `fork()` and `remove()`.
 - `snapshots.create()`.
 - A process's `wait()` and `kill()`.
 - A file remove, and a directory upload.
@@ -153,13 +153,14 @@ The daemon has its own bounds, which apply to every client:
 
 - A sandbox that the provider does not start within 60 seconds fails with `timeout`.
 - A command that the provider does not launch within 20 seconds fails with `timeout`.
-- A sandbox runs at most 32 commands at once, and the daemon runs at most 256 across all sandboxes. A command over either cap fails with `exec_limit`, and the daemon never ends a running command to make room.
+- A sandbox runs at most 32 commands at once, and the daemon runs at most 512 across all sandboxes. A command over either cap fails with `exec_limit`, and the daemon never ends a running command to make room.
 
 ## Retry
 
 | Error | Retry |
 | --- | --- |
 | `exec_limit` | Yes, once a running command exits. |
+| `connection_limit` | Yes, once an open connection, such as a log follow, closes. |
 | `timeout` | Yes, once the provider is free again. |
 | `ShardConnectionError` | Read the state first. The error does not tell you whether the server did the work, so call `get()` or `inspect()` before you repeat a call that changes something. |
 | `ServerError` with `internal` | Only after you fix the cause, which the daemon's log shows. |
