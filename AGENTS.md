@@ -153,8 +153,8 @@ with a stub that returns a clear unsupported-platform error.
 
 ### The devbox
 
-`ssh devbox-shard` is a throwaway Debian 13 box with `runsc` and Go on it. It is
-the `shard` fleet in `nairi-infra`, provisioned by `make provision TARGET=shard`.
+The devbox is your own throwaway Debian 13 box with `runsc` and Go on it. Set `DEVBOX`
+to its SSH name, in the environment or per run: `make itest DEVBOX=my-box`.
 
 ```
 make devbox-sync     build for linux and install the two binaries on the box
@@ -173,7 +173,7 @@ make itest ITEST_PKG=./services/image/...
 
 `devbox-test` is the same target with `ITEST_PKG=./...`.
 
-Hetzner Cloud exposes no `/dev/kvm`, so the devbox covers gVisor and Sysbox, not Firecracker.
+Most cloud VMs have no `/dev/kvm`, so the devbox covers gVisor and Sysbox, not Firecracker.
 Firecracker needs a dedicated server, which is a decision for SHARD-20.
 
 ## Tests
