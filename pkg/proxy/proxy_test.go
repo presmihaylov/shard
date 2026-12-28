@@ -792,6 +792,32 @@ func TestProxySpeaksH2BothWays(t *testing.T) {
 	}
 }
 
+// Only http/1.1 can switch protocols, so an upgrade reaches an origin that also speaks h2 over http/1.1, whatever the protocol's name.
+func TestProxyUpgradesToAnOriginThatSpeaksH2(t *testing.T) {
+	h := newHarness(t, http.HandlerFunc(upgradeEcho), trustProxyCA)
+	h.h2Origin(t, http.HandlerFunc(upgradeEcho))
+
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(h.ca.CertPEM())
+	conn, err := tls.Dial("tcp", h.secure.Addr().String(), &tls.Config{RootCAs: pool, ServerName: "api.test", MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	write(t, conn, "POST / HTTP/1.1\r\nHost: api.test\r\nConnection: upgrade\r\nUpgrade: echo\r\nContent-Length: 0\r\n\r\n")
+
+	r := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("the upgrade got %d, want 101", resp.StatusCode)
+	}
+	echoes(t, conn, r)
+}
+
 // One h2 connection carries many requests, so what a sandbox holds open is capped per request, not per connection (SHARD-797).
 func TestProxyCapsTheRequestsOneSourceHoldsOpen(t *testing.T) {
 	arrived, release := make(chan struct{}), make(chan struct{})

@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/presmihaylov/shard/pkg/lograte"
 )
 
@@ -358,6 +360,9 @@ func (s *Server) handle(stopped context.Context, w http.ResponseWriter, r *http.
 
 	// An h2 pool hands its connection to any request for the same host, whatever address that request's decision pinned, so no request shares one.
 	transport := s.transport.Clone()
+	if upgrades(r.Header) {
+		onlyH1(transport)
+	}
 	defer transport.CloseIdleConnections()
 
 	var reason string
@@ -596,6 +601,18 @@ func (s *Server) forward(req Request, upstream netip.AddrPort, transport http.Ro
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "the request to the upstream failed", "host": req.Host, "reason": *reason})
 		},
 	}
+}
+
+// upgrades reports whether a request asks to switch protocols, which only http/1.1 can; net/http keeps a websocket off h2 by itself, and nothing else.
+func upgrades(header http.Header) bool {
+	return header.Get("Upgrade") != "" && httpguts.HeaderValuesContainsToken(header.Values("Connection"), "upgrade")
+}
+
+// onlyH1 keeps a cloned transport off h2; the clone carries the h2 its original already offered in the tls handshake, so that goes too.
+func onlyH1(transport *http.Transport) {
+	transport.Protocols = &http.Protocols{}
+	transport.Protocols.SetHTTP1(true)
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
 }
 
 // untrusted names in fixed words why the upstream failed the certificate check, and is empty for every other failure (SHARD-772).
