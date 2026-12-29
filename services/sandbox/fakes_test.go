@@ -153,6 +153,8 @@ type fakeRepo struct {
 	onGet func()
 	// onUpdate runs inside every Update before the change lands, so a test races a verb against the commit.
 	onUpdate func()
+	// afterUpdate fails an Update whose change has landed, as a failed directory sync does.
+	afterUpdate func(models.Sandbox) error
 	// beforeRecord runs inside a create before its record lands, so a test races a verb against the commit.
 	beforeRecord func()
 	// onCreate runs once a fork's copy exists, so a test lands a verb before the fork takes its lock.
@@ -248,7 +250,14 @@ func (f *fakeRepo) Update(id string, mutate func(*models.Sandbox) error) error {
 		return fmt.Errorf("sandbox %s: %w", id, sandboxstate.ErrNotFound)
 	}
 
-	return mutate(&f.sb)
+	if err := mutate(&f.sb); err != nil {
+		return err
+	}
+	if f.afterUpdate != nil {
+		return f.afterUpdate(f.sb)
+	}
+
+	return nil
 }
 
 // CheckpointDir is where a pause writes and a fork reads. It is not created until one happens.
