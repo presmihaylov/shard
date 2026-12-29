@@ -366,6 +366,69 @@ func TestRebuildRunsOnTheNewImageWhenTheOldLayerStays(t *testing.T) {
 	}
 }
 
+// The switch to the new image can reach the record and still answer an error, and the old layer is then the only way back from a power cut.
+func TestRebuildStaysOnTheNewImageWhenItsRecordIsNotSynced(t *testing.T) {
+	r := &recorder{}
+	var reports []string
+	svc, l := newService(t, r, serving(running()), func(cfg *sandbox.Config) {
+		cfg.Images = twoImages{r: r}
+		cfg.Report = func(line string) { reports = append(reports, line) }
+	})
+	failed := false
+	l.repo.afterUpdate = func(sb models.Sandbox) error {
+		if failed || sb.Rebuild == nil || sb.Rebuild.Phase != models.RebuildSettling {
+			return nil
+		}
+		failed = true
+
+		return errors.New("sync the record's folder: input/output error")
+	}
+
+	got, err := svc.Rebuild(t.Context(), "web", toDebian())
+	if err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if got.State != models.StateRunning || got.Image != newRef || got.Rebuild == nil || got.Rebuild.Phase != models.RebuildSettling {
+		t.Errorf("the record reads %+v, want it running on the new image with the old one held", got)
+	}
+	want := []string{"provider.CheckRebuild", "provider.Stop", "provider.Rebuild", "provider.Start"}
+	if calls := substrateCalls(r); !slices.Equal(calls, want) {
+		t.Errorf("the substrate saw %v, want %v", calls, want)
+	}
+	if names := specNames(l.provider.specs); !slices.Equal(names, []string{"api"}) {
+		t.Errorf("the rebuild ran %v again, want api alone", names)
+	}
+	if !strings.Contains(strings.Join(reports, "\n"), "input/output error") {
+		t.Errorf("the reports %q leave out the failed sync", reports)
+	}
+}
+
+func TestRebuildGoesBackWhenItsRecordIsNotWritten(t *testing.T) {
+	r := &recorder{}
+	svc, l := rebuilding(t, r, serving(running()))
+	var before models.Sandbox
+	l.repo.afterUpdate = func(sb models.Sandbox) error {
+		if sb.Rebuild == nil || sb.Rebuild.Phase != models.RebuildSettling {
+			before = sb
+
+			return nil
+		}
+		l.repo.sb = before
+
+		return errors.New("no space left on device")
+	}
+
+	if _, err := svc.Rebuild(t.Context(), "web", toDebian()); err == nil {
+		t.Fatal("the rebuild answered no error")
+	}
+	if got := l.repo.sb; got.State != models.StateRunning || got.Image != oldRef || got.Rebuild != nil {
+		t.Errorf("the record reads %+v, want it running on the old image with no journal", got)
+	}
+	if calls := substrateCalls(r); !slices.Contains(calls, "provider.RollbackRebuild") || slices.Contains(calls, "provider.SettleRebuild") {
+		t.Errorf("the substrate saw %v, want a rollback and no settle", calls)
+	}
+}
+
 // A client that goes away leaves the sandbox on one image or the other, never between them.
 func TestRebuildWhoseClientGoesAway(t *testing.T) {
 	for name, sb := range map[string]models.Sandbox{"running": serving(running()), "stopped": serving(byOperatorStopped())} {

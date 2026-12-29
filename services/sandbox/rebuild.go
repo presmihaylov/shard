@@ -183,7 +183,7 @@ func (s *Service) swapImage(ctx context.Context, id string, sb models.Sandbox, s
 		return nil
 	})
 	if err != nil {
-		return models.Sandbox{}, s.goBack(ctx, id, sb, ref, err)
+		return s.uncertainSwap(ctx, id, sb, ref, err)
 	}
 	s.bringUp(ctx, id, sb)
 
@@ -195,6 +195,23 @@ func (s *Service) swapImage(ctx context.Context, id string, sb models.Sandbox, s
 	if _, err := s.finishRebuild(ctx, id, rec); err != nil {
 		s.report(fmt.Sprintf("sandbox %s runs on %s, but its old layer still takes disk space until the daemon starts again: %v", nameOf(id, sb), ref, err))
 	}
+
+	return s.record(id)
+}
+
+// uncertainSwap ends a rebuild whose commit failed: the record can name the new image even so, when only its directory sync failed.
+func (s *Service) uncertainSwap(ctx context.Context, id string, sb models.Sandbox, ref string, cause error) (models.Sandbox, error) {
+	rec, err := s.cfg.Repo.Get(id)
+	if err != nil {
+		return models.Sandbox{}, errors.Join(fmt.Errorf("rebuild sandbox %s on %s: %w", nameOf(id, sb), ref, cause), err)
+	}
+	if rec.Rebuild == nil || rec.Rebuild.Phase != models.RebuildSettling {
+		return models.Sandbox{}, s.goBack(ctx, id, sb, ref, cause)
+	}
+
+	s.bringUp(ctx, id, sb)
+	// A power cut can still bring the old record back, so its layer stays.
+	s.report(fmt.Sprintf("sandbox %s runs on %s, but its record may not survive a power cut, so its old layer takes disk space until the daemon starts again: %v", nameOf(id, sb), ref, cause))
 
 	return s.record(id)
 }
