@@ -532,3 +532,9 @@ func inMount(mounts map[string]string, rel string) bool {
 func notRegular(rel string, mode fs.FileMode) error {
 	return &UserDatabaseError{Err: fmt.Errorf("/%s is a %s, and a user database must be a regular file", rel, filemode.Name(mode))}
 }
+
+// rootIdentity is what a sandbox with no user runs as.
+const rootIdentity = "0:0"
+
+// String is the uid:gid form config.json records.
+func (i Identity) String() string { return fmt.Sprintf("%d:%d", i.UID, i.GID) }

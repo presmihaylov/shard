@@ -23,6 +23,8 @@ const rootfsAnnotation = "dev.shard.rootfs"
 const (
 	userAnnotation   = "dev.shard.user"
 	groupsAnnotation = "dev.shard.groups"
+	// userNameAnnotation is the user as create or the image named it, absent on a bundle older than rebuild.
+	userNameAnnotation = "dev.shard.user-name"
 )
 
 // cpuFeaturesAnnotation caps what CPUID shows the guest, and runsc reads the names /proc/cpuinfo uses.

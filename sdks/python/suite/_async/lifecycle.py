@@ -86,6 +86,18 @@ async def resize(ctx: AsyncContext) -> None:
         ok(grown > 900 * 1024, f"the root grew by {grown} KiB, want about 1 GiB")
 
 
+async def rebuild(ctx: AsyncContext) -> None:
+    verbs = await ctx.shard.capabilities()
+    sandbox = await ctx.create()
+    await sandbox.exec("mkdir -p /srv/data && echo kept > /srv/data/file && echo dropped > /root/dropped")
+    image = sandbox.info.image
+    await agrees("rebuild", verbs.rebuild, lambda: sandbox.rebuild(image, keep=["/srv/data"]))
+    if verbs.rebuild:
+        equal(sandbox.info.state, "running")
+        equal((await sandbox.exec("cat /srv/data/file")).stdout, "kept\n", "a rebuild keeps the named folder")
+        ok((await sandbox.exec("test -e /root/dropped")).exit_code != 0, "a rebuild deletes the rest")
+
+
 async def pause_resume(ctx: AsyncContext) -> None:
     sandbox = await ctx.create()
     await sandbox.exec("echo before > /root/before")
@@ -165,7 +177,8 @@ async def agrees(verb: str, supported: bool, run: Call) -> None:
 
 async def capabilities(ctx: AsyncContext) -> None:
     verbs = attrs.asdict(await ctx.shard.capabilities())
-    equal(sorted(verbs), "create disk_grow fork pause port remove resize resume snapshot start stop swap".split())
+    named = "create disk_grow fork pause port rebuild remove resize resume snapshot start stop swap"
+    equal(sorted(verbs), named.split())
     ok(all(isinstance(value, bool) for value in verbs.values()), f"every verb is a boolean: {verbs}")
     for verb in ("create", "start", "stop", "remove", "resize", "port"):
         equal(verbs[verb], True, f"every provider can {verb}")
@@ -194,6 +207,7 @@ CHECKS = [
     Check("lifecycle.inspect_get_list", inspect_get_list),
     Check("lifecycle.stop_start", stop_start),
     Check("lifecycle.resize", resize),
+    Check("lifecycle.rebuild", rebuild),
     Check("lifecycle.pause_resume", pause_resume),
     Check("lifecycle.fork", fork),
     Check("lifecycle.remove", remove),

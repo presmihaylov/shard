@@ -69,6 +69,13 @@ test("a resize sends only the bounds it names and keeps the handle's info curren
   assert.deepEqual(sandbox.info.resources, { memoryMiB: 1024, vcpus: 2, diskMiB: 1024, swapMiB: 0 });
 });
 
+test("a rebuild sends the image and the kept paths and keeps the handle's info current", async () => {
+  routes.set("POST /v0/sandboxes/sb_1/rebuild", () => ({ status: 200, json: sandboxRecord({ image: "debian:13" }) }));
+  await sandbox.rebuild({ image: "debian:13", keep: ["/home"] });
+  assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes/sb_1/rebuild").body), { image: "debian:13", keep: ["/home"] });
+  assert.equal(sandbox.info.image, "debian:13");
+});
+
 test("a stop sends a body only when it names a grace", async () => {
   routes.set("POST /v0/sandboxes/sb_1/stop", () => ({ status: 200, json: sandboxRecord({ state: "stopped", stop_grace_seconds: 120 }) }));
   await sandbox.stop();

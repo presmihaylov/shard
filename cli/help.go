@@ -99,7 +99,7 @@ var verbGroups = []struct {
 	title string
 	verbs []string
 }{
-	{"Sandboxes", []string{"create", "run", "exec", "shell", "ssh", "ssh-config", "ssh-proxy", "list", "ps", "logs", "kill", "inspect", "stop", "start", "resize", "remove", "prune", "pause", "resume", "fork", "cp", "port"}},
+	{"Sandboxes", []string{"create", "run", "exec", "shell", "ssh", "ssh-config", "ssh-proxy", "list", "ps", "logs", "kill", "inspect", "stop", "start", "resize", "rebuild", "remove", "prune", "pause", "resume", "fork", "cp", "port"}},
 	{"Images, snapshots, secrets and network policies", []string{"pull", "image", "snapshot", "secret", "policy"}},
 	{"Host and access", []string{"capabilities", "daemon", "info", "serve", "setup", "tokens", "version"}},
 }
@@ -456,6 +456,33 @@ var helps = map[string]verbHelp{
 			"Prints the sandbox ID.",
 		)},
 		examples: []string{"shard resize --memory 4GiB --vcpus 4 web", "shard resize --disk 30GiB web"},
+	},
+	"rebuild": {
+		usage:   []string{"rebuild --image IMAGE [--keep PATH...] SANDBOX"},
+		summary: "move a sandbox to another image and keep chosen folders",
+		args:    []row{sandboxArg},
+		flags: []flagHelp{
+			{"--image <image>", "image to move to; name a digest or a new tag, as a tag already on the host is not looked up again", ""},
+			{"--keep <path>", "absolute path whose changes move to the new image; repeat for more", ""},
+		},
+		notes: []note{
+			para(
+				"Takes a running or a stopped sandbox, and leaves it running on the new image.",
+				"It keeps its ID, name, settings, secrets, policy, ports and processes.",
+				"Processes with a restart policy other than 'no' start again.",
+				"Prints the sandbox ID.",
+			),
+			para(
+				"Every change outside the kept paths is deleted: installed packages, /tmp and all other files.",
+				"A kept path holds the sandbox's own changes over what the new image has there.",
+			),
+			para(
+				"If the sandbox does not start on the new image, it goes back to the old image with all its files, and the command fails.",
+				"A sandbox that ran before then runs again; one that was stopped stays stopped.",
+				"Availability depends on the provider.",
+			),
+		},
+		examples: []string{"shard rebuild --image debian:13 --keep /home web", "shard rebuild --image debian:13 --keep /home --keep /srv/data web"},
 	},
 	"fork": {
 		usage:   []string{"fork [OPTIONS] SANDBOX"},

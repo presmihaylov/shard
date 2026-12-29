@@ -392,6 +392,55 @@ sandbox.start()
 
 Give at least one. A bound you leave out keeps its value. The disk grows during the call, and the other bounds apply from the next start. A sandbox that is not stopped raises `ConflictError` with the code `sandbox_live`.
 
+## sandbox.rebuild
+
+Move a running or stopped sandbox to another image, keep the folders you name, and start it.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+sandbox.rebuild(options: { image: string; keep?: string[] }): Promise<void>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+sandbox.rebuild(image, *, keep=()) -> None
+```
+
+</TabItem>
+</Tabs>
+
+**Examples**
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+await sandbox.rebuild({ image: "debian:13", keep: ["/home"] });
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+sandbox.rebuild("debian:13", keep=["/home"])
+```
+
+</TabItem>
+</Tabs>
+
+**Options**
+
+| TypeScript | Python | Description |
+| --- | --- | --- |
+| `image` | `image` | image to move to; name a digest or a new tag, as a tag already on the server is not looked up again |
+| `keep` | `keep` | absolute paths whose changes move to the new image |
+
+Every change outside the kept paths is deleted. If the sandbox does not start on the new image, it goes back to the old image with all its files, and the call fails. For the details, see [`rebuild`](/docs/concepts/lifecycle/#rebuild).
+
 ## sandbox.pause
 
 Suspend the sandbox and save its state.

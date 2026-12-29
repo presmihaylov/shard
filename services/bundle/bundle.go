@@ -116,15 +116,28 @@ func (s *Service) Build(spec models.SandboxSpec) (Bundle, error) {
 		return Bundle{}, err
 	}
 
-	if err := writeNetworkFiles(b, spec); err != nil {
+	over := ""
+	if spec.Seed != "" {
+		over = "the seed " + spec.Seed
+	}
+	if err := s.configure(b, spec, over); err != nil {
 		return Bundle{}, err
+	}
+
+	return b, nil
+}
+
+// configure writes this sandbox's own files and config.json over the layers; over names what the upper layer already holds, empty for nothing.
+func (s *Service) configure(b Bundle, spec models.SandboxSpec, over string) error {
+	if err := writeNetworkFiles(b, spec); err != nil {
+		return err
 	}
 
 	var (
 		runtimeSpec *specs.Spec
 		planted     string
 	)
-	err = withGuest(b, spec, func(guest, name string) error {
+	err := withGuest(b, spec, over, func(guest, name string) error {
 		if spec.ProxyCA != nil {
 			store, err := trustIn(guest, name, rootCandidates(spec.Env, ""), spec.ProxyCA)
 			if err != nil {
@@ -143,17 +156,13 @@ func (s *Service) Build(spec models.SandboxSpec) (Bundle, error) {
 		return err
 	})
 	if err != nil {
-		return Bundle{}, err
+		return err
 	}
 	if planted != "" {
 		runtimeSpec.Annotations[trustAnnotation] = planted
 	}
 
-	if err := b.writeSpec(runtimeSpec); err != nil {
-		return Bundle{}, err
-	}
-
-	return b, nil
+	return b.writeSpec(runtimeSpec)
 }
 
 // Runtime is what every process and exec runs with. Nothing records it but config.json, so an exec into a
@@ -329,9 +338,9 @@ func layout(b Bundle) error {
 	return nil
 }
 
-// withGuest runs fn over the tree a create reads the user and the CA roots from, which a refusal calls name: the image, or what a seed's upper layer shows over it (SHARD-784).
-func withGuest(b Bundle, spec models.SandboxSpec, fn func(guest, name string) error) error {
-	if spec.Seed == "" {
+// withGuest runs fn over the tree a create reads the user and the CA roots from, which a refusal calls name: the image, or what the upper layer shows over it once over names something there (SHARD-784).
+func withGuest(b Bundle, spec models.SandboxSpec, over string, fn func(guest, name string) error) error {
+	if over == "" {
 		return fn(spec.RootFS, "the image rootfs "+spec.RootFS)
 	}
 
@@ -340,7 +349,7 @@ func withGuest(b Bundle, spec models.SandboxSpec, fn func(guest, name string) er
 		return err
 	}
 
-	return errors.Join(fn(tree, fmt.Sprintf("the seed %s over the image rootfs %s", spec.Seed, spec.RootFS)), os.RemoveAll(tree))
+	return errors.Join(fn(tree, fmt.Sprintf("%s over the image rootfs %s", over, spec.RootFS)), os.RemoveAll(tree))
 }
 
 // runtimeSpec resolves the user in guest, the tree that holds the sandbox's own passwd and group.
@@ -358,8 +367,10 @@ func (s *Service) runtimeSpec(spec models.SandboxSpec, b Bundle, guest string) (
 			return nil, err
 		}
 		// PID 1 stays root, so these are the one record of the user every process and exec drops to.
-		annotations[userAnnotation] = fmt.Sprintf("%d:%d", identity.UID, identity.GID)
+		annotations[userAnnotation] = identity.String()
 		annotations[groupsAnnotation] = formatGroups(identity.Groups)
+		// A rebuild looks the name up again in the new image.
+		annotations[userNameAnnotation] = spec.User
 	}
 
 	rs := &specs.Spec{

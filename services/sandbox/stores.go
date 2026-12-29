@@ -534,6 +534,10 @@ func (s *Stores) heldImages() ([]imageUser, error) {
 	users := make([]imageUser, 0, len(sandboxes))
 	for _, sb := range sandboxes {
 		users = append(users, imageUser{name: nameOf(sb.ID, sb), reference: sb.Image, digest: sb.Digest})
+		// A rebuild needs both images until it ends, as it may go back to the old one.
+		if sb.Rebuild != nil && sb.Rebuild.Image != "" && sb.Rebuild.Digest != sb.Digest {
+			users = append(users, imageUser{name: nameOf(sb.ID, sb), reference: sb.Rebuild.Image, digest: sb.Rebuild.Digest})
+		}
 	}
 
 	return users, nil

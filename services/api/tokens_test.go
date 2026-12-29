@@ -113,7 +113,7 @@ func TestASandboxTokenIsHeldToItsSandboxOnEveryRoute(t *testing.T) {
 
 	open := []string{"GET /v0/version", "GET /v0/capabilities", "GET /v0/scopes", "GET /v0/sandboxes"}
 	refusedInside := []string{
-		"POST /v0/sandboxes/{id}/fork", "POST /v0/sandboxes/{id}/resize", "POST /v0/sandboxes/{id}/secrets/{name}",
+		"POST /v0/sandboxes/{id}/fork", "POST /v0/sandboxes/{id}/resize", "POST /v0/sandboxes/{id}/rebuild", "POST /v0/sandboxes/{id}/secrets/{name}",
 		"PUT /v0/sandboxes/{id}/policy", "DELETE /v0/sandboxes/{id}/policy",
 		"GET /v0/sandboxes/{id}/ports", "PUT /v0/sandboxes/{id}/ports/{host_port}", "DELETE /v0/sandboxes/{id}/ports/{host_port}",
 	}

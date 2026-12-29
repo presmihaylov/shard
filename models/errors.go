@@ -59,6 +59,7 @@ const (
 	VerbPort     = "port"
 	VerbSwap     = "swap"
 	VerbDiskGrow = "disk grow"
+	VerbRebuild  = "rebuild"
 )
 
 // UnsupportedError names the provider and the verb, because shard refuses rather than downgrades.

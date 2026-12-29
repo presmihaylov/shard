@@ -193,6 +193,19 @@ func TestForkPostsTheNameAndDecodesTheNewRecord(t *testing.T) {
 	}
 }
 
+func TestRebuildPostsTheImageAndTheKeptPaths(t *testing.T) {
+	var saw seen
+	cl := serve(t, shortRoot(t), echo(http.StatusOK, `{"id":"sandbox1","image":"debian:13","state":"running"}`, &saw))
+
+	sb, err := cl.RebuildSandbox(t.Context(), "web", sandbox.RebuildRequest{Image: "debian:13", Keep: []string{"/home"}})
+	if err != nil || sb.Image != "debian:13" {
+		t.Fatalf("rebuild = %+v, %v; want it on debian:13", sb, err)
+	}
+	if saw.uri != "/v0/sandboxes/web/rebuild" || string(saw.body) != `{"image":"debian:13","keep":["/home"]}` {
+		t.Errorf("the request was %s with %q", saw.uri, saw.body)
+	}
+}
+
 // A checkpoint takes as long as the memory and the disk it writes, and a snapshot as long as its files, so no per-request deadline bounds either.
 func TestTheCopyVerbsOutliveTheClientTimeout(t *testing.T) {
 	c := serve(t, shortRoot(t), func(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +218,10 @@ func TestTheCopyVerbsOutliveTheClientTimeout(t *testing.T) {
 		"pause":  func() error { _, err := c.PauseSandbox(t.Context(), "sandbox1"); return err },
 		"resume": func() error { _, err := c.ResumeSandbox(t.Context(), "sandbox1"); return err },
 		"fork":   func() error { _, err := c.ForkSandbox(t.Context(), "sandbox1", sandbox.CopyRequest{}); return err },
+		"rebuild": func() error {
+			_, err := c.RebuildSandbox(t.Context(), "sandbox1", sandbox.RebuildRequest{Image: "debian:13"})
+			return err
+		},
 		"snapshot create": func() error {
 			_, err := c.CreateSnapshot(t.Context(), sandbox.SnapshotRequest{Sandbox: "sandbox1"})
 			return err

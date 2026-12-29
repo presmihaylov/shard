@@ -545,6 +545,16 @@ func (c *Client) ResizeSandbox(ctx context.Context, ref string, req sandbox.Resi
 	return out, nil
 }
 
+// RebuildSandbox moves the sandbox to another image and waits as long as it takes, since a pull and a stop both come before the start.
+func (c *Client) RebuildSandbox(ctx context.Context, ref string, req sandbox.RebuildRequest) (Sandbox, error) {
+	var out Sandbox
+	if err := c.call(ctx, http.MethodPost, "/v0/sandboxes/"+url.PathEscape(ref)+"/rebuild", req, &out, 0); err != nil {
+		return Sandbox{}, c.missingOrGone(ctx, ref, err)
+	}
+
+	return out, nil
+}
+
 // plus stretches the bound by what the daemon itself waits for; no bound stays no bound.
 func (c *Client) plus(grace time.Duration) time.Duration {
 	if c.Timeout == 0 {

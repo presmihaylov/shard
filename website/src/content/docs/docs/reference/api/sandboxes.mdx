@@ -201,6 +201,26 @@ A create that names secrets or sets sandbox\_secrets also needs the secret:\* sc
 | --- | --- |
 | 200 | [Sandbox](#sandbox) as `application/json` |
 
+## Move a running or stopped sandbox to another image and start it, or put it back on its old image
+
+`POST /v0/sandboxes/{id}/rebuild` · scope `sandbox:write`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+
+**Request body**
+
+[RebuildRequest](#rebuildrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [Sandbox](#sandbox) as `application/json` |
+
 ## Read or follow the egress decisions of a sandbox
 
 `GET /v0/sandboxes/{id}/egress-log` · scope `sandbox:read`
@@ -510,6 +530,13 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `restarts` | integer (int64) | yes |  |
 | `started_at` | string (date-time) | no |  |
 | `state` | string | yes | One of `running`, `restarting`, `exited`, `killed`, `gave-up`, `stopped`. |
+
+### RebuildRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `image` | string | yes | The image the sandbox moves to. Name a digest or a new tag: a tag this host already holds is not looked up again. At least 1 character. |
+| `keep` | array of string | no | Absolute guest paths whose changes move to the new image. Every other change to the filesystem is deleted. |
 
 ### ResizeRequest
 

@@ -3,6 +3,7 @@ failed_public
 unresponsive_reason
 checkpoint
 pausing
+rebuild
 pid
 netns_path
 address

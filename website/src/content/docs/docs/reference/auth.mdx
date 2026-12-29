@@ -71,7 +71,7 @@ Both refusals come from `shard serve`, so a refused request never runs. For a sa
 | Scope | Lets a token | Routes |
 | --- | --- | --- |
 | `sandbox:read` | View sandboxes, logs and snapshots | List and get a sandbox, its egress log, list and get its processes, read and attach to a process's logs, list and get a snapshot |
-| `sandbox:write` | Create sandboxes, change their state and create snapshots | Create, start, stop, resize, pause, resume and fork a sandbox, create a snapshot |
+| `sandbox:write` | Create sandboxes, change their state and create snapshots | Create, start, stop, resize, rebuild, pause, resume and fork a sandbox, create a snapshot |
 | `sandbox:delete` | Remove sandboxes and snapshots | Remove a sandbox, remove a snapshot |
 | `exec` | Run commands and access sandbox files | Every exec route, run and kill a process, and every files, ls, mkdir and archive route |
 | `ssh` | Open ssh sessions into sandboxes: shell, files and `-L` forwards. It gives as much access as `exec`. | Open an ssh connection into a sandbox |
@@ -170,7 +170,7 @@ The token that makes a sandbox token is its parent. A sandbox token cannot have 
 
 The list of sandboxes shows a sandbox token only the ones it names. It must give a sandbox by ID: a name answers `403`. These requests also answer `403`, whatever its scopes:
 
-- create, fork or resize a sandbox
+- create, fork, resize or rebuild a sandbox
 - every snapshot, policy and port route
 - every route of the host's secrets, and granting one to a sandbox
 

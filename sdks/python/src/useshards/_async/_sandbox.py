@@ -15,6 +15,7 @@ from .._generated.api.sandboxes import (
     get_sandbox,
     get_sandbox_egress_log,
     pause_sandbox,
+    rebuild_sandbox,
     remove_sandbox,
     resize_sandbox,
     resume_sandbox,
@@ -191,6 +192,11 @@ class AsyncSandbox:
         )
         body = models.ResizeRequest(resources=resources)
         await self._verb(lambda: resize_sandbox.asyncio_detailed(self.id, client=self._transport.api, body=body))
+
+    async def rebuild(self, image: str, *, keep: Sequence[str] = ()) -> None:
+        """move to another image with the changes under keep; if it cannot start there it goes back, and this raises"""
+        body = models.RebuildRequest(image=image, keep=list(keep) or UNSET)
+        await self._verb(lambda: rebuild_sandbox.asyncio_detailed(self.id, client=self._transport.api, body=body))
 
     async def pause(self) -> None:
         """save a sandbox's state and suspend it"""

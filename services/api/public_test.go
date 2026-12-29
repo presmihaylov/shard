@@ -109,12 +109,12 @@ func TestVersionNamesTheAPIVersion(t *testing.T) {
 	}
 }
 
-// Every provider answers the same twelve keys, and sysbox claims only the port and resize: no optional lifecycle verb, no swap and no disk grow.
+// Every provider answers the same thirteen keys, and sysbox claims only the port and resize: no optional lifecycle verb, no swap and no disk grow.
 func TestCapabilitiesAnswerEveryLifecycleVerb(t *testing.T) {
 	s := seed(t)
 
 	status, body := get(t, s.server, "/v0/capabilities")
-	want := map[string]any{"create": true, "start": true, "stop": true, "remove": true, "pause": false, "resume": false, "fork": false, "snapshot": true, "port": true, "swap": false, "resize": true, "disk_grow": false}
+	want := map[string]any{"create": true, "start": true, "stop": true, "remove": true, "pause": false, "resume": false, "fork": false, "snapshot": true, "port": true, "swap": false, "resize": true, "disk_grow": false, "rebuild": false}
 	if status != http.StatusOK || !maps.Equal(body, want) {
 		t.Errorf("GET /v0/capabilities answered %d %v, want %v", status, body, want)
 	}

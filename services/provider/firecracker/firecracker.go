@@ -181,6 +181,8 @@ var _ models.Provider = (*Provider)(nil)
 
 // Provider implements models.Provider on Firecracker.
 type Provider struct {
+	models.NoRebuild
+
 	cfg  Config
 	exec string
 	// version is exec's, the one every vmm this daemon spawns runs, so every resume loads under it.
@@ -245,7 +247,8 @@ func New(cfg Config) (*Provider, error) {
 	}
 
 	return &Provider{
-		cfg: cfg, exec: exec, version: version, kernel: kernel, initrd: initrd, cgroupRoot: cgroup.Root, readHost: hostinfo.Read,
+		NoRebuild: models.NoRebuild{Provider: Name},
+		cfg:       cfg, exec: exec, version: version, kernel: kernel, initrd: initrd, cgroupRoot: cgroup.Root, readHost: hostinfo.Read,
 		machines: map[string]*machine{}, spawning: map[string]bool{}, lostRuns: map[string]lostRun{},
 		unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{},
 		chown: os.Chown, ownTap: netns.ChownTapIn,

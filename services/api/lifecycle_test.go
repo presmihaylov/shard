@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -40,6 +41,7 @@ type fakeLifecycle struct {
 	// copied is the body a fork sent, resized a resize's, and snapshotted the body a snapshot create sent.
 	copied      sandbox.CopyRequest
 	resized     sandbox.ResizeRequest
+	rebuilt     sandbox.RebuildRequest
 	snapshotted sandbox.SnapshotRequest
 	ref         string
 	// waited is the ref a get with ?wait blocked on.
@@ -389,6 +391,12 @@ func (f *fakeLifecycle) Fork(_ context.Context, ref string, req sandbox.CopyRequ
 	f.ref, f.copied = ref, req
 
 	return models.Sandbox{ID: "sandbox2", Name: req.Name, State: models.StateRunning}, f.err
+}
+
+func (f *fakeLifecycle) Rebuild(_ context.Context, ref string, req sandbox.RebuildRequest) (models.Sandbox, error) {
+	f.ref, f.rebuilt = ref, req
+
+	return models.Sandbox{ID: ref, State: models.StateRunning}, f.err
 }
 
 func (f *fakeLifecycle) Resize(_ context.Context, ref string, req sandbox.ResizeRequest) (models.Sandbox, error) {
@@ -909,6 +917,7 @@ func TestTheStatusAndTheCodeFollowTheError(t *testing.T) {
 				{http.MethodPost, "/v0/sandboxes/sandbox1/resume", ""},
 				{http.MethodPost, "/v0/sandboxes/sandbox1/fork", `{"name":"web-2"}`},
 				{http.MethodPost, "/v0/sandboxes/sandbox1/resize", `{"resources":{"memory_mib":1024}}`},
+				{http.MethodPost, "/v0/sandboxes/sandbox1/rebuild", `{"image":"debian:13"}`},
 				{http.MethodPost, "/v0/snapshots", `{"sandbox":"sandbox1"}`},
 				{http.MethodGet, "/v0/snapshots/base", ""},
 				{http.MethodDelete, "/v0/snapshots/base", ""},
@@ -1108,6 +1117,24 @@ func TestResizeAnswers200WithTheRecordAndPassesOnlyTheBoundsGiven(t *testing.T) 
 	res := s.verbs.resized.Resources
 	if s.verbs.ref != "sandbox1" || res.MemoryMiB == nil || *res.MemoryMiB != 2048 || res.VCPUs == nil || *res.VCPUs != 0 || res.DiskMiB != nil || res.SwapMiB != nil {
 		t.Errorf("the orchestrator got ref=%q %+v, want sandbox1 with 2048 MiB, an explicit 0 vCPUs and nothing else", s.verbs.ref, res)
+	}
+}
+
+func TestRebuildAnswers200WithTheRecordAndPassesTheImageAndTheKeptPaths(t *testing.T) {
+	s := seed(t)
+
+	status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes/sandbox1/rebuild", `{"image":"debian:13","keep":["/home","/srv"]}`)
+	if status != http.StatusOK || got["id"] != "sandbox1" {
+		t.Errorf("POST rebuild answered %d %v, want 200 with the record", status, got)
+	}
+	if req := s.verbs.rebuilt; s.verbs.ref != "sandbox1" || req.Image != "debian:13" || !slices.Equal(req.Keep, []string{"/home", "/srv"}) {
+		t.Errorf("the daemon rebuilt %q with %+v", s.verbs.ref, req)
+	}
+
+	for _, body := range []string{`{}`, `{"image":""}`, `{"image":"debian:13","keep":"/home"}`} {
+		if status, got := send(t, s.server, http.MethodPost, "/v0/sandboxes/sandbox1/rebuild", body); status != http.StatusBadRequest {
+			t.Errorf("POST rebuild %s answered %d %v, want 400", body, status, got)
+		}
 	}
 }
 

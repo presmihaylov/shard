@@ -20,6 +20,10 @@
           "port": {
             "type": "boolean"
           },
+          "rebuild": {
+            "description": "Whether a sandbox can move to another image and keep chosen folders. Older daemons leave it out.",
+            "type": "boolean"
+          },
           "remove": {
             "type": "boolean"
           },
@@ -1288,6 +1292,27 @@
         },
         "required": [
           "processes"
+        ],
+        "type": "object"
+      },
+      "RebuildRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "image": {
+            "description": "The image the sandbox moves to. Name a digest or a new tag: a tag this host already holds is not looked up again.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "keep": {
+            "description": "Absolute guest paths whose changes move to the new image. Every other change to the filesystem is deleted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "image"
         ],
         "type": "object"
       },
@@ -4227,6 +4252,61 @@
         ],
         "x-shard-sandbox-token": "sandbox",
         "x-shard-scope": "sandbox:read"
+      }
+    },
+    "/v0/sandboxes/{id}/rebuild": {
+      "post": {
+        "operationId": "rebuild-sandbox",
+        "parameters": [
+          {
+            "description": "The sandbox id or name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The sandbox id or name.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RebuildRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Move a running or stopped sandbox to another image and start it, or put it back on its old image",
+        "tags": [
+          "sandboxes"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "sandbox:write"
       }
     },
     "/v0/sandboxes/{id}/resize": {

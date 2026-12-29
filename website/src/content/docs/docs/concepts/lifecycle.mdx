@@ -149,6 +149,30 @@ To stop and start a sandbox step by step, see [Stop and start a sandbox](/docs/e
 
 `resize` changes the `--memory`, `--vcpus`, `--disk` or `--swap` of a `stopped` sandbox, and a bound you leave out keeps its value. The disk can only grow, and it grows at once. The other bounds apply from the next `start`.
 
+### `rebuild`
+
+`rebuild` moves a `running` or `stopped` sandbox to another image, and leaves it `running` there. The sandbox keeps its ID, name, bounds, secrets, policy, ports and processes.
+
+```sh
+shard rebuild --image debian:13 --keep /home web
+```
+
+Every change outside the kept paths is deleted, such as installed packages and the files in `/tmp`. So is every `exec` that still runs. `--keep` can be repeated, and each path is absolute.
+
+A kept path holds the changes the sandbox made there, over what the new image has:
+
+- A file the sandbox wrote or changed stays as the sandbox left it, and a file it deleted stays deleted.
+- A file it never touched comes from the new image, so a folder that only the new image has under `/home` appears too.
+- Files keep their owner numbers. If the sandbox's user, or the user of one of its processes, has other numbers in the new image, shard refuses the rebuild before it stops the sandbox.
+
+If the sandbox does not start on the new image, it goes back to the old image with all its files, and the command fails. It then runs again if it ran before, and stays `stopped` if it was stopped. The old files are deleted only once the sandbox runs on the new image. A process that fails after that does not undo the rebuild.
+
+The new image is downloaded while the sandbox still runs. If the client goes away during the download, nothing changes. After the download, the server finishes the rebuild without the client. If the daemon restarts first, it puts the sandbox back on the old image.
+
+The kept folders are moved, not copied, so a rebuild needs disk space for the new image but not for a second copy of your files. Name the image by digest or by a new tag: a tag that the server already holds is not looked up again.
+
+Not every provider supports `rebuild`. See [Providers and capabilities](/docs/concepts/providers/#the-thirteen-capabilities).
+
 ### `pause`
 
 `pause` saves the memory and the processes to disk and frees the memory.

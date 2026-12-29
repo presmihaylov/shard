@@ -114,6 +114,8 @@ var _ models.Provider = (*Provider)(nil)
 
 // Provider implements models.Provider on Virtualization.framework.
 type Provider struct {
+	models.NoRebuild
+
 	cfg    Config
 	initrd string
 	// readHost reports the macOS build and the CPU a save is written and restored on; a test swaps it for a host that changed.
@@ -145,7 +147,7 @@ func New(cfg Config) (*Provider, error) {
 		cfg.Log = log.New(io.Discard, "", 0)
 	}
 
-	return &Provider{cfg: cfg, initrd: initrd, readHost: hostinfo.Read, screenLocked: vz.ScreenLocked, machines: map[string]*machine{}, unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{}}, nil
+	return &Provider{NoRebuild: models.NoRebuild{Provider: Name}, cfg: cfg, initrd: initrd, readHost: hostinfo.Read, screenLocked: vz.ScreenLocked, machines: map[string]*machine{}, unadopted: map[string]*machine{}, adopting: map[string]chan struct{}{}}, nil
 }
 
 func (p *Provider) Name() string { return Name }

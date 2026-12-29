@@ -42,6 +42,7 @@ type Lifecycle interface {
 	Resume(ctx context.Context, ref string) (models.Sandbox, error)
 	Fork(ctx context.Context, ref string, req sandbox.CopyRequest) (models.Sandbox, error)
 	Resize(ctx context.Context, ref string, req sandbox.ResizeRequest) (models.Sandbox, error)
+	Rebuild(ctx context.Context, ref string, req sandbox.RebuildRequest) (models.Sandbox, error)
 	CreateSnapshot(ctx context.Context, req sandbox.SnapshotRequest) (models.Snapshot, error)
 	ListSnapshots(ctx context.Context) ([]models.Snapshot, error)
 	InspectSnapshot(ctx context.Context, ref string) (models.Snapshot, error)
@@ -284,6 +285,7 @@ func (h *Handler) routeTable() []routeEntry {
 		perSandbox(public("POST", "/v0/sandboxes/{id}/resume", SandboxWrite, operation("sandboxes", "resume-sandbox", "Resume a paused sandbox from its saved state", 0), typed(h.resumeSandbox))),
 		public("POST", "/v0/sandboxes/{id}/fork", SandboxWrite, operation("sandboxes", "fork-sandbox", "Create a sandbox from a running sandbox's memory and files", http.StatusCreated), typed(h.forkSandbox)),
 		public("POST", "/v0/sandboxes/{id}/resize", SandboxWrite, operation("sandboxes", "resize-sandbox", "Change the memory, vCPU, disk or swap bounds of a stopped sandbox", 0), typed(h.resizeSandbox)),
+		public("POST", "/v0/sandboxes/{id}/rebuild", SandboxWrite, operation("sandboxes", "rebuild-sandbox", "Move a running or stopped sandbox to another image and start it, or put it back on its old image", 0), typed(h.rebuildSandbox)),
 		perSandbox(public("POST", "/v0/sandboxes/{id}/exec", Exec, operation("exec", "create-exec", "Execute a command in a running sandbox", http.StatusCreated), typed(h.createExec))),
 		perSandbox(public("GET", "/v0/sandboxes/{id}/exec", Exec, operation("exec", "list-execs", "List the execs of a sandbox", 0), typed(h.listExecs))),
 		perSandbox(public("GET", "/v0/sandboxes/{id}/exec/{exec}", Exec, operation("exec", "get-exec", "Read, wait for or attach to an exec", 0), raw[getExecInput](h.getExec, describeGetExec))),
@@ -362,7 +364,7 @@ type versionResponse struct {
 	APIVersion string `json:"api_version"`
 }
 
-// Capabilities is every lifecycle verb, swap and disk grow, and whether this server supports each, the same twelve keys for every provider.
+// Capabilities is every lifecycle verb, swap and disk grow, and whether this server supports each, the same thirteen keys for every provider.
 type Capabilities struct {
 	Create bool `json:"create"`
 	Start  bool `json:"start"`
@@ -380,6 +382,8 @@ type Capabilities struct {
 	Resize bool `json:"resize" required:"false" doc:"Whether a stopped sandbox's memory, vCPU and swap bounds can change. Older daemons leave it out."`
 	// DiskGrow is a resize that grows the disk, which every provider does. Optional, as a daemon from before it omits it.
 	DiskGrow bool `json:"disk_grow" required:"false" doc:"Whether a resize can grow the disk. Older daemons leave it out."`
+	// Rebuild moves a sandbox to another image, which a VM provider does not do. Optional, as a daemon from before it omits it.
+	Rebuild bool `json:"rebuild" required:"false" doc:"Whether a sandbox can move to another image and keep chosen folders. Older daemons leave it out."`
 }
 
 // ScopesResponse lists every scope a token can carry, never the caller's own.
@@ -422,7 +426,7 @@ func (h *Handler) getScopes(context.Context, *struct{}) (*reply[ScopesResponse],
 
 // capabilitiesOf answers true for the verbs every provider runs, and the provider's own answer for the optional ones.
 func capabilitiesOf(c models.Capabilities) Capabilities {
-	return Capabilities{Create: true, Start: true, Stop: true, Remove: true, Pause: c.Pause, Resume: c.Resume, Fork: c.Fork, Snapshot: true, Port: c.Port, Swap: c.Swap, Resize: true, DiskGrow: c.DiskGrow}
+	return Capabilities{Create: true, Start: true, Stop: true, Remove: true, Pause: c.Pause, Resume: c.Resume, Fork: c.Fork, Snapshot: true, Port: c.Port, Swap: c.Swap, Resize: true, DiskGrow: c.DiskGrow, Rebuild: c.Rebuild}
 }
 
 func (h *Handler) getDaemon(w http.ResponseWriter, r *http.Request) {
@@ -850,6 +854,10 @@ func (h *Handler) resumeSandbox(ctx context.Context, in *sandboxPath) (*reply[Sa
 
 func (h *Handler) resizeSandbox(ctx context.Context, in *sandboxRequest[sandbox.ResizeRequest]) (*reply[Sandbox], error) {
 	return publicReply(h.lifecycle.Resize(ctx, in.ID, in.Body))
+}
+
+func (h *Handler) rebuildSandbox(ctx context.Context, in *sandboxRequest[sandbox.RebuildRequest]) (*reply[Sandbox], error) {
+	return publicReply(h.lifecycle.Rebuild(ctx, in.ID, in.Body))
 }
 
 func (h *Handler) forkSandbox(ctx context.Context, in *sandboxBody[sandbox.CopyRequest]) (*reply[Sandbox], error) {

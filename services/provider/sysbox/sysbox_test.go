@@ -66,7 +66,7 @@ func TestNewRefusesMissingDependencies(t *testing.T) {
 }
 
 func TestOnlyThePortIsClaimed(t *testing.T) {
-	if got := newProvider(t).Capabilities(); got != (models.Capabilities{Port: true, DiskGrow: true}) {
+	if got := newProvider(t).Capabilities(); got != (models.Capabilities{Port: true, DiskGrow: true, Rebuild: true}) {
 		t.Errorf("got capabilities %+v, want only port", got)
 	}
 }

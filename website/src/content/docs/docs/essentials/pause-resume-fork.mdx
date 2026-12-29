@@ -147,7 +147,7 @@ On Firecracker and vz, an `exec` that is running during the fork can lose its st
 
 ## Where it works
 
-`pause`, `resume` and `fork` work on gVisor, Firecracker and vz. On Sysbox and runc, they fail with an error such as `provider sysbox does not support fork on this host`. `shard capabilities` shows what your server supports: see [Providers and capabilities](/docs/concepts/providers/#the-twelve-capabilities).
+`pause`, `resume` and `fork` work on gVisor, Firecracker and vz. On Sysbox and runc, they fail with an error such as `provider sysbox does not support fork on this host`. `shard capabilities` shows what your server supports: see [Providers and capabilities](/docs/concepts/providers/#the-thirteen-capabilities).
 
 A fork takes a running sandbox. A fork of a stopped one fails with `sandbox <name> is stopped: fork takes a running sandbox`. To copy a stopped sandbox, take a snapshot: see [Snapshot a sandbox and create from it](/docs/essentials/snapshots/).
 

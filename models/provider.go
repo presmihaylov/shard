@@ -73,6 +73,15 @@ type Provider interface {
 	// AdoptStaging settles the checkpoint staging a cut pause left beside dir at daemon start: a provider that never reads a staged checkpoint drops it, and vz keeps the one it finishes on the next resume (SHARD-404).
 	AdoptStaging(dir string) error
 
+	// CheckRebuild refuses a rebuild the kept paths or the users cannot survive. It changes nothing, so the sandbox may run. Optional.
+	CheckRebuild(ctx context.Context, spec RebuildSpec) error
+	// Rebuild sets the writable layer of a stopped sandbox aside and lays a fresh one over spec's image, with the kept paths moved across. Optional.
+	Rebuild(ctx context.Context, spec RebuildSpec) error
+	// RollbackRebuild ends whatever runs and puts the layer set aside back, kept paths included; with none set aside it changes nothing. Optional.
+	RollbackRebuild(ctx context.Context, id string) error
+	// SettleRebuild deletes the layer set aside, live sandbox or not; with none set aside it changes nothing. Optional.
+	SettleRebuild(ctx context.Context, id string) error
+
 	// DialPort opens one TCP connection to port on the guest's own loopback, which a host port forward splices to its client. Optional.
 	DialPort(ctx context.Context, id string, port uint16) (net.Conn, error)
 }
@@ -93,6 +102,8 @@ type Capabilities struct {
 	Swap bool `json:"swap"`
 	// DiskGrow is a resize that grows a stopped sandbox's disk and the filesystem on it.
 	DiskGrow bool `json:"disk_grow"`
+	// Rebuild swaps the image under a sandbox and keeps the paths the caller names.
+	Rebuild bool `json:"rebuild"`
 }
 
 // Status is what the substrate says now, never what the record says.

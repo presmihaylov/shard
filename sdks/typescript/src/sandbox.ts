@@ -21,6 +21,14 @@ export interface ResizeOptions {
   swapMiB?: number;
 }
 
+/** RebuildOptions name the image a sandbox moves to and what moves with it. */
+export interface RebuildOptions {
+  /** A digest or a new tag, as a tag the host already holds is not looked up again. */
+  image: string;
+  /** The absolute paths whose changes move to the new image; every other change to the filesystem is deleted. */
+  keep?: string[];
+}
+
 /** StopOptions name the grace of one stop. */
 export interface StopOptions {
   /** The seconds each process gets after SIGTERM before the kill, from 0 to 900; left out, the sandbox's own grace. */
@@ -89,6 +97,12 @@ export class Sandbox {
   async resize(options: ResizeOptions): Promise<void> {
     const body = { resources: { memory_mib: options.memoryMiB, vcpus: options.vcpus, disk_mib: options.diskMiB, swap_mib: options.swapMiB } };
     await this.verb(this.transport.api.POST("/v0/sandboxes/{id}/resize", { params: this.params, body, fetch: this.transport.waiting }));
+  }
+
+  /** move a running or stopped sandbox to another image and start it; one that does not start goes back to its old image, and the call rejects */
+  async rebuild(options: RebuildOptions): Promise<void> {
+    const body = { image: options.image, keep: options.keep };
+    await this.verb(this.transport.api.POST("/v0/sandboxes/{id}/rebuild", { params: this.params, body, fetch: this.transport.waiting }));
   }
 
   /** save a sandbox's state and suspend it */

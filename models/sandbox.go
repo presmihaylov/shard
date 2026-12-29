@@ -41,6 +41,8 @@ type Sandbox struct {
 	Checkpoint string `json:"checkpoint,omitempty"`
 	// Pausing is set for one pause, after it removed the old checkpoint, so any checkpoint found under it is that pause's own.
 	Pausing bool `json:"pausing,omitempty"`
+	// Rebuild is the journal of a rebuild under way, nil when none is.
+	Rebuild *Rebuild `json:"rebuild,omitempty"`
 
 	// PID is the sandbox process on the host, or 0 when it does not run.
 	PID       int          `json:"pid"`

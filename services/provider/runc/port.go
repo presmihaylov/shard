@@ -11,9 +11,9 @@ import (
 	"github.com/presmihaylov/shard/pkg/netns"
 )
 
-// Capabilities: no checkpoint verb, a port forward, which dials from the host into the network namespace the daemon made, and a disk grow.
+// Capabilities: no checkpoint verb, a port forward, which dials from the host into the network namespace the daemon made, a disk grow and a rebuild.
 func (p *Provider) Capabilities() models.Capabilities {
-	return models.Capabilities{Port: true, DiskGrow: true}
+	return models.Capabilities{Port: true, DiskGrow: true, Rebuild: true}
 }
 
 // DialPort opens one connection to port on the sandbox's loopback, from a host thread inside its network namespace.

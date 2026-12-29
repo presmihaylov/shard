@@ -24,6 +24,7 @@ class Capabilities:
     stop: bool
     swap: bool
     disk_grow: bool | Unset = UNSET
+    rebuild: bool | Unset = UNSET
     resize: bool | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -49,6 +50,8 @@ class Capabilities:
 
         disk_grow = self.disk_grow
 
+        rebuild = self.rebuild
+
         resize = self.resize
 
         field_dict: dict[str, Any] = {}
@@ -69,6 +72,8 @@ class Capabilities:
         )
         if disk_grow is not UNSET:
             field_dict["disk_grow"] = disk_grow
+        if rebuild is not UNSET:
+            field_dict["rebuild"] = rebuild
         if resize is not UNSET:
             field_dict["resize"] = resize
 
@@ -99,6 +104,8 @@ class Capabilities:
 
         disk_grow = d.pop("disk_grow", UNSET)
 
+        rebuild = d.pop("rebuild", UNSET)
+
         resize = d.pop("resize", UNSET)
 
         capabilities = cls(
@@ -113,6 +120,7 @@ class Capabilities:
             stop=stop,
             swap=swap,
             disk_grow=disk_grow,
+            rebuild=rebuild,
             resize=resize,
         )
 

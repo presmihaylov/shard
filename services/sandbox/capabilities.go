@@ -24,6 +24,8 @@ func requireVerb(provider models.Provider, verb string) error {
 		claimed = caps.Swap
 	case models.VerbDiskGrow:
 		claimed = caps.DiskGrow
+	case models.VerbRebuild:
+		claimed = caps.Rebuild
 	default:
 		return fmt.Errorf("requireVerb: %q is not an optional verb", verb)
 	}

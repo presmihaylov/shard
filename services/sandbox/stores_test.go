@@ -438,6 +438,20 @@ func TestImageRemoveRefusesAPendingByDigestCreate(t *testing.T) {
 	}
 }
 
+// A rebuild may go back to the image its record no longer names, or not name the new one yet, so its journal holds both.
+func TestImageRemoveRefusesTheOtherImageOfARebuild(t *testing.T) {
+	sb := models.Sandbox{ID: "sb-1", Image: "registry.example.com/app:v2", Digest: "sha256:0a1b",
+		Rebuild: &models.Rebuild{Phase: models.RebuildSettling, Image: tagRef, Digest: heldDigest}}
+	stores, _ := imageHeldBy(t, []models.Sandbox{sb}, nil)
+
+	_, err := stores.RemoveImage(t.Context(), tagRef, false)
+
+	held, ok := errors.AsType[*sandbox.HeldError](err)
+	if !ok || !slices.Equal(held.Users, []string{"sb-1"}) {
+		t.Fatalf("RemoveImage = %v, want a refusal naming sb-1", err)
+	}
+}
+
 // The tag holder matched before the fix still matches: a by-reference record refuses the rm as it always did.
 func TestImageRemoveRefusesASandboxThatHoldsItByTag(t *testing.T) {
 	stores, _ := imageHeldBy(t, []models.Sandbox{{ID: "sb-1", Image: tagRef}}, nil)

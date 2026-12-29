@@ -56,6 +56,9 @@ func (s *Service) CreateSnapshot(ctx context.Context, req SnapshotRequest) (mode
 	if err := FailedGuard(id, sb); err != nil {
 		return models.Snapshot{}, err
 	}
+	if sb, err = s.undoCutRebuild(ctx, id, sb); err != nil {
+		return models.Snapshot{}, err
+	}
 	if sb.State != models.StateStopped {
 		return models.Snapshot{}, wrongState(id, sb, fmt.Sprintf("stop it first with shard stop %s: a snapshot copies what a stop kept", nameOf(id, sb)), models.CodeSandboxNotStopped)
 	}

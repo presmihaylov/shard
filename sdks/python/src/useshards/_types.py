@@ -152,6 +152,7 @@ class Capabilities:
     port: bool
     swap: bool
     disk_grow: bool
+    rebuild: bool
 
 
 @attrs.frozen
@@ -415,6 +416,7 @@ def capabilities(record: models.Capabilities) -> Capabilities:
         port=record.port,
         swap=record.swap,
         disk_grow=_flag(record.disk_grow),
+        rebuild=_flag(record.rebuild),
     )
 
 

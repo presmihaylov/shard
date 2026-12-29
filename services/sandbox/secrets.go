@@ -340,6 +340,12 @@ func (s *Service) hold(ctx context.Context, ref string) (string, models.Sandbox,
 		return "", models.Sandbox{}, nil, err
 	}
 
+	if sb, err = s.undoCutRebuild(ctx, id, sb); err != nil {
+		unlock()
+
+		return "", models.Sandbox{}, nil, err
+	}
+
 	return id, sb, unlock, nil
 }
 

@@ -14,7 +14,7 @@ export {
   type SandboxSecretOptions,
   type SandboxSecretSpec,
 } from "./shard.js";
-export { Sandbox, type FollowOptions, type ResizeOptions, type StopOptions } from "./sandbox.js";
+export { Sandbox, type FollowOptions, type RebuildOptions, type ResizeOptions, type StopOptions } from "./sandbox.js";
 export { Process, Processes, type RunOptions } from "./process.js";
 export { Files, type FileEntry, type FileInfo, type FileType, type WriteOptions } from "./files.js";
 export { Ports } from "./ports.js";
