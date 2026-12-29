@@ -16,6 +16,7 @@ from .._generated.api.sandboxes import (
     get_sandbox,
     get_sandbox_egress_log,
     pause_sandbox,
+    rebuild_sandbox,
     remove_sandbox,
     resize_sandbox,
     resume_sandbox,
@@ -192,6 +193,11 @@ class Sandbox:
         )
         body = models.ResizeRequest(resources=resources)
         self._verb(lambda: resize_sandbox.sync_detailed(self.id, client=self._transport.api, body=body))
+
+    def rebuild(self, image: str, *, keep: Sequence[str] = ()) -> None:
+        """move to another image with the changes under keep; if it cannot start there it goes back, and this raises"""
+        body = models.RebuildRequest(image=image, keep=list(keep) or UNSET)
+        self._verb(lambda: rebuild_sandbox.sync_detailed(self.id, client=self._transport.api, body=body))
 
     def pause(self) -> None:
         """save a sandbox's state and suspend it"""

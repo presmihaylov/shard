@@ -438,6 +438,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/sandboxes/{id}/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move a running or stopped sandbox to another image and start it, or put it back on its old image */
+        post: operations["rebuild-sandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/sandboxes/{id}/resize": {
         parameters: {
             query?: never;
@@ -709,6 +726,8 @@ export interface components {
             fork: boolean;
             pause: boolean;
             port: boolean;
+            /** @description Whether a sandbox can move to another image and keep chosen folders. Older daemons leave it out. */
+            rebuild?: boolean;
             remove: boolean;
             /** @description Whether a stopped sandbox's memory, vCPU and swap bounds can change. Older daemons leave it out. */
             resize?: boolean;
@@ -1063,6 +1082,12 @@ export interface components {
         };
         ProcessesResponse: {
             processes: components["schemas"]["Process"][];
+        };
+        RebuildRequest: {
+            /** @description The image the sandbox moves to. Name a digest or a new tag: a tag this host already holds is not looked up again. */
+            image: string;
+            /** @description Absolute guest paths whose changes move to the new image. Every other change to the filesystem is deleted. */
+            keep?: string[];
         };
         ResizeRequest: {
             resources: components["schemas"]["ResizeResources"];
@@ -2629,6 +2654,42 @@ export interface operations {
                 };
                 content: {
                     "text/plain": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "rebuild-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RebuildRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
                 };
             };
             /** @description Error */

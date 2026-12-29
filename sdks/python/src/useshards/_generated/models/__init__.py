@@ -57,6 +57,7 @@ from .process_kill_request import ProcessKillRequest
 from .process_status import ProcessStatus
 from .process_status_state import ProcessStatusState
 from .processes_response import ProcessesResponse
+from .rebuild_request import RebuildRequest
 from .resize_request import ResizeRequest
 from .resize_resources import ResizeResources
 from .resource_request import ResourceRequest
@@ -148,6 +149,7 @@ __all__ = (
     "ProcessKillRequest",
     "ProcessStatus",
     "ProcessStatusState",
+    "RebuildRequest",
     "ResizeRequest",
     "ResizeResources",
     "ResourceRequest",

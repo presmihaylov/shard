@@ -58,6 +58,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 | `fork` | boolean | yes |  |
 | `pause` | boolean | yes |  |
 | `port` | boolean | yes |  |
+| `rebuild` | boolean | no | Whether a sandbox can move to another image and keep chosen folders. Older daemons leave it out. |
 | `remove` | boolean | yes |  |
 | `resize` | boolean | no | Whether a stopped sandbox's memory, vCPU and swap bounds can change. Older daemons leave it out. |
 | `resume` | boolean | yes |  |

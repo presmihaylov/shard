@@ -50,6 +50,7 @@ Run `shard COMMAND --help` for options and examples.
 | [`shard stop`](/docs/reference/cli/sandboxes/#shard-stop) | stop sandboxes and preserve their files |
 | [`shard start`](/docs/reference/cli/sandboxes/#shard-start) | start a stopped sandbox with its saved files |
 | [`shard resize`](/docs/reference/cli/sandboxes/#shard-resize) | change a stopped sandbox's memory, CPUs, disk or swap |
+| [`shard rebuild`](/docs/reference/cli/sandboxes/#shard-rebuild) | move a sandbox to another image and keep chosen folders |
 | [`shard remove`](/docs/reference/cli/sandboxes/#shard-remove) | remove sandboxes and their files |
 | [`shard prune`](/docs/reference/cli/sandboxes/#shard-prune) | remove all stopped sandboxes |
 | [`shard pause`](/docs/reference/cli/sandboxes/#shard-pause) | suspend sandboxes and save their state |
@@ -459,7 +460,7 @@ A process has `name`, `command`, `restart` and `status`, and `env`, `workdir` an
 `capabilities` is the body of `GET /v0/capabilities`, with the same keys for every provider:
 
 ```json
-{"create": true, "start": true, "stop": true, "remove": true, "pause": true, "resume": true, "fork": false, "snapshot": true, "port": true, "swap": false, "resize": true, "disk_grow": true}
+{"create": true, "start": true, "stop": true, "remove": true, "pause": true, "resume": true, "fork": false, "snapshot": true, "port": true, "swap": false, "resize": true, "disk_grow": true, "rebuild": true}
 ```
 
 `version` prints the client and daemon versions. On a Mac, it adds `shim`, which is `embedded` or `absent`:

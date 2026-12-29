@@ -490,6 +490,40 @@ shard resize --disk 30GiB web
 
 The sandbox must be stopped. A bound left out keeps its value. The disk and its filesystem grow at once; memory, CPUs and swap apply from the next `shard start`. Prints the sandbox ID.
 
+## shard rebuild
+
+Move a sandbox to another image and keep chosen folders.
+
+```text
+shard rebuild --image IMAGE [--keep PATH...] SANDBOX
+```
+
+**Examples**
+
+```sh
+shard rebuild --image debian:13 --keep /home web
+shard rebuild --image debian:13 --keep /home --keep /srv/data web
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `SANDBOX` | sandbox ID or name |
+
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `--image <image>` | image to move to; name a digest or a new tag, as a tag already on the host is not looked up again |
+| `--keep <path>` | absolute path whose changes move to the new image; repeat for more |
+
+Takes a running or a stopped sandbox, and leaves it running on the new image. It keeps its ID, name, settings, secrets, policy, ports and processes. Processes with a restart policy other than `no` start again. Prints the sandbox ID.
+
+Every change outside the kept paths is deleted: installed packages, /tmp and all other files. A kept path holds the sandbox's own changes over what the new image has there.
+
+If the sandbox does not start on the new image, it goes back to the old image with all its files, and the command fails. A sandbox that ran before then runs again; one that was stopped stays stopped. Availability depends on the provider.
+
 ## shard remove
 
 Remove sandboxes and their files.

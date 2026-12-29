@@ -337,6 +337,13 @@ type fakeProvider struct {
 	models.Provider
 
 	r *recorder
+	// rebuilt is every spec Rebuild was handed.
+	rebuilt []models.RebuildSpec
+	// checkRebuildErr is why the new image does not fit the sandbox.
+	checkRebuildErr error
+	noRebuild       bool
+	// onRebuild runs inside Rebuild, and the call then fails if its context ended.
+	onRebuild func()
 	// mu guards the fields Exec and Signal write, so two concurrent execs never race on them.
 	mu     sync.Mutex
 	status models.Status
@@ -642,7 +649,41 @@ func (f *fakeProvider) Name() string { return "fake" }
 func (f *fakeProvider) CheckResources(models.Resources) error { return f.refuse }
 
 func (f *fakeProvider) Capabilities() models.Capabilities {
-	return models.Capabilities{Pause: !f.noPause, Resume: !f.noResume, Fork: !f.noFork, Port: !f.noPort, Swap: f.swap, DiskGrow: f.diskGrow}
+	return models.Capabilities{Pause: !f.noPause, Resume: !f.noResume, Fork: !f.noFork, Port: !f.noPort, Swap: f.swap, DiskGrow: f.diskGrow, Rebuild: !f.noRebuild}
+}
+
+func (f *fakeProvider) CheckRebuild(context.Context, models.RebuildSpec) error {
+	if err := f.r.record("provider.CheckRebuild"); err != nil {
+		return err
+	}
+
+	return f.checkRebuildErr
+}
+
+func (f *fakeProvider) Rebuild(ctx context.Context, spec models.RebuildSpec) error {
+	if err := f.r.record("provider.Rebuild"); err != nil {
+		return err
+	}
+	f.rebuilt = append(f.rebuilt, spec)
+	if f.onRebuild != nil {
+		f.onRebuild()
+	}
+
+	return ctx.Err()
+}
+
+// RollbackRebuild ends the sandbox, as a real one releases the host before it moves a layer.
+func (f *fakeProvider) RollbackRebuild(context.Context, string) error {
+	if err := f.r.record("provider.RollbackRebuild"); err != nil {
+		return err
+	}
+	f.status = models.Status{Exists: true, State: models.StateStopped}
+
+	return nil
+}
+
+func (f *fakeProvider) SettleRebuild(context.Context, string) error {
+	return f.r.record("provider.SettleRebuild")
 }
 
 func (f *fakeProvider) Pause(ctx context.Context, id string, dir string) error {

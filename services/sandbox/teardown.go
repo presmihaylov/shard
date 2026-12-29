@@ -203,6 +203,9 @@ func RecordRunning(ctx context.Context, repo Repository, provider models.Provide
 		sb.Pausing = false
 		// The run an OOM kill owed has begun, whoever started it.
 		callOffOOMRestart(sb)
+		if sb.Rebuild.StartOwed() {
+			sb.Rebuild = nil
+		}
 		sb.RunStartedAt = time.Now().UTC()
 		// A resume is no start, so the first start stays; a fork has none yet.
 		if !resumed || sb.StartedAt.IsZero() {

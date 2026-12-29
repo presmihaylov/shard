@@ -61,7 +61,7 @@ HOST_PATHS = (
     "serve.tokens",
 )
 # A host field may appear only in an object every key of which one of these schemas declares.
-PUBLIC_USES = {"address": ("EgressDecision", "Port", "HostAddress"), "path": ("MkdirRequest",)}
+PUBLIC_USES = {"address": ("EgressDecision", "Port", "HostAddress"), "path": ("MkdirRequest",), "rebuild": ("Capabilities",)}
 # The one denied key a client needs: the new sandbox token, in the answer that creates it and nowhere else.
 TOKEN_KEY, TOKEN_SCHEMA, TOKEN_ANSWER = "token", "CreatedToken", "POST /v0/tokens (201)"
 NDJSON = "application/x-ndjson"
@@ -79,6 +79,7 @@ MAY_REFUSE = {
     "POST /v0/sandboxes/{id}/pause": "pause",
     "POST /v0/sandboxes/{id}/resume": "resume",
     "POST /v0/sandboxes/{id}/fork": "fork",
+    "POST /v0/sandboxes/{id}/rebuild": "rebuild",
 }
 SUITES = ("typescript", "python_sync", "python_async")
 CAPTURE_STEP = {
@@ -667,6 +668,7 @@ class Gate:
         self.sweep("DELETE", f"/v0/secrets/{secret}")
         self.sweep("DELETE", f"/v0/policies/{policy}")
         self.sweep("POST", f"{box}/start")
+        self.sweep("POST", f"{box}/rebuild", {"image": self.image, "keep": ["/root"]})
 
     def sweep_ports(self, box: str) -> None:
         """A private forward of the running sandbox, so its answer names the addresses the host listens on."""

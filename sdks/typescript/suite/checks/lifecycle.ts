@@ -117,6 +117,21 @@ export const checks: Check[] = [
     },
   },
   {
+    name: "lifecycle.rebuild",
+    run: async (ctx) => {
+      const capabilities = await ctx.shard.capabilities();
+      const sandbox = await ctx.create();
+      await sandbox.exec("mkdir -p /srv/data && echo kept > /srv/data/file && echo dropped > /root/dropped");
+      const { image } = sandbox.info;
+      await agrees("rebuild", capabilities.rebuild, () => sandbox.rebuild({ image, keep: ["/srv/data"] }));
+      if (capabilities.rebuild) {
+        assert.equal(sandbox.info.state, "running");
+        assert.equal((await sandbox.exec("cat /srv/data/file")).stdout, "kept\n", "a rebuild keeps the named folder");
+        assert.notEqual((await sandbox.exec("test -e /root/dropped")).exitCode, 0, "a rebuild deletes the rest");
+      }
+    },
+  },
+  {
     name: "lifecycle.pause_resume",
     run: async (ctx) => {
       const sandbox = await ctx.create();
@@ -189,7 +204,7 @@ export const checks: Check[] = [
     name: "lifecycle.capabilities",
     run: async (ctx) => {
       const capabilities = await ctx.shard.capabilities();
-      assert.deepEqual(Object.keys(capabilities).sort(), ["create", "diskGrow", "fork", "pause", "port", "remove", "resize", "resume", "snapshot", "start", "stop", "swap"]);
+      assert.deepEqual(Object.keys(capabilities).sort(), ["create", "diskGrow", "fork", "pause", "port", "rebuild", "remove", "resize", "resume", "snapshot", "start", "stop", "swap"]);
       for (const verb of ["create", "start", "stop", "remove", "resize", "port"] as const) {
         assert.equal(capabilities[verb], true, `every provider can ${verb}`);
       }

@@ -116,7 +116,7 @@ In Python, `Shard(timeout=...)` sets this bound in seconds, and `timeout=None` r
 Calls that wait on the sandbox have no bound, because they take as long as the sandbox needs:
 
 - `create()`, which waits while the server pulls the image, and `run()`.
-- `start()`, `stop()`, `resize()`, `pause()`, `resume()`, `fork()` and `remove()`.
+- `start()`, `stop()`, `resize()`, `rebuild()`, `pause()`, `resume()`, `fork()` and `remove()`.
 - `snapshots.create()`.
 - A process's `wait()` and `kill()`.
 - A file remove, and a directory upload.

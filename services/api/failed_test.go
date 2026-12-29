@@ -24,6 +24,7 @@ var bodies = map[string]string{
 	"PUT /v0/sandboxes/{id}/policy":            `{"policy":"p"}`,
 	"PUT /v0/sandboxes/{id}/secrets/{name}":    `{"value":"v"}`,
 	"PUT /v0/sandboxes/{id}/ports/{host_port}": `{"guest_port":80}`,
+	"POST /v0/sandboxes/{id}/rebuild":          `{"image":"debian:13"}`,
 	"POST /v0/sandboxes/{id}/resize":           `{"resources":{"memory_mib":1024}}`,
 }
 

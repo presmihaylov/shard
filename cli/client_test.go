@@ -93,6 +93,7 @@ func TestCapabilitiesPrintsEveryVerbAndWhetherTheProviderRunsIt(t *testing.T) {
 		"port         true",
 		"swap         false",
 		"disk_grow    false",
+		"rebuild      false",
 	}, "\n")
 	if got := strings.TrimSpace(out.String()); got != want {
 		t.Errorf("capabilities printed\n%s\nwant\n%s", got, want)

@@ -227,6 +227,6 @@ if shard.capabilities().fork:
 </TabItem>
 </Tabs>
 
-The result holds `true` or `false` for each of the ten lifecycle verbs: `create`, `start`, `stop`, `remove`, `pause`, `resume`, `fork`, `snapshot`, `resize` and `port`. `swap` says whether a swap size above 0 is allowed, and `diskGrow` (`disk_grow` in Python) whether [`sandbox.resize`](/docs/reference/sdks/sandboxes/#sandboxresize) can grow a disk.
+The result holds `true` or `false` for each of the ten lifecycle verbs: `create`, `start`, `stop`, `remove`, `pause`, `resume`, `fork`, `snapshot`, `resize` and `port`. `swap` says whether a swap size above 0 is allowed, and `diskGrow` (`disk_grow` in Python) whether [`sandbox.resize`](/docs/reference/sdks/sandboxes/#sandboxresize) can grow a disk. `rebuild` says whether [`sandbox.rebuild`](/docs/reference/sdks/sandboxes/#sandboxrebuild) can move a sandbox to another image.
 
-Calling a verb that the provider does not support raises `UnsupportedError`, and its message names the provider and the verb. The server never falls back to a weaker mechanism. For which provider supports what, see [Providers and capabilities](/docs/concepts/providers/#the-twelve-capabilities).
+Calling a verb that the provider does not support raises `UnsupportedError`, and its message names the provider and the verb. The server never falls back to a weaker mechanism. For which provider supports what, see [Providers and capabilities](/docs/concepts/providers/#the-thirteen-capabilities).

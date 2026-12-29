@@ -8,6 +8,7 @@ lifecycle.create_no_process
 lifecycle.inspect_get_list
 lifecycle.stop_start
 lifecycle.resize
+lifecycle.rebuild
 lifecycle.pause_resume
 lifecycle.fork
 lifecycle.remove

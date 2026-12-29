@@ -276,6 +276,7 @@ func commands() []command {
 		{name: "stop", run: App.stop},
 		{name: "start", run: App.start},
 		{name: "resize", run: App.resize},
+		{name: "rebuild", run: App.rebuild},
 		{name: "remove", aliases: []string{"rm"}, run: App.remove},
 		{name: "pause", run: App.pause},
 		{name: "resume", run: App.resume},

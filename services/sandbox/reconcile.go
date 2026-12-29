@@ -28,6 +28,9 @@ const ReconcileConcurrency = 16
 // ReconcileAll makes the records agree with the substrate, before the daemon serves its first verb.
 // It corrects a record and never deletes one, and it reports one line per record it corrected or could not check.
 func (s *Service) ReconcileAll(ctx context.Context, sandboxes []models.Sandbox, report func(string), retry func(step string, run func() error) error) error {
+	// First, because a probe and a correction read the layers and the record a rollback puts back.
+	sandboxes = s.recoverRebuilds(ctx, sandboxes, report)
+
 	// The probe is the slow part, so run every probe concurrently, then apply the corrections one at a time.
 	probes := s.probeAll(ctx, sandboxes)
 

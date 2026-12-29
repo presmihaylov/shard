@@ -87,6 +87,18 @@ def resize(ctx: Context) -> None:
         ok(grown > 900 * 1024, f"the root grew by {grown} KiB, want about 1 GiB")
 
 
+def rebuild(ctx: Context) -> None:
+    verbs = ctx.shard.capabilities()
+    sandbox = ctx.create()
+    sandbox.exec("mkdir -p /srv/data && echo kept > /srv/data/file && echo dropped > /root/dropped")
+    image = sandbox.info.image
+    agrees("rebuild", verbs.rebuild, lambda: sandbox.rebuild(image, keep=["/srv/data"]))
+    if verbs.rebuild:
+        equal(sandbox.info.state, "running")
+        equal((sandbox.exec("cat /srv/data/file")).stdout, "kept\n", "a rebuild keeps the named folder")
+        ok((sandbox.exec("test -e /root/dropped")).exit_code != 0, "a rebuild deletes the rest")
+
+
 def pause_resume(ctx: Context) -> None:
     sandbox = ctx.create()
     sandbox.exec("echo before > /root/before")
@@ -166,7 +178,8 @@ def agrees(verb: str, supported: bool, run: Call) -> None:
 
 def capabilities(ctx: Context) -> None:
     verbs = attrs.asdict(ctx.shard.capabilities())
-    equal(sorted(verbs), "create disk_grow fork pause port remove resize resume snapshot start stop swap".split())
+    named = "create disk_grow fork pause port rebuild remove resize resume snapshot start stop swap"
+    equal(sorted(verbs), named.split())
     ok(all(isinstance(value, bool) for value in verbs.values()), f"every verb is a boolean: {verbs}")
     for verb in ("create", "start", "stop", "remove", "resize", "port"):
         equal(verbs[verb], True, f"every provider can {verb}")
@@ -195,6 +208,7 @@ CHECKS = [
     Check("lifecycle.inspect_get_list", inspect_get_list),
     Check("lifecycle.stop_start", stop_start),
     Check("lifecycle.resize", resize),
+    Check("lifecycle.rebuild", rebuild),
     Check("lifecycle.pause_resume", pause_resume),
     Check("lifecycle.fork", fork),
     Check("lifecycle.remove", remove),

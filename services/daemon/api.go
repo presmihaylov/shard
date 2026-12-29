@@ -707,6 +707,24 @@ func (l *lifecycle) Resize(ctx context.Context, ref string, req sandbox.ResizeRe
 	return svc.Resize(ctx, ref, req)
 }
 
+func (l *lifecycle) Rebuild(ctx context.Context, ref string, req sandbox.RebuildRequest) (models.Sandbox, error) {
+	svc, err := l.service()
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+	images, err := l.deps.images()
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+	if req.Image != "" {
+		if err := images.Admit(ctx, req.Image); err != nil {
+			return models.Sandbox{}, err
+		}
+	}
+
+	return svc.Rebuild(ctx, ref, req)
+}
+
 func (l *lifecycle) CreateSnapshot(ctx context.Context, req sandbox.SnapshotRequest) (models.Snapshot, error) {
 	svc, err := l.service()
 	if err != nil {

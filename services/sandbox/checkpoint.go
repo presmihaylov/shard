@@ -456,6 +456,13 @@ func (s *Service) readSource(ctx context.Context, ref string, req CopyRequest) (
 		return "", models.Sandbox{}, nil, err
 	}
 
+	// The copy takes the whole disk, so an old layer still on it would go along and never be deleted.
+	if sb, err = s.finishRebuild(ctx, id, sb); err != nil {
+		unlock()
+
+		return "", models.Sandbox{}, nil, err
+	}
+
 	return id, sb, unlock, nil
 }
 

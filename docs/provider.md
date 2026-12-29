@@ -20,7 +20,7 @@ any other `--provider`, because the other substrate has never heard of those san
 | Status | every verb | every required verb, no optional verb | every required verb, no optional verb | every verb on Apple silicon with macOS 14+; no pause or resume on 13 or on Intel | every verb |
 
 The capability table uses the CLI names. The first row holds the required verbs. The other rows are
-the optional verbs, the swap file and the resize. `Capabilities` has a flag for each of them except
+the optional verbs, the swap file, the resize and the rebuild. `Capabilities` has a flag for each of them except
 the resize of memory, vCPUs and swap, and the daemon refuses the ones a substrate lacks.
 
 | Verb | gVisor | Sysbox | runc | vz | Firecracker |
@@ -33,6 +33,7 @@ the resize of memory, vCPUs and swap, and the daemon refuses the ones a substrat
 | `--swap` above 0 | **no** | **no** | **no** | yes | yes |
 | `resize` of memory, vCPUs and swap | yes | yes | yes | yes | yes |
 | `resize --disk` that grows the disk | yes | yes | yes | yes | yes |
+| `rebuild` onto another image | yes | yes | yes | **no** | **no** |
 
 ### What a host picks without --provider
 
@@ -623,6 +624,14 @@ does) and runs `resize2fs` on the mounted ext4. A disk that is down is mounted f
 detached after it. Each step is safe to repeat, so a grow cut halfway completes on the next resize.
 On `vz` and Firecracker it grows a clone of the image and renames it over the original. A smaller
 bound is refused on every provider, as a disk only grows.
+
+`shard rebuild` moves a sandbox to another image on gVisor, Sysbox and runc. It sets the upper layer
+aside on the sandbox's own disk, starts a clean one over the new image, and moves the kept paths over
+by rename, so nothing is copied. The record's `rebuild` journal says how far it came: until the
+sandbox runs on the new image, a failure or a daemon restart moves everything back, and after that
+the old layer is deleted and the disk trimmed. The journal holds the other image too, so an
+`image rm` or a prune cannot delete it. A VM provider keeps the layer on a disk that only the guest
+mounts, so it refuses the verb.
 
 ## What a microVM boots from
 

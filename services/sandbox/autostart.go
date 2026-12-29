@@ -153,8 +153,11 @@ func autostartRank(sb models.Sandbox) int {
 	}
 }
 
-// Owed says a daemon start may have something to start in the sandbox: a process whose policy brings it back, in a sandbox that is stopped or running.
+// Owed says a daemon start may have work in the sandbox: a rebuild to finish, or a process whose policy brings it back, in a sandbox that is stopped or running.
 func Owed(sb models.Sandbox) bool {
+	if sb.Rebuild != nil {
+		return true
+	}
 	if sb.State != models.StateStopped && sb.State != models.StateRunning {
 		return false
 	}
@@ -173,6 +176,17 @@ func (s *Service) autostart(ctx context.Context, id string, report func(string))
 	sb, err := s.cfg.Repo.Get(id)
 	if err != nil {
 		return err
+	}
+	if !Owed(sb) {
+		return nil
+	}
+
+	owedStart := sb.Rebuild.StartOwed()
+	if sb, err = s.finishRebuild(ctx, id, sb); err != nil {
+		return err
+	}
+	if owedStart && sb.State == models.StateStopped {
+		return s.startRolledBack(ctx, id, sb, report)
 	}
 	if !Owed(sb) {
 		return nil
@@ -205,6 +219,16 @@ func (s *Service) autostart(ctx context.Context, id string, report func(string))
 	}
 
 	return nil
+}
+
+// startRolledBack starts a sandbox that ran before its cut rebuild, and brings its processes back as the rebuild would have.
+func (s *Service) startRolledBack(ctx context.Context, id string, sb models.Sandbox, report func(string)) error {
+	if err := s.start(ctx, id); err != nil {
+		return imageGone(nameOf(id, sb), sb.Image, sb.Digest, "start", err)
+	}
+	report(fmt.Sprintf("sandbox %s: started on its old image, as it ran before its rebuild", nameOf(id, sb)))
+
+	return s.launch(ctx, id, operatorStart, nil)
 }
 
 // launch starts each process a start by `by` brings back, except the names in skip; one that fails is recorded and the rest still start.

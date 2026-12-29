@@ -1336,8 +1336,21 @@ func (s *Service) Start(ctx context.Context, ref string) (models.Sandbox, error)
 	return s.record(id)
 }
 
-// start bounds the whole run so a wedged runtime fails fast and typed, never pinning the sandbox lock.
+// start runs the sandbox on layers no cut rebuild left half swapped.
 func (s *Service) start(ctx context.Context, id string) error {
+	sb, err := s.cfg.Repo.Get(id)
+	if err != nil {
+		return err
+	}
+	if _, err := s.undoCutRebuild(ctx, id, sb); err != nil {
+		return err
+	}
+
+	return s.startBounded(ctx, id)
+}
+
+// startBounded bounds the whole run so a wedged runtime fails fast and typed, never pinning the sandbox lock.
+func (s *Service) startBounded(ctx context.Context, id string) error {
 	budget := s.startBudget()
 	bctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -1579,6 +1592,10 @@ func (s *Service) awaitStopped(ctx context.Context, id string) (models.Status, e
 // byOperator marks a stop an operator asked for, which keeps unless-stopped processes down on a daemon start.
 func byOperator(sb *models.Sandbox) error {
 	sb.StoppedByOperator = true
+	// It also calls off the start a rolled back rebuild owes.
+	if sb.Rebuild.StartOwed() {
+		sb.Rebuild = nil
+	}
 
 	return nil
 }

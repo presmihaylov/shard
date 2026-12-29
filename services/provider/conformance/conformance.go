@@ -639,6 +639,8 @@ func Run(t *testing.T, s Subject) {
 	})
 
 	// A guest symlink in the writable layer is a host symlink, so the root daemon must refuse one that leads out (SHARD-300).
+	t.Run("Rebuild", func(t *testing.T) { runRebuild(t, s, caps.Rebuild) })
+
 	t.Run("TrustProxyRefusesAGuestSymlinkOutOfTheLayer", func(t *testing.T) {
 		if !s.HostLayer {
 			t.Skip("the guest's writable layer is not a host directory")

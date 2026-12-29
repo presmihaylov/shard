@@ -213,6 +213,7 @@ def test_capabilities(daemon: FakeDaemon, shard: Shard) -> None:
         "port": True,
         "swap": False,
         "disk_grow": True,
+        "rebuild": True,
     }
     daemon.routes[("GET", "/v0/capabilities")] = (200, verbs)
     assert shard.capabilities() == Capabilities(**verbs)
@@ -222,7 +223,7 @@ def test_capabilities_of_a_daemon_from_before_resize(daemon: FakeDaemon, shard: 
     verbs = ("create", "start", "stop", "remove", "pause", "resume", "fork", "snapshot", "port", "swap")
     older = dict.fromkeys(verbs, True)
     daemon.routes[("GET", "/v0/capabilities")] = (200, older)
-    assert shard.capabilities() == Capabilities(**older, resize=False, disk_grow=False)
+    assert shard.capabilities() == Capabilities(**older, resize=False, disk_grow=False, rebuild=False)
 
 
 def test_create_and_run_bodies(daemon: FakeDaemon, shard: Shard) -> None:
@@ -433,6 +434,14 @@ def test_changes_keep_the_handle_current(daemon: FakeDaemon, shard: Shard) -> No
     assert sandbox.info.state == "stopped"
     sandbox.remove(force=True)
     assert daemon.targets[-1] == "/v0/sandboxes/sb?force=true"
+
+
+def test_rebuild_sends_the_image_and_the_kept_paths(daemon: FakeDaemon, shard: Shard) -> None:
+    daemon.routes[("POST", "/v0/sandboxes/sb/rebuild")] = (200, {**SANDBOX, "image": "debian:13"})
+    sandbox = shard.get("sb")
+    sandbox.rebuild("debian:13", keep=["/home"])
+    assert sent(daemon, "POST", "/v0/sandboxes/sb/rebuild") == {"image": "debian:13", "keep": ["/home"]}
+    assert sandbox.info.image == "debian:13"
 
 
 def test_resize_sends_only_the_bounds_it_names(daemon: FakeDaemon, shard: Shard) -> None:
