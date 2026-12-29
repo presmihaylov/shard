@@ -70,14 +70,17 @@ func refuseMarked(upper, rel, xattr string) error {
 
 // clearOpaque drops the opaque mark off the directory's own handle, as opaqueDir reads it.
 func clearOpaque(layer *os.Root, rel string) error {
+	// The kernel refuses the removal to a caller that is not root, mark or no mark.
+	marked, err := opaqueDir(layer, rel)
+	if err != nil || !marked {
+		return err
+	}
+
 	dir, err := layer.OpenFile(rel, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	err = unix.Fremovexattr(int(dir.Fd()), opaqueXattr)
-	if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) {
-		err = nil
-	}
 	if err != nil {
 		err = fmt.Errorf("drop %s of %s: %w", opaqueXattr, filepath.Join(layer.Name(), rel), err)
 	}
