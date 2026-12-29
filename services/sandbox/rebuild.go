@@ -187,6 +187,11 @@ func (s *Service) swapImage(ctx context.Context, id string, sb models.Sandbox, s
 	}
 	s.bringUp(ctx, id, sb)
 
+	return s.settle(ctx, id, sb, ref)
+}
+
+// settle drops the old layer of a sandbox that runs on the new image and answers its record.
+func (s *Service) settle(ctx context.Context, id string, sb models.Sandbox, ref string) (models.Sandbox, error) {
 	rec, err := s.cfg.Repo.Get(id)
 	if err != nil {
 		return models.Sandbox{}, err
@@ -210,10 +215,15 @@ func (s *Service) uncertainSwap(ctx context.Context, id string, sb models.Sandbo
 	}
 
 	s.bringUp(ctx, id, sb)
-	// A power cut can still bring the old record back, so its layer stays.
-	s.report(fmt.Sprintf("sandbox %s runs on %s, but its record may not survive a power cut, so its old layer takes disk space until the daemon starts again: %v", nameOf(id, sb), ref, cause))
+	// Until a write is synced, a power cut can bring the old record back, and its rollback deletes what the sandbox wrote since.
+	if err := s.journal(id, rec.Rebuild); err != nil {
+		return models.Sandbox{}, &CauseError{
+			Text: fmt.Sprintf("sandbox %s runs on %s, but the host could not sync its record: a power cut may take it back to its old image %s and lose files written since", nameOf(id, sb), ref, sb.Image),
+			Err:  errors.Join(cause, err),
+		}
+	}
 
-	return s.record(id)
+	return s.settle(ctx, id, sb, ref)
 }
 
 // replaceLayer builds the sandbox over the new image and starts it there.
@@ -299,6 +309,10 @@ func (s *Service) finishRebuild(ctx context.Context, id string, sb models.Sandbo
 
 	switch sb.Rebuild.Phase {
 	case models.RebuildSettling:
+		// The write that named the new image may have failed its sync, and the old layer is the way back until one holds.
+		if err := s.journal(id, sb.Rebuild); err != nil {
+			return sb, err
+		}
 		if err := s.cfg.Provider.SettleRebuild(ctx, id); err != nil {
 			return sb, err
 		}
