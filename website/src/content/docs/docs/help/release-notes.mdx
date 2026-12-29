@@ -17,6 +17,14 @@ To upgrade the CLI, run the installer again. To upgrade a host that setup prepar
 
 The `useshards` SDKs for TypeScript and Python have version numbers of their own. Each release below names the SDK version that came with it.
 
+## v0.1.30
+
+29 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.30).
+
+**New**
+
+- `shard rebuild --image IMAGE --keep FOLDER SANDBOX` moves a sandbox to another image. It keeps the folders you name, starts the sandbox again, and frees the disk space of the old files. If the sandbox does not start on the new image, it goes back to the old one. It works with Sysbox, gVisor and runc.
+
 ## v0.1.29
 
 27 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.29).
