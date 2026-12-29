@@ -366,40 +366,70 @@ func TestRebuildRunsOnTheNewImageWhenTheOldLayerStays(t *testing.T) {
 	}
 }
 
-// The switch to the new image can reach the record and still answer an error, and the old layer is then the only way back from a power cut.
-func TestRebuildStaysOnTheNewImageWhenItsRecordIsNotSynced(t *testing.T) {
-	r := &recorder{}
-	var reports []string
-	svc, l := newService(t, r, serving(running()), func(cfg *sandbox.Config) {
-		cfg.Images = twoImages{r: r}
-		cfg.Report = func(line string) { reports = append(reports, line) }
-	})
-	failed := false
-	l.repo.afterUpdate = func(sb models.Sandbox) error {
-		if failed || sb.Rebuild == nil || sb.Rebuild.Phase != models.RebuildSettling {
+// unsynced fails the first n writes of a settling record after they land, as a failed directory sync does.
+func unsynced(n int) func(models.Sandbox) error {
+	return func(sb models.Sandbox) error {
+		if n == 0 || sb.Rebuild == nil || sb.Rebuild.Phase != models.RebuildSettling {
 			return nil
 		}
-		failed = true
+		n--
 
 		return errors.New("sync the record's folder: input/output error")
 	}
+}
+
+func TestRebuildFinishesOnTheNewImageOnceItsRecordIsSynced(t *testing.T) {
+	r := &recorder{}
+	sb := serving(running())
+	// With no process to start, nothing but the rebuild itself writes the record again.
+	sb.Processes = nil
+	svc, l := rebuilding(t, r, sb)
+	l.repo.afterUpdate = unsynced(1)
 
 	got, err := svc.Rebuild(t.Context(), "web", toDebian())
 	if err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	if got.State != models.StateRunning || got.Image != newRef || got.Rebuild == nil || got.Rebuild.Phase != models.RebuildSettling {
-		t.Errorf("the record reads %+v, want it running on the new image with the old one held", got)
+	if got.State != models.StateRunning || got.Image != newRef || got.Rebuild != nil {
+		t.Errorf("the record reads %+v, want it running on the new image with no journal", got)
+	}
+	want := []string{"provider.CheckRebuild", "provider.Stop", "provider.Rebuild", "provider.Start", "provider.SettleRebuild"}
+	if calls := substrateCalls(r); !slices.Equal(calls, want) {
+		t.Errorf("the substrate saw %v, want %v", calls, want)
+	}
+}
+
+func TestRebuildKeepsTheOldLayerWhileItsRecordIsNotSynced(t *testing.T) {
+	r := &recorder{}
+	svc, l := rebuilding(t, r, serving(running()))
+	l.repo.afterUpdate = unsynced(-1)
+
+	_, err := svc.Rebuild(t.Context(), "web", toDebian())
+	if public, ok := sandbox.PublicText(err); !ok || !strings.Contains(public, "runs on "+newRef+", but the host could not sync its record") {
+		t.Errorf("Rebuild = %v, want it to say the record is not synced", err)
+	}
+
+	// Neither a daemon start nor another rebuild may drop the layer before a write is synced.
+	if err := svc.Autostart(t.Context(), []models.Sandbox{l.repo.sb}, func(string) {}); err == nil {
+		t.Error("a daemon start settled an unsynced record")
+	}
+	if _, err := svc.Rebuild(t.Context(), "web", toDebian()); err == nil {
+		t.Error("another rebuild started over an unsynced record")
 	}
 	want := []string{"provider.CheckRebuild", "provider.Stop", "provider.Rebuild", "provider.Start"}
 	if calls := substrateCalls(r); !slices.Equal(calls, want) {
 		t.Errorf("the substrate saw %v, want %v", calls, want)
 	}
-	if names := specNames(l.provider.specs); !slices.Equal(names, []string{"api"}) {
-		t.Errorf("the rebuild ran %v again, want api alone", names)
+	if got := l.repo.sb; got.State != models.StateRunning || got.Image != newRef || got.Rebuild == nil || got.Rebuild.Phase != models.RebuildSettling {
+		t.Fatalf("the record reads %+v, want it running on the new image with the old one held", got)
 	}
-	if !strings.Contains(strings.Join(reports, "\n"), "input/output error") {
-		t.Errorf("the reports %q leave out the failed sync", reports)
+
+	l.repo.afterUpdate = nil
+	if err := svc.Autostart(t.Context(), []models.Sandbox{l.repo.sb}, func(string) {}); err != nil {
+		t.Fatalf("Autostart: %v", err)
+	}
+	if calls := substrateCalls(r); !slices.Contains(calls, "provider.SettleRebuild") || l.repo.sb.Rebuild != nil {
+		t.Errorf("the synced start left the journal %+v after %v", l.repo.sb.Rebuild, calls)
 	}
 }
 
