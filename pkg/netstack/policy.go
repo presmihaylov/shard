@@ -24,6 +24,8 @@ type Drop struct {
 	// Name is what the guest resolved the destination from, when a name rule decided; Allowed marks a flow such a rule let through, which the log names too.
 	Name    string
 	Allowed bool
+	// Rejected marks a drop the guest was told about.
+	Rejected bool
 }
 
 // The host chains log two drops a second with a burst of ten, and a link reports at the same bound.

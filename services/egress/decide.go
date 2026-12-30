@@ -152,6 +152,18 @@ func (s *Service) Unresolved(sb models.Sandbox, host string, port int) (Decision
 	return Decision{Action: models.ActionDeny, ID: network.RuleDefault, Reason: "no rule of policy " + sb.Policy + " matches " + host}, true, nil
 }
 
+// RefusesUnresolved says the proxy refuses a name on every web port without a lookup; an allow by address may need one, which would carry the name out.
+func (s *Service) RefusesUnresolved(sb models.Sandbox, name string) (bool, error) {
+	for _, port := range network.WebPorts {
+		_, final, err := s.Unresolved(sb, name, port)
+		if err != nil || !final {
+			return false, err
+		}
+	}
+
+	return true, nil
+}
+
 // anyLeavesDNS says an any rule leaves port 53 open, which is what let a guest resolve before the resolver.
 func anyLeavesDNS(rule models.Rule) bool {
 	return rule.Destination.Kind == models.DestinationGroup && rule.Destination.Value == GroupAny && (len(rule.Ports) == 0 || slices.Contains(rule.Ports, dns.Port))

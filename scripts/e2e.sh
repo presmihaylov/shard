@@ -1668,6 +1668,13 @@ expect "$(basic_of "${ID}" "${OTHER_HOST}")" "$(basic mock-E2E_TOKEN)" "basic au
 
 expect_exec "bad address" "a request to a host no rule allows is refused at the resolver" \
 	/bin/sh -c "wget -S -O /dev/null http://${DENIED_HOST}/ 2>&1 | grep -o 'bad address' | head -1"
+step "a refused name leads to the proxy's 403"
+# The policies so far allow 1.1.1.1 on every port, so a refused name did not resolve: the proxy would have to look it up to judge it.
+shard policy create --allow "${OTHER_HOST}" --deny any e2e-policy >/dev/null
+expect_exec "403 Forbidden" "a request to a host no rule allows gets a 403" \
+	/bin/sh -c "wget -S -O /dev/null http://${DENIED_HOST}/ 2>&1 | grep -o '403 Forbidden' | head -1"
+expect_exec "refused" "a refused name fails at once on a port the proxy does not take" \
+	/bin/sh -c "timeout 5 wget -O /dev/null http://${DENIED_HOST}:5432/ 2>&1 | grep -o refused | head -1"
 step "a policy deny closes a granted host"
 # allow dns first, so the name resolves and the deny is the proxy's: the grant does not open what the policy closes.
 shard policy create --allow dns --deny "${ECHO_HOST}" --allow 1.1.1.1 --allow "${OTHER_HOST}" --deny any e2e-policy >/dev/null

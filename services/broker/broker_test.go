@@ -855,8 +855,8 @@ func TestResolveJudgesTheNameAloneAndLogsIt(t *testing.T) {
 	}
 	// The name is refused before any lookup, so the resolver never learns whether it exists.
 	ruling, err = b.Resolve(t.Context(), dns.Question{Source: source, Name: "evil.example.net"})
-	if err != nil || ruling.Allowed {
-		t.Fatalf("Resolve = %v, %v, want a name the policy never allows refused", ruling.Allowed, err)
+	if err != nil || ruling.Allowed || !ruling.Explained {
+		t.Fatalf("Resolve = %+v, %v, want a name the policy never allows refused, and explained by the proxy", ruling, err)
 	}
 
 	if len(log.records) != 2 || log.ids[0] != "locked" || log.ids[1] != "locked" {

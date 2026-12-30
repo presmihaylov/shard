@@ -53,6 +53,8 @@ func stackReason(rule, proto string) string {
 		return "the stack dropped a " + proto + " packet to a private address"
 	case network.RuleDefault:
 		return "the stack dropped a " + proto + " packet: no rule of the policy matches"
+	case network.RuleRefused:
+		return "the stack refused a " + proto + " packet: " + refusedReason
 	case network.RuleStack:
 		return "the stack dropped a " + proto + " packet: the stack forwards no such frame off the gateway"
 	case network.RuleUnapplied:

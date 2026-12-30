@@ -44,6 +44,7 @@ func TestTheJudgeRulesLikeTheEgressChain(t *testing.T) {
 		{"a later rule allows the prefix", flow(judgedGuest, "tcp", "203.0.113.7:5432"), netstack.Verdict{Allow: true, Rule: "mail"}},
 		{"the protocol is part of the match", flow(judgedGuest, "udp", "203.0.113.7:5432"), netstack.Verdict{Rule: RuleDefault}},
 		{"a port set matches its port alone", flow(judgedGuest, "udp", "198.51.100.1:123"), netstack.Verdict{Allow: true, Rule: "ntp"}},
+		{"a refused name's address is rejected before any rule", flow(judgedGuest, "udp", "192.0.2.1:123"), netstack.Verdict{Rule: RuleRefused, Reject: true}},
 		{"nothing matches", flow(judgedGuest, "udp", "198.51.100.1:124"), netstack.Verdict{Rule: RuleDefault}},
 		{"a chain without a policy allows", flow(otherGuest, "tcp", "198.51.100.1:22"), netstack.Verdict{Allow: true, Rule: RuleNone}},
 		{"no chain allows", flow(netip.MustParseAddr("10.200.0.4"), "tcp", "198.51.100.1:22"), netstack.Verdict{Allow: true, Rule: RuleNone}},

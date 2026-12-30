@@ -688,6 +688,30 @@ func TestEffectiveIsThePolicysRulesAndTheDNSTheyNeed(t *testing.T) {
 	}
 }
 
+// Only a name the proxy refuses without a lookup may lead the guest to it, so an address that could allow either web port keeps the name unresolved.
+func TestRefusesUnresolvedNeedsNoLookupOnEitherWebPort(t *testing.T) {
+	for _, tc := range []struct {
+		rules []models.Rule
+		want  bool
+	}{
+		{[]models.Rule{mustRule(t, models.ActionAllow, "api.example.com"), mustRule(t, models.ActionDeny, "any")}, true},
+		{[]models.Rule{mustRule(t, models.ActionAllow, "93.184.216.0/24 tcp:5432")}, true},
+		{[]models.Rule{mustRule(t, models.ActionDeny, "evil.example.net"), mustRule(t, models.ActionAllow, "any")}, true},
+		{[]models.Rule{mustRule(t, models.ActionAllow, "93.184.216.0/24 tcp:443")}, false},
+		{[]models.Rule{mustRule(t, models.ActionAllow, "93.184.216.0/24 tcp:80"), mustRule(t, models.ActionDeny, "any")}, false},
+		{[]models.Rule{mustRule(t, models.ActionAllow, "93.184.216.34")}, false},
+	} {
+		s := newStore(t)
+		if err := s.Set(models.Policy{Name: "web", Rules: tc.rules}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := New(s, nil, gateway, nameservers, fakeResolver{}).RefusesUnresolved(models.Sandbox{ID: "sandbox1", Policy: "web"}, "evil.example.net")
+		if err != nil || got != tc.want {
+			t.Errorf("%v: got %v, %v, want %v", tc.rules, got, err, tc.want)
+		}
+	}
+}
+
 // A policy of addresses only opens no DNS, and a secret does not open it either.
 func TestEffectiveOpensNoDNSForAPolicyThatNamesNothing(t *testing.T) {
 	s := newStore(t)

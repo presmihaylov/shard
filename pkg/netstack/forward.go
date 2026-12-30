@@ -32,6 +32,8 @@ type Verdict struct {
 	Rule  string
 	// Name is what the guest resolved the destination from, when a name rule decided.
 	Name string
+	// Reject answers a refused flow with a reset or an unreachable instead of silence, so the guest fails at once.
+	Reject bool
 }
 
 const (
@@ -94,7 +96,7 @@ func (f Flow) drop(rule string) Drop {
 
 func (f Flow) judged(v Verdict) Drop {
 	d := f.drop(v.Rule)
-	d.Name, d.Allowed = v.Name, v.Allow
+	d.Name, d.Allowed, d.Rejected = v.Name, v.Allow, v.Reject
 
 	return d
 }
@@ -168,7 +170,7 @@ func (l *Link) end(drop Drop, conns []io.Closer) {
 	}
 }
 
-// forwardTCP rules on a SYN the guest sent off the address: a no is silent, like the host chains, and a yes dials the host before the guest sees a SYN-ACK.
+// forwardTCP rules on a SYN the guest sent off the address: a no is silent unless the verdict rejects, like the host chains, and a yes dials the host before the guest sees a SYN-ACK.
 func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 	flow := flowOf(r.ID(), "tcp")
 	l := s.linkOf(flow.Guest)
@@ -181,7 +183,7 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 	verdict, ok := s.rule(flow)
 	if !ok {
 		l.report(verdict)
-		r.Complete(false)
+		r.Complete(verdict.Rejected)
 
 		return
 	}
@@ -240,7 +242,7 @@ func (l *Link) spliceTCP(r *tcp.ForwarderRequest, flow Flow, epoch uint64) {
 	l.fail(errors.Join(copyErrs[0], copyErrs[1], closeQuietly(guest), closeQuietly(host)))
 }
 
-// forwardUDP rules on the first datagram of a flow; it takes the packet either way, so a refused one gets no ICMP the guest could learn from.
+// forwardUDP rules on the first datagram of a flow; it takes a refused packet too, so the guest gets no ICMP to learn from unless the verdict rejects.
 func (s *Stack) forwardUDP(r *udp.ForwarderRequest) bool {
 	flow := flowOf(r.ID(), "udp")
 	l := s.linkOf(flow.Guest)
@@ -251,7 +253,7 @@ func (s *Stack) forwardUDP(r *udp.ForwarderRequest) bool {
 	if verdict, ok := s.rule(flow); !ok {
 		l.report(verdict)
 
-		return true
+		return !verdict.Rejected
 	}
 	if !l.admit() {
 		l.report(flow.drop(RuleLimit))

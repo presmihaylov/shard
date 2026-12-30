@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/netstack"
 )
 
@@ -57,6 +58,9 @@ func (j *Judge) Judge(f netstack.Flow) netstack.Verdict {
 	}
 	if !ok || !chain.Policy {
 		return netstack.Verdict{Allow: true, Rule: RuleNone}
+	}
+	if f.Destination.Addr() == dns.Refused {
+		return netstack.Verdict{Rule: RuleRefused, Reject: true}
 	}
 	names := j.Names.Lookup(chain.ID, f.Destination.Addr())
 	for _, rule := range chain.Rules {

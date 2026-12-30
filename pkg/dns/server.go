@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +39,16 @@ const (
 	// upstreamTimeout is each upstream's budget alone, so the two the daemon names both fit in the 5 s a guest's stub waits.
 	upstreamTimeout = 2 * time.Second
 	idleTimeout     = 5 * time.Second
+
+	// refusedTTL is short, so a name the policy opens later resolves for real soon after.
+	refusedTTL = 5
 )
+
+// Refused is the address a refused name gets, so the guest connects and the proxy says why; RFC 5737 keeps it off every real network.
+var Refused = netip.AddrFrom4([4]byte{192, 0, 2, 1})
+
+// localSuffixes never name a public host, so a refused name under one stays NXDOMAIN, which is what a client probing for a local service expects.
+var localSuffixes = []string{".alt", ".arpa", ".internal", ".invalid", ".local", ".localhost", ".onion", ".test"}
 
 // Question is one name a sandbox asked for, and the address it asked from.
 type Question struct {
@@ -55,6 +65,8 @@ type Director interface {
 // Ruling is a Director's answer to one question.
 type Ruling struct {
 	Allowed bool
+	// Explained says the proxy refuses a request to the name without a lookup of its own, so a refused question may lead the guest there.
+	Explained bool
 	// Asker is who the Director judged the question for, which the Observer is told so an address that changes hands mid-lookup is caught.
 	Asker string
 }
@@ -366,7 +378,7 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 		return servfail(header, &q, fmt.Errorf("judge a question: %w", err))
 	}
 	if !ruling.Allowed {
-		return reply(header, &q, dnsmessage.RCodeNameError)
+		return refuse(header, q, question.Name, ruling.Explained)
 	}
 
 	answer, err := s.forward(ctx, proto, msg, header.ID)
@@ -530,8 +542,25 @@ func exchange(ctx context.Context, proto string, upstream netip.AddrPort, msg []
 	return buf[:n], nil
 }
 
-// reply answers without an upstream: the header and question echoed, since a stub refuses an NXDOMAIN that echoes nothing, and the code that says why.
-func reply(header dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode) ([]byte, error) {
+// refuse answers a refused name without an upstream: Refused for an A question the proxy explains, and no records for any other type, as NXDOMAIN there would end the lookup of the whole name.
+func refuse(header dnsmessage.Header, q dnsmessage.Question, name string, explained bool) ([]byte, error) {
+	if !explained || local(name) {
+		return reply(header, &q, dnsmessage.RCodeNameError)
+	}
+	if q.Type != dnsmessage.TypeA || q.Class != dnsmessage.ClassINET {
+		return reply(header, &q, dnsmessage.RCodeSuccess)
+	}
+
+	return reply(header, &q, dnsmessage.RCodeSuccess, Refused)
+}
+
+// local says a name is a single label or under a suffix no public host has.
+func local(name string) bool {
+	return !strings.Contains(name, ".") || slices.ContainsFunc(localSuffixes, func(suffix string) bool { return strings.HasSuffix(name, suffix) })
+}
+
+// reply answers without an upstream: the header and question echoed, since a stub refuses an answer that echoes nothing, the code that says why, and an A record per address.
+func reply(header dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RCode, addrs ...netip.Addr) ([]byte, error) {
 	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
 		ID:                 header.ID,
 		Response:           true,
@@ -546,6 +575,14 @@ func reply(header dnsmessage.Header, q *dnsmessage.Question, rcode dnsmessage.RC
 	}
 	if q != nil {
 		if err := b.Question(*q); err != nil {
+			return nil, fmt.Errorf("build the reply: %w", err)
+		}
+	}
+	if err := b.StartAnswers(); err != nil {
+		return nil, fmt.Errorf("build the reply: %w", err)
+	}
+	for _, addr := range addrs {
+		if err := b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, TTL: refusedTTL}, dnsmessage.AResource{A: addr.As4()}); err != nil {
 			return nil, fmt.Errorf("build the reply: %w", err)
 		}
 	}

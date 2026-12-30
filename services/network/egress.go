@@ -279,9 +279,13 @@ func prefixList(prefixes []netip.Prefix) string {
 	return strings.Join(cidrs, ", ")
 }
 
-// writePolicyChain is one sandbox's policy: its rules in order, then the logged default drop.
+// writePolicyChain is one sandbox's policy: the address of a refused name, its rules in order, then the logged default drop.
 func (s *Service) writePolicyChain(b *strings.Builder, chain Chain) {
 	fmt.Fprintf(b, "\n\tchain %s {\n", chainName(s.hostInterface(chain.Address)))
+	// A name the resolver refused fails at once on a port the proxy does not take, before any rule, as an allow any would send it out to hang.
+	fmt.Fprintf(b, "\t\tip daddr %s %s\n", dns.Refused, logStatement(RuleRefused))
+	fmt.Fprintf(b, "\t\tip daddr %s meta l4proto tcp reject with tcp reset\n", dns.Refused)
+	fmt.Fprintf(b, "\t\tip daddr %s reject with icmp port-unreachable\n", dns.Refused)
 	for _, rule := range chain.Rules {
 		for _, line := range render(rule, s.hostInterface(chain.Address)) {
 			fmt.Fprintf(b, "\t\t%s\n", line)
@@ -365,6 +369,8 @@ const (
 	RuleMissing = "missing"
 	RuleResolve = "resolve"
 	RuleIPv6    = "ipv6"
+	// RuleRefused is a connection to the address the resolver gives a name the policy refuses, on a port the proxy does not take.
+	RuleRefused = "refused"
 	// RuleCertificate is the proxy's second record of an allowed request it never sent, because the upstream failed the certificate check.
 	RuleCertificate = "certificate"
 	// RuleStack is a VM host's drop: the frames end in the daemon, so nothing a policy allows leaves except through the proxy.

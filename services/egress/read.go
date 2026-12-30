@@ -72,6 +72,8 @@ func hostDrop(message string) (drop, bool) {
 	return drop{Record: record, source: fields["SRC"], iface: fields["IN"], sum: fields["sum"]}, true
 }
 
+const refusedReason = "the policy refuses the name the sandbox resolved"
+
 // reason says what the chain that logged the line was doing, because neither a local drop nor an IPv6
 // one is a policy drop.
 func reason(rule, proto string) string {
@@ -80,6 +82,10 @@ func reason(rule, proto string) string {
 	}
 	if rule == network.RuleIPv6 {
 		return "the host chains dropped an IPv6 " + proto + " packet: no policy rule can match one"
+	}
+
+	if rule == network.RuleRefused {
+		return "the host chains refused a " + proto + " packet: " + refusedReason
 	}
 
 	return "the host chains dropped a " + proto + " packet"

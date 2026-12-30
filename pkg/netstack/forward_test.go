@@ -160,6 +160,27 @@ func TestADeniedTCPFlowIsDroppedAndNamesTheRule(t *testing.T) {
 	}
 }
 
+// A flow the verdict rejects is reset at once, and still recorded as a drop.
+func TestARejectedTCPFlowIsReset(t *testing.T) {
+	host, drops, flows := judged(t, Verdict{Rule: "refused", Reject: true}, "127.0.0.1:9")
+	guest := attach(t, host, guestA)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, err := guest.dialTCP(ctx, remote)
+	if err == nil {
+		conn.Close()
+		t.Fatal("a rejected flow connected")
+	}
+	if ctx.Err() != nil {
+		t.Errorf("a rejected flow hung until its deadline: %v", err)
+	}
+	wantFlow(t, flows, "tcp")
+	if got := <-drops; got.Rule != "refused" || !got.Rejected {
+		t.Errorf("reported %+v, want a rejected drop of the rule", got)
+	}
+}
+
 // A UDP flow the judge allows carries datagrams both ways.
 func TestAnAllowedUDPFlowIsSplicedToTheHost(t *testing.T) {
 	server, err := net.ListenPacket("udp", "127.0.0.1:0")
