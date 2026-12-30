@@ -201,15 +201,19 @@ func TestListStateCountsTheMemoryKillsAndTheStartAgain(t *testing.T) {
 		want string
 	}{
 		"a start again owed in a while": {client.Sandbox{State: models.StateStopped, StoppedReason: sandbox.OOMKilledReason,
-			OOM: &client.OOM{Kills: 3, KilledAt: now, RestartAt: now.Add(40 * time.Second)}}, "stopped (ran out of memory 3 times, starts again in 40s)"},
+			OOM: &client.OOM{Kills: 3, KilledAt: now.Add(-20 * time.Second), RestartAt: now.Add(40 * time.Second)}}, "stopped (ran out of memory 3 times, last 20s ago, starts again in 40s)"},
 		"a start again due": {client.Sandbox{State: models.StateStopped, StoppedReason: sandbox.OOMKilledReason,
-			OOM: &client.OOM{Kills: 1, KilledAt: now, RestartAt: now}}, "stopped (ran out of memory once, starts again now)"},
+			OOM: &client.OOM{Kills: 1, KilledAt: now, RestartAt: now}}, "stopped (ran out of memory once, last 0s ago, starts again now)"},
 		"a stop called it off": {client.Sandbox{State: models.StateStopped, StoppedReason: sandbox.OOMKilledReason,
-			OOM: &client.OOM{Kills: 2, KilledAt: now}}, "stopped (ran out of memory 2 times)"},
-		"running again": {client.Sandbox{State: models.StateRunning, OOM: &client.OOM{Kills: 1, KilledAt: now}},
-			"running (ran out of memory once)"},
+			OOM: &client.OOM{Kills: 2, KilledAt: now}}, "stopped (ran out of memory 2 times, last 0s ago)"},
+		"running again": {client.Sandbox{State: models.StateRunning, OOM: &client.OOM{Kills: 1, KilledAt: now.Add(-23 * time.Hour)}},
+			"running (ran out of memory once, last 23h ago)"},
+		"running for a day since the last kill": {client.Sandbox{State: models.StateRunning, OOM: &client.OOM{Kills: 21, KilledAt: now.Add(-24 * time.Hour)}},
+			"running"},
+		"stopped long after the last kill": {client.Sandbox{State: models.StateStopped, OOM: &client.OOM{Kills: 1, KilledAt: now.Add(-48 * time.Hour)}},
+			"stopped (ran out of memory once, last 48h ago)"},
 		"died after an earlier kill": {client.Sandbox{State: models.StateStopped, StoppedReason: sandbox.DiedReason,
-			OOM: &client.OOM{Kills: 1, KilledAt: now}}, "stopped (the sandbox process died; ran out of memory once)"},
+			OOM: &client.OOM{Kills: 1, KilledAt: now}}, "stopped (the sandbox process died; ran out of memory once, last 0s ago)"},
 	}
 
 	for name, c := range cases {
