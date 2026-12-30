@@ -120,6 +120,9 @@ func writeTable(w io.Writer, sandboxes []client.Sandbox, now time.Time) error {
 	return nil
 }
 
+// oomNoteAge is how long a running sandbox shows its last memory kill; shard inspect keeps the count for good.
+const oomNoteAge = 24 * time.Hour
+
 // state adds why a sandbox nobody stopped is stopped, and the memory kills it was started again after.
 func state(sb client.Sandbox, now time.Time) string {
 	var notes []string
@@ -127,7 +130,7 @@ func state(sb client.Sandbox, now time.Time) string {
 	if sb.StoppedReason != "" && (sb.OOM == nil || sb.StoppedReason != sandbox.OOMKilledReason) {
 		notes = append(notes, sb.StoppedReason)
 	}
-	if sb.OOM != nil {
+	if sb.OOM != nil && (!sb.State.Live() || now.Sub(sb.OOM.KilledAt) < oomNoteAge) {
 		notes = append(notes, outOfMemory(*sb.OOM, now))
 	}
 	if len(notes) == 0 {
@@ -137,13 +140,15 @@ func state(sb client.Sandbox, now time.Time) string {
 	return fmt.Sprintf("%s (%s)", sb.State, strings.Join(notes, "; "))
 }
 
-// outOfMemory counts the kills, and says when the daemon starts the sandbox again if it still owes that.
+// outOfMemory counts the kills since the sandbox was created, dates the last one, and says when the daemon starts the sandbox again if it still owes that.
 func outOfMemory(oom client.OOM, now time.Time) string {
 	times := fmt.Sprintf("%d times", oom.Kills)
 	if oom.Kills == 1 {
 		times = "once"
 	}
-	note := "ran out of memory " + times
+	// A client clock behind the daemon's would make the age negative.
+	ago := max(now.Sub(oom.KilledAt), 0).Truncate(time.Second)
+	note := fmt.Sprintf("ran out of memory %s, last %s ago", times, short(ago))
 	if oom.RestartAt.IsZero() {
 		return note
 	}

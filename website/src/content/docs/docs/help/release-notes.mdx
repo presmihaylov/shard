@@ -17,6 +17,18 @@ To upgrade the CLI, run the installer again. To upgrade a host that setup prepar
 
 The `useshards` SDKs for TypeScript and Python have version numbers of their own. Each release below names the SDK version that came with it.
 
+## v0.1.31
+
+30 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.31).
+
+**Changed**
+
+- `shard list` says when a sandbox last ran out of memory, for example `running (ran out of memory 3 times, last 4m ago)`. A running sandbox stops showing this 24 hours after the last time. `shard inspect` always has the count.
+
+**Fixed**
+
+- `shard rebuild` keeps the sandbox on its new image when only the last sync of its record to disk failed.
+
 ## v0.1.30
 
 29 December 2026. [Full notes](https://github.com/presmihaylov/shard/releases/tag/v0.1.30).
