@@ -1592,9 +1592,9 @@ say "the guest trusts the proxy CA and still trusts the image's roots"
 step "a grant opens nothing: the policy alone decides the host"
 # The policy so far names 1.1.1.1 and the other host, so the granted host falls to the catch-all at the resolver.
 DENIED=$(shard exec "${ID}" /bin/sh -c "wget -S -O - --header \"Authorization: Bearer \$E2E_TOKEN\" http://${ECHO_HOST}/ 2>&1" || true)
-grep -q "403 Forbidden" <<<"${DENIED}" || fail "the granted host the policy does not allow answered '${DENIED}'"
-grep -q "authorization=" <<<"${DENIED}" && fail "the echo answered a request the proxy should have refused"
-say "a granted host the policy does not allow gets a 403, and the echo never sees the request"
+grep -q "bad address" <<<"${DENIED}" || fail "the granted host the policy does not allow answered '${DENIED}'"
+grep -q "authorization=" <<<"${DENIED}" && fail "the echo answered a request the resolver should have refused"
+say "a granted host the policy does not allow does not resolve, and the echo never sees the request"
 
 # The answer and the log line are two writes, so the log is read until the line lands.
 DNS_DENY=""
@@ -1613,8 +1613,8 @@ step "a secret opens no DNS either"
 shard policy create --allow 1.0.0.1 --deny any e2e-policy >/dev/null
 # The grant step already logged a deny for the name, so only a line past that count proves this lookup.
 DNS_DENIES_BEFORE=$(shard policy logs "${ID}" | grep '"source":"dns"' | grep '"verdict":"deny"' | grep -c "\"host\":\"${ECHO_HOST}\"" || true)
-expect_exec "192.0.2.1" "a policy of addresses only gives the granted host the refused address" \
-	/bin/sh -c "timeout 5 nslookup ${ECHO_HOST} 2>/dev/null | grep -o '192\.0\.2\.1' | head -1"
+expect_exec "unresolved" "a policy of addresses only leaves the granted host unresolvable" \
+	/bin/sh -c "timeout 5 nslookup ${ECHO_HOST} >/dev/null 2>&1 && echo resolved || echo unresolved"
 
 NOTE=$(shard policy create --allow 1.0.0.1 --deny any e2e-note 2>&1 >/dev/null)
 grep -q "this policy opens no DNS" <<<"${NOTE}" || fail "policy create said '${NOTE}' over a policy that opens no DNS"
@@ -1666,10 +1666,15 @@ step "a client that encodes the placeholder still gets the value"
 expect "$(basic_of "${ID}" "${ECHO_HOST}")" "$(basic "${SECRET_VALUE}")" "basic auth to the granted host carries the value, decoded and re-encoded"
 expect "$(basic_of "${ID}" "${OTHER_HOST}")" "$(basic mock-E2E_TOKEN)" "basic auth to an ungranted host keeps the placeholder"
 
+expect_exec "bad address" "a request to a host no rule allows is refused at the resolver" \
+	/bin/sh -c "wget -S -O /dev/null http://${DENIED_HOST}/ 2>&1 | grep -o 'bad address' | head -1"
+step "a refused name leads to the proxy's 403"
+# The policies so far allow 1.1.1.1 on every port, so a refused name did not resolve: the proxy would have to look it up to judge it.
+shard policy create --allow "${OTHER_HOST}" --deny any e2e-policy >/dev/null
 expect_exec "403 Forbidden" "a request to a host no rule allows gets a 403" \
 	/bin/sh -c "wget -S -O /dev/null http://${DENIED_HOST}/ 2>&1 | grep -o '403 Forbidden' | head -1"
 expect_exec "refused" "a refused name fails at once on a port the proxy does not take" \
-	/bin/sh -c "timeout 5 nc ${DENIED_HOST} 5432 </dev/null 2>&1 | grep -o refused | head -1"
+	/bin/sh -c "timeout 5 wget -O /dev/null http://${DENIED_HOST}:5432/ 2>&1 | grep -o refused | head -1"
 step "a policy deny closes a granted host"
 # allow dns first, so the name resolves and the deny is the proxy's: the grant does not open what the policy closes.
 shard policy create --allow dns --deny "${ECHO_HOST}" --allow 1.1.1.1 --allow "${OTHER_HOST}" --deny any e2e-policy >/dev/null

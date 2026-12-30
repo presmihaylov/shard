@@ -23,7 +23,9 @@ var answerAddr = [4]byte{93, 184, 216, 34}
 // fakeDirector allows the names it lists, fails when told to, and remembers what it was asked.
 type fakeDirector struct {
 	allowed []string
-	err     error
+	// unexplained is a refused name the proxy could not refuse without a lookup.
+	unexplained string
+	err         error
 
 	mu    sync.Mutex
 	asked []Question
@@ -38,7 +40,7 @@ func (d *fakeDirector) Resolve(_ context.Context, q Question) (Ruling, error) {
 		return Ruling{}, d.err
 	}
 
-	return Ruling{Allowed: slices.Contains(d.allowed, q.Name), Asker: "asker-" + q.Source.String()}, nil
+	return Ruling{Allowed: slices.Contains(d.allowed, q.Name), Explained: q.Name != d.unexplained, Asker: "asker-" + q.Source.String()}, nil
 }
 
 func (d *fakeDirector) questions() []Question {
@@ -516,7 +518,7 @@ func TestADeniedQuestionIsRefusedUnresolved(t *testing.T) {
 // Only an A question of a name that could be a public host gets the address; no form of a denied name reaches the upstream.
 func TestADeniedNameAnswersByItsTypeAndSuffix(t *testing.T) {
 	upstream := newUpstream(t)
-	r := serve(t, &fakeDirector{}, upstream.addr)
+	r := serve(t, &fakeDirector{unexplained: "lookup.example.net"}, upstream.addr)
 
 	for _, tc := range []struct {
 		name    string
@@ -529,6 +531,7 @@ func TestADeniedNameAnswersByItsTypeAndSuffix(t *testing.T) {
 		{"evil.example.net.", dnsmessage.TypeTXT, dnsmessage.RCodeSuccess, 0},
 		{"internal.example.net.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, 1},
 		{"Metadata.Google.Internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, 0},
+		{"lookup.example.net.", dnsmessage.TypeA, dnsmessage.RCodeNameError, 0},
 		{"db.", dnsmessage.TypeA, dnsmessage.RCodeNameError, 0},
 		{"1.2.0.192.in-addr.arpa.", dnsmessage.TypePTR, dnsmessage.RCodeNameError, 0},
 	} {

@@ -53,7 +53,7 @@ func (a App) policyCreate(ctx context.Context, args []string) error {
 
 const (
 	dnsClosed = "closed"
-	noteNoDNS = "note: this policy opens no DNS; every name is refused; add a name rule, or --allow dns"
+	noteNoDNS = "note: this policy opens no DNS; a program that looks a name up fails on the lookup; add a name rule, or --allow dns"
 )
 
 func parsePolicyCreate(args []string) (string, []client.RuleText, error) {

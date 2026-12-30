@@ -65,6 +65,8 @@ type Director interface {
 // Ruling is a Director's answer to one question.
 type Ruling struct {
 	Allowed bool
+	// Explained says the proxy refuses a request to the name without a lookup of its own, so a refused question may lead the guest there.
+	Explained bool
 	// Asker is who the Director judged the question for, which the Observer is told so an address that changes hands mid-lookup is caught.
 	Asker string
 }
@@ -376,7 +378,7 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 		return servfail(header, &q, fmt.Errorf("judge a question: %w", err))
 	}
 	if !ruling.Allowed {
-		return refuse(header, q, question.Name)
+		return refuse(header, q, question.Name, ruling.Explained)
 	}
 
 	answer, err := s.forward(ctx, proto, msg, header.ID)
@@ -540,9 +542,9 @@ func exchange(ctx context.Context, proto string, upstream netip.AddrPort, msg []
 	return buf[:n], nil
 }
 
-// refuse answers a refused name without an upstream: Refused for an A question, and no records for any other type, as NXDOMAIN there would end the lookup of the whole name.
-func refuse(header dnsmessage.Header, q dnsmessage.Question, name string) ([]byte, error) {
-	if local(name) {
+// refuse answers a refused name without an upstream: Refused for an A question the proxy explains, and no records for any other type, as NXDOMAIN there would end the lookup of the whole name.
+func refuse(header dnsmessage.Header, q dnsmessage.Question, name string, explained bool) ([]byte, error) {
+	if !explained || local(name) {
 		return reply(header, &q, dnsmessage.RCodeNameError)
 	}
 	if q.Type != dnsmessage.TypeA || q.Class != dnsmessage.ClassINET {

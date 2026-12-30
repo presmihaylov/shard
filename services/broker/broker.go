@@ -175,7 +175,16 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) 
 		return dns.Ruling{}, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
 	}
 
-	return dns.Ruling{Allowed: decision.Action == models.ActionAllow, Asker: sb.ID}, nil
+	if decision.Action == models.ActionAllow {
+		return dns.Ruling{Allowed: true, Asker: sb.ID}, nil
+	}
+
+	explained, err := b.egress.RefusesUnresolved(sb, q.Name)
+	if err != nil {
+		return dns.Ruling{}, err
+	}
+
+	return dns.Ruling{Explained: explained, Asker: sb.ID}, nil
 }
 
 // Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port reads them, so any other sandbox keeps none.
