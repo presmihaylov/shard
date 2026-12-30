@@ -21,7 +21,7 @@ shard policy create --allow api.openai.com --deny any openai-only
 # Create a sandbox under the policy.
 shard create --name agent --memory 512MiB --policy openai-only alpine:3.20
 
-# Try another host. Fails, because the sandbox cannot even resolve example.com.
+# Try another host. Fails with 403 Forbidden, because no rule allows example.com.
 shard exec agent wget -q -O /dev/null http://example.com
 
 # Prints the decisions as JSON, with a dns record that denies example.com.
@@ -168,7 +168,7 @@ A policy is an ordered list of rules. The first rule that matches decides, and t
 
 A sandbox with a policy resolves names only through shard's resolver on the host. Any DNS query it sends elsewhere also goes to that resolver.
 
-The resolver answers a name only when the policy allows it. Every other name gets `NXDOMAIN`, so a lookup cannot carry data out past the policy. The resolver sends an allowed name on to the host's nameservers: public ones, unless the daemon names others with [`--nameserver`](#opening-a-private-range).
+The resolver answers a name only when the policy allows it. Every other lookup ends at the resolver, so it cannot carry data out past the policy: an IPv4 lookup gets `192.0.2.1`, an address no real host has, and any other type gets an empty answer. A request to that address on port 80 or 443 reaches the proxy, which answers with a `403` that names the host and the reason. Any other port refuses the connection at once. A refused single-label name, or one under a local suffix such as `.internal` or `.local`, gets `NXDOMAIN`. The resolver sends an allowed name on to the host's nameservers: public ones, unless the daemon names others with [`--nameserver`](#opening-a-private-range).
 
 A secret alone does not limit DNS. A sandbox with no policy asks the daemon's nameservers directly, which are `1.1.1.1` and `8.8.8.8` unless `--nameserver` names others. If one of them is private, the sandbox asks shard's resolver instead.
 

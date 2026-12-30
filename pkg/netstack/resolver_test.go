@@ -81,8 +81,8 @@ func TestTheResolverServesOverTheStack(t *testing.T) {
 	if err := answer.Unpack(buf[:n]); err != nil {
 		t.Fatal(err)
 	}
-	if answer.RCode != dnsmessage.RCodeNameError {
-		t.Errorf("rcode %v, want NXDOMAIN", answer.RCode)
+	if len(answer.Answers) != 1 || answer.RCode != dnsmessage.RCodeSuccess {
+		t.Errorf("rcode %v with %v, want the address of a refused name", answer.RCode, answer.Answers)
 	}
 	if q := <-director.asked; q.Source != guestA || q.Name != "api.example.com" {
 		t.Errorf("the director was asked %+v", q)

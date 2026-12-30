@@ -26,7 +26,7 @@ shard create --name agent --memory 512MiB --policy locked python:3.12
 shard exec agent curl -s -o /dev/null -w '%{http_code}\n' \
   https://api.openai.com/v1/models
 
-# Call another host. Prints curl: (6) Could not resolve host: example.com.
+# Call another host. Prints a 403 as JSON: denied by the egress policy.
 shard exec agent curl -sS https://example.com
 
 # Print the decisions, one JSON record each, allowed and denied.
@@ -65,9 +65,9 @@ try {
   );
   console.log(allowed.stdout);
 
-  // Call another host. Prints 6 and Could not resolve host: example.com.
+  // Call another host. Prints a 403 as JSON: denied by the egress policy.
   const denied = await agent.exec(["curl", "-sS", "https://example.com"]);
-  console.log(denied.exitCode, denied.stderr);
+  console.log(denied.stdout);
 
   // Print the decisions, allowed and denied.
   for (const d of await agent.egressLog()) {
@@ -107,9 +107,9 @@ with Shard() as shard:
     )
     print(allowed.stdout)
 
-    # Call another host. Prints 6 and Could not resolve host: example.com.
+    # Call another host. Prints a 403 as JSON: denied by the egress policy.
     denied = agent.exec(["curl", "-sS", "https://example.com"])
-    print(denied.exit_code, denied.stderr)
+    print(denied.stdout)
 
     # Print the decisions, allowed and denied.
     for d in agent.egress_log():
@@ -123,7 +123,7 @@ with Shard() as shard:
 	</TabItem>
 </Tabs>
 
-The call to `example.com` fails before it starts, because the sandbox cannot even resolve the name.
+The call to `example.com` never leaves the host: shard's proxy answers it with a `403` that names the host and the reason.
 
 To send a key to the allowed host, add credential brokering: see [Credential brokering](/docs/essentials/credential-brokering/).
 
@@ -168,9 +168,9 @@ A secret grant opens no host. Allow a granted host in the policy like any other.
 
 ## Names need DNS
 
-A sandbox with a policy looks up names only through shard's resolver on the host. The resolver answers only the names the policy allows, which is why `example.com` did not resolve above.
+A sandbox with a policy looks up names only through shard's resolver on the host. The resolver looks up only the names the policy allows, and gives any other name an address that leads to the proxy's `403`. A port the proxy does not take refuses the connection at once.
 
-A name rule opens the lookups it needs. A policy with only address rules opens none, so a tool that looks up a name fails at the lookup. Add `--allow dns` when the sandbox must resolve names:
+A name rule opens the lookups it needs. A policy with only address rules opens none, so a tool that connects by name is refused. Add `--allow dns` when the sandbox must resolve names:
 
 ```sh
 # Allow one database by address, and name lookups.
@@ -214,6 +214,7 @@ A record holds `time`, `source`, `verdict`, `host`, `port`, `address`, `rule`, `
 | `missing` | the policy does not exist, so everything is dropped |
 | `local` | the destination is one of the server's own addresses, `0.0.0.0/8`, or a multicast or broadcast address |
 | `ipv6` | an IPv6 packet |
+| `refused` | the sandbox connected to a name the policy refuses, on a port the proxy does not take |
 | `resolve` | the proxy could not resolve the host |
 | `limit` | the sandbox has 1024 connections open to the proxy. On a Mac, also when it has 1024 flows open, or the stack has no room for another. |
 | `certificate` | the upstream's certificate failed the check on the host, so the proxy never sent the request |

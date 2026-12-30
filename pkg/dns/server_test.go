@@ -498,18 +498,57 @@ func TestADeniedQuestionIsRefusedUnresolved(t *testing.T) {
 
 	got := parse(t, askUDP(t, r.udp, question(t, 7, "evil.example.net."), 2*time.Second))
 
-	if got.header.ID != 7 || !got.header.Response || got.header.RCode != dnsmessage.RCodeNameError {
-		t.Errorf("header = %+v, want NXDOMAIN", got.header)
+	if got.header.ID != 7 || !got.header.Response || got.header.RCode != dnsmessage.RCodeSuccess {
+		t.Errorf("header = %+v, want an answer", got.header)
 	}
 	// A stub resolver drops an answer that does not echo its question, so the refusal must carry it.
 	if len(got.questions) != 1 || got.questions[0].Name.String() != "evil.example.net." {
 		t.Errorf("questions = %v, want the one asked", got.questions)
 	}
-	if len(got.answers) != 0 {
-		t.Errorf("answers = %v, want none", got.answers)
+	if !slices.Equal(got.answers, []netip.Addr{Refused}) {
+		t.Errorf("answers = %v, want %v", got.answers, Refused)
 	}
 	if n := upstream.asked.Load(); n != 0 {
 		t.Errorf("the upstream was asked %d times for a denied name", n)
+	}
+}
+
+// Only an A question of a name that could be a public host gets the address; no form of a denied name reaches the upstream.
+func TestADeniedNameAnswersByItsTypeAndSuffix(t *testing.T) {
+	upstream := newUpstream(t)
+	r := serve(t, &fakeDirector{}, upstream.addr)
+
+	for _, tc := range []struct {
+		name    string
+		kind    dnsmessage.Type
+		rcode   dnsmessage.RCode
+		answers int
+	}{
+		{"evil.example.net.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, 1},
+		{"evil.example.net.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, 0},
+		{"evil.example.net.", dnsmessage.TypeTXT, dnsmessage.RCodeSuccess, 0},
+		{"internal.example.net.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, 1},
+		{"Metadata.Google.Internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, 0},
+		{"db.", dnsmessage.TypeA, dnsmessage.RCodeNameError, 0},
+		{"1.2.0.192.in-addr.arpa.", dnsmessage.TypePTR, dnsmessage.RCodeNameError, 0},
+	} {
+		msg, err := (&dnsmessage.Message{
+			Header:    dnsmessage.Header{ID: 5, RecursionDesired: true},
+			Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(tc.name), Type: tc.kind, Class: dnsmessage.ClassINET}},
+		}).Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got dnsmessage.Message
+		if err := got.Unpack(askUDP(t, r.udp, msg, 2*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got.RCode != tc.rcode || len(got.Answers) != tc.answers {
+			t.Errorf("%s %v: %v with %v, want %v with %d answers", tc.name, tc.kind, got.RCode, got.Answers, tc.rcode, tc.answers)
+		}
+	}
+	if n := upstream.asked.Load(); n != 0 {
+		t.Errorf("the upstream was asked %d times for denied names", n)
 	}
 }
 
@@ -529,7 +568,7 @@ func TestTCPCarriesTheSameAnswers(t *testing.T) {
 		rcode dnsmessage.RCode
 	}{
 		{"api.example.com.", dnsmessage.RCodeSuccess},
-		{"evil.example.net.", dnsmessage.RCodeNameError},
+		{"evil.example.net.", dnsmessage.RCodeSuccess},
 	} {
 		if _, err := conn.Write(framed(question(t, 9, tc.name))); err != nil {
 			t.Fatal(err)
