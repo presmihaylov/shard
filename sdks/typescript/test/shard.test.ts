@@ -310,6 +310,35 @@ test("secrets set, remove with force, grant and ungrant", async () => {
   assert.deepEqual((await shard.secrets.ungrant("sb_1", "token")).secrets, []);
 });
 
+test("an ssh key is made, allowed on a server and granted", async () => {
+  const key = {
+    name: "web", public_key: "ssh-ed25519 AAAA web", fingerprint: "SHA256:k", sandboxes: ["agent"], updated_at: "2026-12-31T10:00:00Z",
+    servers: [{ user: "deploy", host: "web.example.com", port: 22, host_key: "ssh-ed25519 BBBB" }],
+  };
+  routes.set("POST /v0/ssh-keys", () => ({ status: 201, json: { ...key, servers: [], sandboxes: [] } }));
+  routes.set("PUT /v0/ssh-keys/web", () => ({ status: 200, json: key }));
+  routes.set("GET /v0/ssh-keys", () => ({ status: 200, json: { ssh_keys: [key], next: null } }));
+  routes.set("POST /v0/ssh-host-keys/scan", () => ({ status: 200, json: { host_key: "ssh-ed25519 BBBB", fingerprint: "SHA256:h" } }));
+  routes.set("PUT /v0/ssh-keys/web/servers", () => ({ status: 200, json: key }));
+  routes.set("DELETE /v0/ssh-keys/web/servers", () => ({ status: 200, json: { ...key, servers: [] } }));
+  routes.set("PUT /v0/sandboxes/sb_1/ssh-keys/web", () => ({ status: 200, json: sandboxRecord({ ssh_keys: ["web"] }) }));
+  routes.set("DELETE /v0/sandboxes/sb_1/ssh-keys/web", () => ({ status: 200, json: sandboxRecord() }));
+
+  assert.deepEqual((await shard.sshKeys.create("web")).servers, []);
+  await shard.sshKeys.set("web", "PEM", { force: true });
+  assert.deepEqual(JSON.parse(sent("PUT", "/v0/ssh-keys/web").body), { private_key: "PEM", force: true });
+  const { hostKey } = await shard.sshKeys.scan("web.example.com");
+  const allowed = await shard.sshKeys.allow("web", { user: "deploy", host: "web.example.com" }, hostKey);
+  assert.deepEqual(allowed.servers, [{ user: "deploy", host: "web.example.com", port: 22, hostKey: "ssh-ed25519 BBBB" }]);
+  assert.deepEqual(JSON.parse(sent("PUT", "/v0/ssh-keys/web/servers").body), { user: "deploy", host: "web.example.com", host_key: "ssh-ed25519 BBBB" });
+  assert.deepEqual((await shard.sshKeys.list()).sshKeys.map((each) => each.sandboxes), [["agent"]]);
+  assert.deepEqual((await shard.sshKeys.grant("sb_1", "web")).sshKeys, ["web"]);
+  assert.deepEqual((await shard.sshKeys.ungrant("sb_1", "web")).sshKeys, []);
+  assert.deepEqual((await shard.sshKeys.disallow("web", { user: "deploy", host: "web.example.com" })).servers, []);
+  await shard.create({ image: "alpine", sshKeys: ["web"] });
+  assert.deepEqual(JSON.parse(sent("POST", "/v0/sandboxes").body).ssh_keys, ["web"]);
+});
+
 test("a sandbox's own secret is set, listed with its owner and never a value, and removed", async () => {
   routes.set("PUT /v0/sandboxes/web/secrets/AGENT_KEY", () => ({
     status: 200,

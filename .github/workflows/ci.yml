@@ -166,7 +166,10 @@ jobs:
           cache: true
 
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
+        run: scripts/vuln.sh golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }}
+
+      - name: the copy of x/crypto is upstream plus our patch
+        run: scripts/crypto-upstream.sh
 
   # Unit tests on the oldest and the newest Python the SDK supports; the shared suite needs a daemon.
   python-sdk:
@@ -249,11 +252,14 @@ jobs:
       - name: host tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q xfsprogs socat nftables
+          sudo apt-get install -y -q xfsprogs socat nftables openssh-server
           command -v runc >/dev/null || sudo apt-get install -y -q runc
 
       - name: build
         run: make build build-shard-init
+
+      - name: ssh server
+        run: sdks/gate/sshd.sh "$RUNNER_TEMP/ssh"
 
       # The daemon refuses a root that cannot reflink, and the runner's ext4 cannot.
       - name: daemon, front and tokens
@@ -274,7 +280,7 @@ jobs:
           echo "::add-mask::$wildcard"
           { echo "SHARD_API_KEY=$api"; echo "SHARD_SUITE_WILDCARD_KEY=$wildcard"; } >>"$GITHUB_ENV"
 
-          sudo SHARD_INIT_PATH="$PWD/bin/shard-init" bin/shard --root "$root" daemon --provider runc >"$dir/daemon.log" 2>&1 &
+          sudo SHARD_INIT_PATH="$PWD/bin/shard-init" bin/shard --root "$root" daemon --provider runc --egress-allow-private 10.99.0.2/32 >"$dir/daemon.log" 2>&1 &
           echo $! >"$dir/daemon.pid"
           timeout 60 sh -c "until grep -q 'api listening on' '$dir/daemon.log' && grep -q 'proxy listening on' '$dir/daemon.log'; do sleep 0.2; done" || { cat "$dir/daemon.log"; exit 1; }
 

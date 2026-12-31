@@ -68,6 +68,8 @@ type Config struct {
 	// Judge rules on a TCP or UDP flow off the address to a port no listener serves; nil keeps every such flow closed.
 	// It must not call the stack, whose lock is held when it rules on a SYN to a Redirects port.
 	Judge func(Flow) Verdict
+	// Captured says a TCP flow off the address goes to the Captured listener, unjudged; nil captures none.
+	Captured func(Flow) bool
 	// Dial opens the host side of a flow the judge allowed; nil dials from the host's own stack.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -86,6 +88,7 @@ type Stack struct {
 	// tcpPorts and udpPorts are what the listeners opened, which is all a guest may reach on the address.
 	tcpPorts map[uint16]bool
 	udpPorts map[uint16]bool
+	captured chan net.Conn
 	// open takes every frame for the address, which only a test stack playing a guest needs.
 	open bool
 }
@@ -112,7 +115,7 @@ func New(cfg Config) (*Stack, error) {
 		return nil, fmt.Errorf("enable sack: %s", err)
 	}
 
-	st := &Stack{cfg: cfg, stack: s, nextID: 1, links: map[tcpip.NICID]*Link{}, tcpPorts: map[uint16]bool{}, udpPorts: map[uint16]bool{}}
+	st := &Stack{cfg: cfg, stack: s, nextID: 1, links: map[tcpip.NICID]*Link{}, tcpPorts: map[uint16]bool{}, udpPorts: map[uint16]bool{}, captured: make(chan net.Conn)}
 	s.IPTables().ReplaceTable(stack.NATID, natTable(cfg.Redirects, st.redirected), false)
 	if cfg.Judge != nil {
 		st.forward()

@@ -131,7 +131,9 @@ func (s *Stack) Recheck(guests ...netip.Addr) {
 		}
 		l.rechecks++
 		for p := range l.flows {
-			open[l] = append(open[l], p)
+			if !p.captured {
+				open[l] = append(open[l], p)
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -149,6 +151,8 @@ func (s *Stack) Recheck(guests ...netip.Addr) {
 type pair struct {
 	flow  Flow
 	conns []io.Closer
+	// captured is a flow its listener rules on, which a Recheck leaves alone.
+	captured bool
 }
 
 // cut ends a pair that is still tracked, so two Rechecks that both refuse it record one drop.
@@ -176,6 +180,11 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 	l := s.linkOf(flow.Guest)
 	if l == nil {
 		r.Complete(false)
+
+		return
+	}
+	if s.cfg.Captured != nil && s.cfg.Captured(flow) {
+		l.capture(r, flow)
 
 		return
 	}

@@ -29,5 +29,8 @@ const (
 	CodeForbidden               Code = "forbidden"
 	CodeTimeout                 Code = "timeout"
 	CodeCommandNotStarted       Code = "command_not_started"
+	CodeSSHUnreachable          Code = "ssh_unreachable"
+	CodeSSHHostKeyMismatch      Code = "ssh_host_key_mismatch"
+	CodeSSHLoginRefused         Code = "ssh_login_refused"
 	CodeInternal                Code = "internal"
 )

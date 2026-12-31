@@ -1,0 +1,271 @@
+---
+title: SSH keys
+description: The shard commands that store ssh keys, allow servers and let sandboxes log in without the private key.
+sidebar:
+  order: 6
+---
+
+{/* make cli-docs writes this part from cli/help.go. Edit the help, not this part. */}
+
+## shard ssh-key
+
+Manage ssh keys and sandbox access to them.
+
+```text
+shard ssh-key COMMAND [OPTIONS] [ARGS...]
+```
+
+**Examples**
+
+```sh
+shard ssh-key create web
+shard ssh-key allow web deploy@web-1.example.com
+shard ssh-key grant agent web
+```
+
+**Commands**
+
+| Command | Description |
+| --- | --- |
+| [`shard ssh-key create`](#shard-ssh-key-create) | make an ssh key and print its public half |
+| [`shard ssh-key set`](#shard-ssh-key-set) | store or replace an ssh key you have |
+| [`shard ssh-key allow`](#shard-ssh-key-allow) | let an ssh key log in to a server |
+| [`shard ssh-key disallow`](#shard-ssh-key-disallow) | take a server off an ssh key |
+| [`shard ssh-key list`](#shard-ssh-key-list) | list ssh keys |
+| [`shard ssh-key show`](#shard-ssh-key-show) | show an ssh key's public half, servers and sandboxes |
+| [`shard ssh-key remove`](#shard-ssh-key-remove) | delete an ssh key |
+| [`shard ssh-key grant`](#shard-ssh-key-grant) | let a sandbox log in with an ssh key |
+| [`shard ssh-key ungrant`](#shard-ssh-key-ungrant) | take an ssh key off a sandbox |
+
+A sandbox logs in to servers with a key it can never read. The private key stays on the host, where shard signs each login to an allowed server.
+
+In the sandbox, use ssh, scp, rsync and git as usual, with no key file. ssh -L and -W work. shard refuses ssh -R, -A and -X.
+
+### shard ssh-key create
+
+Make an ssh key and print its public half.
+
+```text
+shard ssh-key create NAME
+```
+
+**Example**
+
+```sh
+shard ssh-key create web
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | ssh key name |
+
+Add the printed line to ~/.ssh/authorized\_keys on each server, then allow the server with `shard ssh-key allow`. The private half stays on the host and is never printed.
+
+### shard ssh-key set
+
+Store or replace an ssh key you have.
+
+```text
+shard ssh-key set [OPTIONS] NAME
+```
+
+**Example**
+
+```sh
+shard ssh-key set aws < aws.pem
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | ssh key name |
+
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `--force` | replace the key even if a server does not accept the new one |
+
+Reads the private key from input. A key with a passphrase is refused.
+
+To replace a key, shard first logs in with the new one to every server the key is allowed on. If one of them refuses, nothing changes. Open connections stay open.
+
+### shard ssh-key allow
+
+Let an ssh key log in to a server.
+
+```text
+shard ssh-key allow NAME USER@HOST[:PORT] [OPTIONS]
+```
+
+**Examples**
+
+```sh
+shard ssh-key allow web deploy@web-1.example.com
+shard ssh-key allow web deploy@web-2.example.com:2222
+shard ssh-key allow web deploy@web-1.example.com --host-key SHA256:...
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | ssh key name |
+| `USER@HOST[:PORT]` | user and server; port 22 by default |
+
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `--host-key <key\|fingerprint>` | host key the server must have, whole or as SHA256:...; skips the question |
+
+Shows the server's fingerprint, asks if it is the right server, then logs in once. The server is saved only if the login works.
+
+Every sandbox that holds the key can use the server at once. Use the host name the sandbox will use. Another name or address of the same server is a server of its own. A sandbox with a network policy also needs a rule that allows the server and port.
+
+### shard ssh-key disallow
+
+Take a server off an ssh key.
+
+```text
+shard ssh-key disallow NAME USER@HOST[:PORT]
+```
+
+**Example**
+
+```sh
+shard ssh-key disallow web deploy@web-2.example.com:2222
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | ssh key name |
+| `USER@HOST[:PORT]` | user and server; port 22 by default |
+
+Ends the connections that sandboxes have open to the server with this key.
+
+### shard ssh-key list
+
+List ssh keys.
+
+```text
+shard ssh-key list [OPTIONS]
+```
+
+**Examples**
+
+```sh
+shard ssh-key list
+shard ssh-key list --format json
+```
+
+**Options**
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--format <format>` | output format: json or table | `table` |
+
+### shard ssh-key show
+
+Show an ssh key's public half, servers and sandboxes.
+
+```text
+shard ssh-key show [OPTIONS] NAME
+```
+
+**Example**
+
+```sh
+shard ssh-key show web
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | ssh key name |
+
+**Options**
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--format <format>` | output format: json or table | `table` |
+
+### shard ssh-key remove
+
+Delete an ssh key.
+
+```text
+shard ssh-key remove [OPTIONS] NAME
+```
+
+**Example**
+
+```sh
+shard ssh-key remove web
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | ssh key name |
+
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `--force` | delete the key even if a sandbox uses it, and end its connections |
+
+### shard ssh-key grant
+
+Let a sandbox log in with an ssh key.
+
+```text
+shard ssh-key grant SANDBOX NAME
+```
+
+**Example**
+
+```sh
+shard ssh-key grant agent web
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `SANDBOX` | sandbox ID or name |
+| `NAME` | ssh key name |
+
+Takes effect at once, even while the sandbox runs. One sandbox cannot hold two keys for the same user on the same server.
+
+### shard ssh-key ungrant
+
+Take an ssh key off a sandbox.
+
+```text
+shard ssh-key ungrant SANDBOX NAME
+```
+
+**Example**
+
+```sh
+shard ssh-key ungrant agent web
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `SANDBOX` | sandbox ID or name |
+| `NAME` | ssh key name |
+
+Takes effect at once and ends the connections the sandbox made with the key.
+
+{/* make cli-docs writes everything above this line. Write by hand below it. */}

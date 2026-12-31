@@ -88,6 +88,8 @@ var (
 	processArg   = row{"NAME", "process name"}
 	snapshotArg  = row{"SNAPSHOT", "snapshot ID or name"}
 	secretArg    = row{"NAME", "secret name"}
+	sshKeyArg    = row{"NAME", "ssh key name"}
+	sshServerArg = row{"USER@HOST[:PORT]", "user and server; port 22 by default"}
 	policyArg    = row{"NAME", "policy name"}
 )
 
@@ -100,7 +102,7 @@ var verbGroups = []struct {
 	verbs []string
 }{
 	{"Sandboxes", []string{"create", "run", "exec", "shell", "ssh", "ssh-config", "ssh-proxy", "list", "ps", "logs", "kill", "inspect", "stop", "start", "resize", "rebuild", "remove", "prune", "pause", "resume", "fork", "cp", "port"}},
-	{"Images, snapshots, secrets and network policies", []string{"pull", "image", "snapshot", "secret", "policy"}},
+	{"Images, snapshots, secrets, ssh keys and network policies", []string{"pull", "image", "snapshot", "secret", "ssh-key", "policy"}},
 	{"Host and access", []string{"capabilities", "daemon", "info", "serve", "setup", "tokens", "version"}},
 }
 
@@ -109,6 +111,7 @@ var sandboxFlagHelps = []flagHelp{
 	{"--name <name>", "sandbox name to use instead of its ID", ""},
 	{"--env KEY=VALUE", "set an environment variable; repeatable", ""},
 	{"--secret <[VAR=]NAME>", "let the sandbox use a stored secret, as $NAME or as $VAR; repeatable", ""},
+	{"--ssh-key <name>", "let the sandbox log in to servers with a stored ssh key; repeatable", ""},
 	{"--policy <name>", "outbound network policy", ""},
 	{"--workdir <dir>", "default directory for commands", ""},
 	{"--user <user>", "default user for commands", ""},
@@ -751,6 +754,115 @@ var helps = map[string]verbHelp{
 			"A grant made with --no-env can also be removed from a running or paused sandbox.",
 		)},
 		examples: []string{"shard secret ungrant web API_TOKEN"},
+	},
+	"ssh-key": {
+		usage:   []string{"ssh-key COMMAND [OPTIONS] [ARGS...]"},
+		summary: "manage ssh keys and sandbox access to them",
+		notes: []note{
+			para(
+				"A sandbox logs in to servers with a key it can never read.",
+				"The private key stays on the host, where shard signs each login to an allowed server.",
+			),
+			para(
+				"In the sandbox, use ssh, scp, rsync and git as usual, with no key file.",
+				"ssh -L and -W work. shard refuses ssh -R, -A and -X.",
+			),
+		},
+		examples: []string{
+			"shard ssh-key create web",
+			"shard ssh-key allow web deploy@web-1.example.com",
+			"shard ssh-key grant agent web",
+		},
+	},
+	"ssh-key create": {
+		usage:   []string{"ssh-key create NAME"},
+		summary: "make an ssh key and print its public half",
+		args:    []row{sshKeyArg},
+		notes: []note{para(
+			"Add the printed line to ~/.ssh/authorized_keys on each server, then allow the server with 'shard ssh-key allow'.",
+			"The private half stays on the host and is never printed.",
+		)},
+		examples: []string{"shard ssh-key create web"},
+	},
+	"ssh-key set": {
+		usage:   []string{"ssh-key set [OPTIONS] NAME"},
+		summary: "store or replace an ssh key you have",
+		args:    []row{sshKeyArg},
+		flags:   []flagHelp{{"--force", "replace the key even if a server does not accept the new one", ""}},
+		notes: []note{
+			para("Reads the private key from input. A key with a passphrase is refused."),
+			para(
+				"To replace a key, shard first logs in with the new one to every server the key is allowed on.",
+				"If one of them refuses, nothing changes. Open connections stay open.",
+			),
+		},
+		examples: []string{"shard ssh-key set aws < aws.pem"},
+	},
+	"ssh-key allow": {
+		usage:   []string{"ssh-key allow NAME USER@HOST[:PORT] [OPTIONS]"},
+		summary: "let an ssh key log in to a server",
+		args:    []row{sshKeyArg, sshServerArg},
+		flags:   []flagHelp{{"--host-key <key|fingerprint>", "host key the server must have, whole or as SHA256:...; skips the question", ""}},
+		notes: []note{
+			para(
+				"Shows the server's fingerprint, asks if it is the right server, then logs in once.",
+				"The server is saved only if the login works.",
+			),
+			para(
+				"Every sandbox that holds the key can use the server at once.",
+				"Use the host name the sandbox will use. Another name or address of the same server is a server of its own.",
+				"A sandbox with a network policy also needs a rule that allows the server and port.",
+			),
+		},
+		examples: []string{
+			"shard ssh-key allow web deploy@web-1.example.com",
+			"shard ssh-key allow web deploy@web-2.example.com:2222",
+			"shard ssh-key allow web deploy@web-1.example.com --host-key SHA256:...",
+		},
+	},
+	"ssh-key disallow": {
+		usage:    []string{"ssh-key disallow NAME USER@HOST[:PORT]"},
+		summary:  "take a server off an ssh key",
+		args:     []row{sshKeyArg, sshServerArg},
+		notes:    []note{para("Ends the connections that sandboxes have open to the server with this key.")},
+		examples: []string{"shard ssh-key disallow web deploy@web-2.example.com:2222"},
+	},
+	"ssh-key list": {
+		usage:    []string{"ssh-key list [OPTIONS]"},
+		summary:  "list ssh keys",
+		flags:    []flagHelp{formatTableHelp},
+		examples: []string{"shard ssh-key list", "shard ssh-key list --format json"},
+	},
+	"ssh-key show": {
+		usage:    []string{"ssh-key show [OPTIONS] NAME"},
+		summary:  "show an ssh key's public half, servers and sandboxes",
+		args:     []row{sshKeyArg},
+		flags:    []flagHelp{formatTableHelp},
+		examples: []string{"shard ssh-key show web"},
+	},
+	"ssh-key remove": {
+		usage:    []string{"ssh-key remove [OPTIONS] NAME"},
+		summary:  "delete an ssh key",
+		args:     []row{sshKeyArg},
+		flags:    []flagHelp{{"--force", "delete the key even if a sandbox uses it, and end its connections", ""}},
+		examples: []string{"shard ssh-key remove web"},
+	},
+	"ssh-key grant": {
+		usage:   []string{"ssh-key grant SANDBOX NAME"},
+		summary: "let a sandbox log in with an ssh key",
+		args:    []row{sandboxArg, sshKeyArg},
+		notes: []note{para(
+			"Takes effect at once, even while the sandbox runs.",
+			"One sandbox cannot hold two keys for the same user on the same server.",
+		)},
+		examples: []string{"shard ssh-key grant agent web"},
+	},
+	"ssh-key ungrant": {
+		usage:    []string{"ssh-key ungrant SANDBOX NAME"},
+		summary:  "take an ssh key off a sandbox",
+		args:     []row{sandboxArg, sshKeyArg},
+		notes:    []note{para("Takes effect at once and ends the connections the sandbox made with the key.")},
+		examples: []string{"shard ssh-key ungrant agent web"},
 	},
 	"policy": {
 		usage:   []string{"policy COMMAND [OPTIONS] [ARGS...]"},

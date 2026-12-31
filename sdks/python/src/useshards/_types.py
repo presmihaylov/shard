@@ -275,6 +275,8 @@ class SandboxInfo:
     grant that set no variable."""
     sandbox_secrets: tuple[str, ...]
     """The names of the secrets the sandbox owns; sandbox_secrets.list has their placeholders."""
+    ssh_keys: tuple[str, ...]
+    """The names of the ssh keys the sandbox logs in with."""
     policy: str | None
     ports: tuple[PortForward, ...]
     stop_grace_seconds: int
@@ -350,6 +352,43 @@ class SandboxList(Generic[T]):
 class SecretList:
     secrets: list[SecretInfo]
     warnings: list[str]
+
+
+@attrs.frozen
+class SSHServer:
+    """One user on one server a key logs in to, and the key the server must prove it holds."""
+
+    user: str
+    host: str
+    port: int
+    host_key: str
+
+
+@attrs.frozen
+class SSHKeyInfo:
+    """An ssh key without its private half."""
+
+    name: str
+    public_key: str
+    fingerprint: str
+    servers: tuple[SSHServer, ...]
+    sandboxes: tuple[str, ...]
+    """The names of the sandboxes that hold the key."""
+    updated_at: datetime.datetime
+
+
+@attrs.frozen
+class SSHKeyList:
+    ssh_keys: list[SSHKeyInfo]
+    warnings: list[str]
+
+
+@attrs.frozen
+class SSHHostKey:
+    """What a server proved itself with."""
+
+    host_key: str
+    fingerprint: str
 
 
 def warning_lines(value: list[str] | Unset) -> list[str]:
@@ -444,6 +483,7 @@ def sandbox_info(record: models.Sandbox | models.Inspection) -> SandboxInfo:
         secrets=tuple(record.secrets or ()),
         secret_env={} if isinstance(record.secret_env, Unset) else dict(record.secret_env.additional_properties),
         sandbox_secrets=tuple(record.sandbox_secrets or ()),
+        ssh_keys=tuple(record.ssh_keys or ()),
         policy=record.policy or None,
         ports=tuple(
             PortForward(host_port=each.host_port, guest_port=each.guest_port, public=each.public or False)
@@ -493,6 +533,19 @@ def secret_info(record: models.Secret) -> SecretInfo:
         name=record.name,
         destinations=tuple(record.destinations),
         placeholder=record.placeholder,
+        updated_at=record.updated_at,
+    )
+
+
+def ssh_key_info(record: models.SSHKeyView) -> SSHKeyInfo:
+    return SSHKeyInfo(
+        name=record.name,
+        public_key=record.public_key,
+        fingerprint=record.fingerprint,
+        servers=tuple(
+            SSHServer(user=each.user, host=each.host, port=each.port, host_key=each.host_key) for each in record.servers
+        ),
+        sandboxes=tuple(record.sandboxes),
         updated_at=record.updated_at,
     )
 

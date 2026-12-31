@@ -28,12 +28,14 @@ const (
 	SourceProxy = "proxy"
 	SourceHost  = "host"
 	SourceDNS   = "dns"
+	// SourceSSH is a login the ssh proxy judged.
+	SourceSSH = "ssh"
 )
 
 // Record is one egress decision, as a line of the log. It never carries a header, a body or a secret value.
 type Record struct {
 	Time    time.Time `json:"time"`
-	Source  string    `json:"source" enum:"proxy,host,dns"`
+	Source  string    `json:"source" enum:"proxy,host,dns,ssh"`
 	Verdict string    `json:"verdict" enum:"allow,deny"`
 	Host    string    `json:"host,omitempty"`
 	Port    int       `json:"port,omitempty"`

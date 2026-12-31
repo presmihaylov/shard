@@ -19,6 +19,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/registry"
+	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -26,6 +27,7 @@ import (
 	"github.com/presmihaylov/shard/services/sandboxtoken"
 	"github.com/presmihaylov/shard/services/secret"
 	"github.com/presmihaylov/shard/services/sshd"
+	"github.com/presmihaylov/shard/services/sshkey"
 )
 
 // Lifecycle is the part of sandbox.Service the routes that change a sandbox call.
@@ -74,6 +76,8 @@ type Lifecycle interface {
 	AttachProcess(ctx context.Context, ref, name string, open func() (io.Writer, error)) (models.Process, error)
 	GrantSecret(ctx context.Context, ref, name string, req sandbox.GrantRequest) (models.Sandbox, error)
 	UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error)
+	GrantSSHKey(ctx context.Context, ref, name string) (models.Sandbox, error)
+	UngrantSSHKey(ctx context.Context, ref, name string) (models.Sandbox, error)
 	SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (sandbox.SecretInfo, error)
 	SandboxSecrets(ctx context.Context, ref string) ([]sandbox.SecretInfo, error)
 	AttachPolicy(ctx context.Context, ref, name string) (models.Sandbox, error)
@@ -330,6 +334,16 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/secrets", Secret, operation("secrets", "list-secrets", "List secrets, never their values", 0), typed(h.listSecrets)),
 		public("PUT", "/v0/secrets/{name}", Secret, operation("secrets", "put-secret", "Create or rotate a secret", 0), typed(h.putSecret)),
 		public("DELETE", "/v0/secrets/{name}", Secret, operation("secrets", "remove-secret", "Remove a secret", 0), typed(h.removeSecret)),
+		public("POST", "/v0/ssh-host-keys/scan", Secret, operation("ssh keys", "scan-ssh-host-key", "Ask a server for its host key", 0), typed(h.scanSSHHost)),
+		public("GET", "/v0/ssh-keys", Secret, operation("ssh keys", "list-ssh-keys", "List ssh keys, never their private halves", 0), typed(h.listSSHKeys)),
+		public("GET", "/v0/ssh-keys/{name}", Secret, operation("ssh keys", "get-ssh-key", "Read an ssh key, its servers and the sandboxes that hold it", 0), typed(h.getSSHKey)),
+		public("POST", "/v0/ssh-keys", Secret, operation("ssh keys", "create-ssh-key", "Make an ssh key on the host and answer its public half", http.StatusCreated), typed(h.createSSHKey)),
+		public("PUT", "/v0/ssh-keys/{name}", Secret, operation("ssh keys", "put-ssh-key", "Store or replace an ssh key", 0), typed(h.putSSHKey)),
+		public("DELETE", "/v0/ssh-keys/{name}", Secret, operation("ssh keys", "remove-ssh-key", "Remove an ssh key", 0), typed(h.removeSSHKey)),
+		public("PUT", "/v0/ssh-keys/{name}/servers", Secret, operation("ssh keys", "allow-ssh-server", "Log in to a server with an ssh key and allow it", 0), typed(h.allowSSHServer)),
+		public("DELETE", "/v0/ssh-keys/{name}/servers", Secret, operation("ssh keys", "disallow-ssh-server", "Take a server off an ssh key", 0), typed(h.disallowSSHServer)),
+		public("PUT", "/v0/sandboxes/{id}/ssh-keys/{name}", Secret, operation("sandboxes", "grant-ssh-key", "Let a sandbox log in with an ssh key", 0), typed(h.grantSSHKey)),
+		public("DELETE", "/v0/sandboxes/{id}/ssh-keys/{name}", Secret, operation("sandboxes", "ungrant-ssh-key", "Take an ssh key off a sandbox", 0), typed(h.ungrantSSHKey)),
 		public("POST", "/v0/tokens", TokenWrite, operation("tokens", "create-token", "Create a token limited to given sandboxes", http.StatusCreated), documented(describeCreateToken, typed(h.createToken))),
 		public("DELETE", "/v0/tokens/{id}", TokenWrite, operation("tokens", "revoke-token", "Revoke a token made over the API", 0), documented(describeRevokeToken, typed(h.revokeToken))),
 		local("POST", "/v0/tokens/use", h.useToken),
@@ -724,7 +738,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, wait bool, req 
 
 // describeCreate names both shapes of the 201: the record, or the pull's events and then the record, one JSON line each.
 func describeCreate(registry huma.Registry, op *huma.Operation) {
-	op.Description = "A create that names secrets or sets sandbox_secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
+	op.Description = "A create that names secrets or ssh keys, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
 	op.Responses["201"] = &huma.Response{Description: "The sandbox, or with wait and Accept: application/x-ndjson one CreateLine per pull event and then the sandbox. An error after the first line ends the stream with a CreateLine whose error is set, and no sandbox.", Content: map[string]*huma.MediaType{
 		"application/json":     {Schema: schemaOf[Sandbox](registry)},
 		"application/x-ndjson": {Schema: schemaOf[CreateLine](registry)},
@@ -749,7 +763,7 @@ func (e *scopeError) Public() string { return e.Error() }
 
 // checkCreateScopes refuses a create that names a secret or a policy, or forwards a port, the stamped scopes do not reach. No header means the request reached the daemon socket directly, which keeps every right.
 func checkCreateScopes(ctx context.Context, req sandbox.CreateRequest) error {
-	if err := checkGrantScopes(ctx, "create that names", append(slices.Clone(req.Secrets), ownedNames(req.SandboxSecrets)...), req.Policy); err != nil {
+	if err := checkGrantScopes(ctx, "create that names", append(slices.Clone(req.Secrets), ownedNames(req.SandboxSecrets)...), req.SSHKeys, req.Policy); err != nil {
 		return err
 	}
 
@@ -771,7 +785,7 @@ func ownedNames(specs []sandbox.SandboxSecretSpec) []string {
 	return names
 }
 
-func checkGrantScopes(ctx context.Context, action string, secrets []string, policy string) error {
+func checkGrantScopes(ctx context.Context, action string, secrets, sshKeys []string, policy string) error {
 	scopes, stamped := ctx.Value(scopesKey{}).([]string)
 	if !stamped {
 		return nil
@@ -779,6 +793,9 @@ func checkGrantScopes(ctx context.Context, action string, secrets []string, poli
 
 	if len(secrets) > 0 && !scopesCover(scopes, Secret) {
 		return &scopeError{scope: Secret, named: "secret", action: action}
+	}
+	if len(sshKeys) > 0 && !scopesCover(scopes, Secret) {
+		return &scopeError{scope: Secret, named: "ssh key", action: action}
 	}
 	if policy != "" && !scopesCover(scopes, Policy) {
 		return &scopeError{scope: Policy, named: "policy", action: action}
@@ -862,7 +879,7 @@ func (h *Handler) rebuildSandbox(ctx context.Context, in *sandboxRequest[sandbox
 
 func (h *Handler) forkSandbox(ctx context.Context, in *sandboxBody[sandbox.CopyRequest]) (*reply[Sandbox], error) {
 	checked := sandbox.WithForkCheck(ctx, func(source models.Sandbox) error {
-		return checkGrantScopes(ctx, "fork that copies", append(slices.Clone(source.Secrets), source.SandboxSecrets...), source.Policy)
+		return checkGrantScopes(ctx, "fork that copies", append(slices.Clone(source.Secrets), source.SandboxSecrets...), source.SSHKeys, source.Policy)
 	})
 	return publicReply(h.lifecycle.Fork(checked, in.ID, value(in.Body)))
 }
@@ -898,6 +915,9 @@ func classify(err error) (int, models.Code) {
 	var lockedSession *models.CheckpointLockedSessionError
 	var cleanup *sandbox.CleanupError
 	var parked *sandbox.ParkedError
+	var sshUnreachable *sshproxy.UnreachableError
+	var sshHostKey *sshproxy.HostKeyError
+	var sshRefused *sshproxy.RefusedError
 
 	switch {
 	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
@@ -910,9 +930,9 @@ func classify(err error) (int, models.Code) {
 	case errors.As(err, &invalid), errors.As(err, &request), errors.As(err, &fileInvalid), errors.As(err, &noCABundle), errors.Is(err, image.ErrBadReference):
 		return http.StatusBadRequest, models.CodeInvalidRequest
 	case errors.Is(err, sandboxstate.ErrNotFound), errors.Is(err, sandboxstate.ErrSnapshotNotFound), errors.Is(err, egress.ErrNotFound),
-		errors.Is(err, secret.ErrNotFound), errors.Is(err, image.ErrNotFound), errors.As(err, &fileNotFound), errors.As(err, &imageGone), errors.As(err, &portNotFound), errors.Is(err, sandboxtoken.ErrNotFound):
+		errors.Is(err, secret.ErrNotFound), errors.Is(err, sshkey.ErrNotFound), errors.Is(err, image.ErrNotFound), errors.As(err, &fileNotFound), errors.As(err, &imageGone), errors.As(err, &portNotFound), errors.Is(err, sandboxtoken.ErrNotFound):
 		return http.StatusNotFound, models.CodeNotFound
-	case errors.As(err, &nameTaken):
+	case errors.As(err, &nameTaken), errors.Is(err, sshkey.ErrExists):
 		return http.StatusConflict, models.CodeNameTaken
 	// A process name the sandbox never ran is a missing resource, so it answers 404 with its own code.
 	case errors.As(err, &state) && state.Code == models.CodeNoProcess:
@@ -942,6 +962,12 @@ func classify(err error) (int, models.Code) {
 		return http.StatusConflict, models.CodeUnsupported
 	case errors.As(err, &substrateTimeout):
 		return http.StatusGatewayTimeout, models.CodeTimeout
+	case errors.As(err, &sshUnreachable):
+		return http.StatusUnprocessableEntity, models.CodeSSHUnreachable
+	case errors.As(err, &sshHostKey):
+		return http.StatusUnprocessableEntity, models.CodeSSHHostKeyMismatch
+	case errors.As(err, &sshRefused):
+		return http.StatusUnprocessableEntity, models.CodeSSHLoginRefused
 	case errors.As(err, &notStarted):
 		return http.StatusUnprocessableEntity, models.CodeCommandNotStarted
 	default:

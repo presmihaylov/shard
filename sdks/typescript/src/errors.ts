@@ -129,6 +129,9 @@ const codeStatus: ReadonlyMap<string, number> = new Map([
   ["no_process", 404],
   ["process_limit", 409],
   ["command_not_started", 422],
+  ["ssh_unreachable", 422],
+  ["ssh_host_key_mismatch", 422],
+  ["ssh_login_refused", 422],
   ["timeout", 504],
   ["internal", 500],
 ]);

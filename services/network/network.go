@@ -300,7 +300,7 @@ func (e *UncutError) Unwrap() error { return e.Err }
 // settle records the chains the kernel now holds, then cuts the open flows of every address they changed and of fresh.
 func (s *Service) settle(ctx context.Context, chains []Chain, fresh []netip.Addr) error {
 	// The first apply of a process changes every chain, since what the kernel held before it is unknown.
-	s.uncut = merged(s.uncut, changed(s.applied, chains), fresh)
+	s.uncut = merged(s.uncut, changed(judged(s.applied), judged(chains)), fresh)
 	s.applied = chains
 	if len(s.uncut) == 0 {
 		return nil
@@ -311,6 +311,20 @@ func (s *Service) settle(ctx context.Context, chains []Chain, fresh []netip.Addr
 	s.uncut = nil
 
 	return nil
+}
+
+// judged is the chains less what they say of ssh keys: the ssh proxy ends what a key no longer allows, so a new key leaves every open flow up.
+func judged(chains []Chain) []Chain {
+	out := make([]Chain, 0, len(chains))
+	for _, chain := range chains {
+		if chain.SSHOnly {
+			continue
+		}
+		chain.SSH = nil
+		out = append(out, chain)
+	}
+
+	return out
 }
 
 // changed is every address whose chain the new rules add, drop or rewrite, which takes in an address passed to another sandbox.

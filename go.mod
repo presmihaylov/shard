@@ -64,3 +64,6 @@ require (
 
 // Upstream closes each vsock fd twice; third_party/vz/UPSTREAM names the patch (SHARD-462).
 replace github.com/Code-Hex/vz/v3 => ./third_party/vz
+
+// Upstream bounds a channel by bytes but not by memory; third_party/crypto/UPSTREAM names the patch.
+replace golang.org/x/crypto => ./third_party/crypto

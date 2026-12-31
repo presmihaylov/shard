@@ -35,8 +35,10 @@ The data directory is where the daemon keeps everything it manages: the sandboxe
 ├── snapshot-names/     a link per snapshot name
 ├── secrets/            a file per stored secret, mode 0600
 ├── sandbox-secrets/    a file per sandbox that owns secrets, mode 0600
+├── ssh-keys/           a file per stored ssh key and its servers, mode 0600
 ├── policies/           the network policies
 ├── proxy/              the certificate authority of the egress proxy
+├── ssh-proxy/          the certificate authority of the ssh proxy
 ├── egress.cursor       where the daemon left off in the kernel log
 ├── kernel/             Firecracker and vz: the guest kernel
 ├── runsc/              gVisor: the runtime's state per sandbox
@@ -49,6 +51,7 @@ The data directory is where the daemon keeps everything it manages: the sandboxe
 ```
 
 - **Secret values are in two places.** `secrets/` holds the stored secrets, and `sandbox-secrets/` holds the secrets that belong to one sandbox.
+- **Private ssh keys are in `ssh-keys/`.** No command and no API answer prints one.
 - **Only the provider in use makes its own paths.** The daemon downloads `kernel/` when it first starts, and installs `vz/` from its own binary.
 - **Each sandbox and snapshot has a record.** `sandboxes/<id>/sandbox.json` holds a sandbox's name, state, provider, image and bounds, and `snapshots/<id>/snapshot.json` holds a snapshot's.
 - **An image unpacks once per digest,** so two tags of one image unpack once.

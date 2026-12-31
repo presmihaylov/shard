@@ -738,3 +738,35 @@ def test_async_cancel_lets_go_of_the_follow(daemon: FakeDaemon) -> None:
     assert asyncio.run(run()) == []
     daemon.close()
     assert daemon.outcomes == ["eof"]
+
+
+def test_an_ssh_key_is_made_allowed_on_a_server_and_granted(daemon: FakeDaemon, shard: Shard) -> None:
+    server = {"user": "deploy", "host": "web.example.com", "port": 22, "host_key": "ssh-ed25519 BBBB"}
+    key = {
+        "name": "web",
+        "public_key": "ssh-ed25519 AAAA web",
+        "fingerprint": "SHA256:k",
+        "servers": [server],
+        "sandboxes": ["agent"],
+        "updated_at": "2026-12-31T10:00:00Z",
+    }
+    daemon.routes[("POST", "/v0/ssh-keys")] = (201, {**key, "servers": [], "sandboxes": []})
+    daemon.routes[("PUT", "/v0/ssh-keys/web")] = (200, key)
+    daemon.routes[("GET", "/v0/ssh-keys")] = (200, {"ssh_keys": [key], "next": None})
+    daemon.routes[("POST", "/v0/ssh-host-keys/scan")] = (
+        200,
+        {"host_key": "ssh-ed25519 BBBB", "fingerprint": "SHA256:h"},
+    )
+    daemon.routes[("PUT", "/v0/ssh-keys/web/servers")] = (200, key)
+    daemon.routes[("PUT", "/v0/sandboxes/sb/ssh-keys/web")] = (200, {**SANDBOX, "ssh_keys": ["web"]})
+    daemon.routes[("DELETE", "/v0/sandboxes/sb/ssh-keys/web")] = (200, SANDBOX)
+
+    assert shard.ssh_keys.create("web").servers == ()
+    shard.ssh_keys.set("web", "PEM", force=True)
+    assert sent(daemon, "PUT", "/v0/ssh-keys/web") == {"private_key": "PEM", "force": True}
+    host_key = shard.ssh_keys.scan("web.example.com").host_key
+    allowed = shard.ssh_keys.allow("web", user="deploy", host="web.example.com", host_key=host_key)
+    assert [(each.user, each.host, each.port) for each in allowed.servers] == [("deploy", "web.example.com", 22)]
+    assert [each.sandboxes for each in shard.ssh_keys.list().ssh_keys] == [("agent",)]
+    assert shard.ssh_keys.grant("sb", "web").ssh_keys == ("web",)
+    assert shard.ssh_keys.ungrant("sb", "web").ssh_keys == ()

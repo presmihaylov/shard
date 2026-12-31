@@ -12,6 +12,7 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/services/network"
 	"github.com/presmihaylov/shard/services/sandboxstate"
+	"github.com/presmihaylov/shard/services/sshkey"
 )
 
 // Records is the part of the sandbox repository the compiler reads.
@@ -33,6 +34,12 @@ type Service struct {
 	gateway netip.Addr
 	local   network.Local
 	floor   network.Floor
+	keys    SSHKeys
+}
+
+// SSHKeys reads the servers a key is allowed on.
+type SSHKeys interface {
+	Get(name string) (models.SSHKey, error)
 }
 
 // New wires a compiler over the stores. A nil resolver resolves through the nameservers.
@@ -47,6 +54,13 @@ func New(policies *Store, records Records, gateway netip.Addr, nameservers []net
 // WithFloor opens to the proxy the private ranges the host opened, which a policy rule must still name.
 func (s *Service) WithFloor(floor network.Floor) *Service {
 	s.floor = floor
+
+	return s
+}
+
+// WithSSHKeys compiles the servers of each sandbox's ssh keys into its chain.
+func (s *Service) WithSSHKeys(keys SSHKeys) *Service {
+	s.keys = keys
 
 	return s
 }
@@ -129,6 +143,39 @@ func Fronted(sb models.Sandbox) bool {
 	return sb.Policy != "" || len(sb.Secrets) != 0 || len(sb.SandboxSecrets) != 0
 }
 
+// chained says the sandbox needs a chain of its own on the host.
+func chained(sb models.Sandbox) bool {
+	return Fronted(sb) || len(sb.SSHKeys) != 0
+}
+
+// sshTargets is every server of the sandbox's keys once; a key removed with --force has none.
+func (s *Service) sshTargets(sb models.Sandbox) ([]network.SSHTarget, error) {
+	if s.keys == nil {
+		return nil, nil
+	}
+	var targets []network.SSHTarget
+	for _, name := range sb.SSHKeys {
+		key, err := s.keys.Get(name)
+		if errors.Is(err, sshkey.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, server := range key.Servers {
+			target := network.SSHTarget{Host: server.Host, Port: server.Port}
+			if addr, err := netip.ParseAddr(server.Host); err == nil {
+				target.Host, target.Addr = "", addr
+			}
+			if !slices.Contains(targets, target) {
+				targets = append(targets, target)
+			}
+		}
+	}
+
+	return targets, nil
+}
+
 // Chains compiles one chain per fronted sandbox with an address, since a lease outlives a stop; a held sandbox's *network.HeldChains comes with every chain.
 // It asks no nameserver, so a start takes as long with a dead one, however many policies name a host.
 func (s *Service) Chains(ctx context.Context) ([]network.Chain, error) {
@@ -146,15 +193,19 @@ func (s *Service) Chains(ctx context.Context) ([]network.Chain, error) {
 	held := map[string]error{}
 	for _, sb := range sandboxes {
 		// A skip would leave a live sandbox no rule can match open, so the compile refuses it (SHARD-565).
-		if Fronted(sb) && sb.State.Live() && !sb.Address.IsValid() {
+		if chained(sb) && sb.State.Live() && !sb.Address.IsValid() {
 			return nil, fmt.Errorf("sandbox %s is %s with no address on record, so no egress rule can guard it", sb.ID, sb.State)
 		}
 		// A failed create is terminal and never runs, and its teardown may have given its address to another sandbox.
-		if !Fronted(sb) || !sb.Address.IsValid() || sb.State == models.StateFailed {
+		if !chained(sb) || !sb.Address.IsValid() || sb.State == models.StateFailed {
 			continue
 		}
 
-		chain := network.Chain{ID: sb.ID, Address: sb.Address.Addr(), Policy: sb.Policy != ""}
+		chain := network.Chain{ID: sb.ID, Address: sb.Address.Addr(), Policy: sb.Policy != "", SSHOnly: !Fronted(sb)}
+		chain.SSH, err = s.sshTargets(sb)
+		if err != nil {
+			held[sb.ID] = fmt.Errorf("read the servers of its ssh keys: %w", err)
+		}
 		if !chain.Policy {
 			chains = append(chains, chain)
 

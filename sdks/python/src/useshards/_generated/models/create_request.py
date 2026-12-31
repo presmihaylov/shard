@@ -30,6 +30,7 @@ class CreateRequest:
     secret_env: CreateRequestSecretEnv | Unset = UNSET
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
+    ssh_keys: list[str] | Unset = UNSET
     stop_grace_seconds: int | Unset = UNSET
     user: str | Unset = UNSET
     workdir: str | Unset = UNSET
@@ -80,6 +81,10 @@ class CreateRequest:
 
         snapshot = self.snapshot
 
+        ssh_keys: list[str] | Unset = UNSET
+        if not isinstance(self.ssh_keys, Unset):
+            ssh_keys = self.ssh_keys
+
         stop_grace_seconds = self.stop_grace_seconds
 
         user = self.user
@@ -109,6 +114,8 @@ class CreateRequest:
             field_dict["secrets"] = secrets
         if snapshot is not UNSET:
             field_dict["snapshot"] = snapshot
+        if ssh_keys is not UNSET:
+            field_dict["ssh_keys"] = ssh_keys
         if stop_grace_seconds is not UNSET:
             field_dict["stop_grace_seconds"] = stop_grace_seconds
         if user is not UNSET:
@@ -174,6 +181,8 @@ class CreateRequest:
 
         snapshot = d.pop("snapshot", UNSET)
 
+        ssh_keys = cast(list[str], d.pop("ssh_keys", UNSET))
+
         stop_grace_seconds = d.pop("stop_grace_seconds", UNSET)
 
         user = d.pop("user", UNSET)
@@ -191,6 +200,7 @@ class CreateRequest:
             secret_env=secret_env,
             secrets=secrets,
             snapshot=snapshot,
+            ssh_keys=ssh_keys,
             stop_grace_seconds=stop_grace_seconds,
             user=user,
             workdir=workdir,

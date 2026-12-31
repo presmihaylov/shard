@@ -91,6 +91,8 @@ The routes that follow a stream, such as an exec attach or a `logs` follow, upgr
 | `DELETE` | `/v0/sandboxes/{id}/secrets/{name}` | `secret:*` | [Take a secret off a sandbox](/docs/reference/api/sandboxes/#take-a-secret-off-a-sandbox) |
 | `PUT` | `/v0/sandboxes/{id}/policy` | `policy:*` | [Attach a policy to a sandbox](/docs/reference/api/sandboxes/#attach-a-policy-to-a-sandbox) |
 | `DELETE` | `/v0/sandboxes/{id}/policy` | `policy:*` | [Detach the policy of a sandbox](/docs/reference/api/sandboxes/#detach-the-policy-of-a-sandbox) |
+| `PUT` | `/v0/sandboxes/{id}/ssh-keys/{name}` | `secret:*` | [Let a sandbox log in with an ssh key](/docs/reference/api/sandboxes/#let-a-sandbox-log-in-with-an-ssh-key) |
+| `DELETE` | `/v0/sandboxes/{id}/ssh-keys/{name}` | `secret:*` | [Take an ssh key off a sandbox](/docs/reference/api/sandboxes/#take-an-ssh-key-off-a-sandbox) |
 
 **Files**
 
@@ -142,6 +144,19 @@ The routes that follow a stream, such as an exec attach or a `logs` follow, upgr
 | `GET` | `/v0/secrets` | `secret:*` | [List secrets, never their values](/docs/reference/api/secrets/#list-secrets-never-their-values) |
 | `PUT` | `/v0/secrets/{name}` | `secret:*` | [Create or rotate a secret](/docs/reference/api/secrets/#create-or-rotate-a-secret) |
 | `DELETE` | `/v0/secrets/{name}` | `secret:*` | [Remove a secret](/docs/reference/api/secrets/#remove-a-secret) |
+
+**SSH keys**
+
+| Method | Path | Scope | Description |
+| --- | --- | --- | --- |
+| `POST` | `/v0/ssh-host-keys/scan` | `secret:*` | [Ask a server for its host key](/docs/reference/api/ssh-keys/#ask-a-server-for-its-host-key) |
+| `GET` | `/v0/ssh-keys` | `secret:*` | [List ssh keys, never their private halves](/docs/reference/api/ssh-keys/#list-ssh-keys-never-their-private-halves) |
+| `GET` | `/v0/ssh-keys/{name}` | `secret:*` | [Read an ssh key, its servers and the sandboxes that hold it](/docs/reference/api/ssh-keys/#read-an-ssh-key-its-servers-and-the-sandboxes-that-hold-it) |
+| `POST` | `/v0/ssh-keys` | `secret:*` | [Make an ssh key on the host and answer its public half](/docs/reference/api/ssh-keys/#make-an-ssh-key-on-the-host-and-answer-its-public-half) |
+| `PUT` | `/v0/ssh-keys/{name}` | `secret:*` | [Store or replace an ssh key](/docs/reference/api/ssh-keys/#store-or-replace-an-ssh-key) |
+| `DELETE` | `/v0/ssh-keys/{name}` | `secret:*` | [Remove an ssh key](/docs/reference/api/ssh-keys/#remove-an-ssh-key) |
+| `PUT` | `/v0/ssh-keys/{name}/servers` | `secret:*` | [Log in to a server with an ssh key and allow it](/docs/reference/api/ssh-keys/#log-in-to-a-server-with-an-ssh-key-and-allow-it) |
+| `DELETE` | `/v0/ssh-keys/{name}/servers` | `secret:*` | [Take a server off an ssh key](/docs/reference/api/ssh-keys/#take-a-server-off-an-ssh-key) |
 
 **Meta**
 

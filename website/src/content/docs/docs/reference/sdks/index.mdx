@@ -190,6 +190,21 @@ Replace `https://shard.example.com` with your server URL and `your-api-key` with
 | [`shard.sandboxSecrets.list` / `sandbox_secrets.list`](/docs/reference/sdks/secrets/#shardsandboxsecretslist--sandbox_secretslist) | list the secrets of one sandbox without their values |
 | [`shard.sandboxSecrets.remove` / `sandbox_secrets.remove`](/docs/reference/sdks/secrets/#shardsandboxsecretsremove--sandbox_secretsremove) | remove a secret from one sandbox |
 
+**SSH keys**
+
+| Method | Description |
+| --- | --- |
+| [`shard.sshKeys.create` / `ssh_keys.create`](/docs/reference/sdks/ssh-keys/#shardsshkeyscreate--ssh_keyscreate) | make a key on the host |
+| [`shard.sshKeys.set` / `ssh_keys.set`](/docs/reference/sdks/ssh-keys/#shardsshkeysset--ssh_keysset) | store a private key you have, or replace one |
+| [`shard.sshKeys.get` / `ssh_keys.get`](/docs/reference/sdks/ssh-keys/#shardsshkeysget--ssh_keysget) | read a key, its servers and the sandboxes that hold it |
+| [`shard.sshKeys.list` / `ssh_keys.list`](/docs/reference/sdks/ssh-keys/#shardsshkeyslist--ssh_keyslist) | list keys without their private halves |
+| [`shard.sshKeys.scan` / `ssh_keys.scan`](/docs/reference/sdks/ssh-keys/#shardsshkeysscan--ssh_keysscan) | ask a server for its host key |
+| [`shard.sshKeys.allow` / `ssh_keys.allow`](/docs/reference/sdks/ssh-keys/#shardsshkeysallow--ssh_keysallow) | log in to a server with a key, and allow it when that works |
+| [`shard.sshKeys.disallow` / `ssh_keys.disallow`](/docs/reference/sdks/ssh-keys/#shardsshkeysdisallow--ssh_keysdisallow) | take a server off a key |
+| [`shard.sshKeys.grant` / `ssh_keys.grant`](/docs/reference/sdks/ssh-keys/#shardsshkeysgrant--ssh_keysgrant) | let a sandbox log in with a key |
+| [`shard.sshKeys.ungrant` / `ssh_keys.ungrant`](/docs/reference/sdks/ssh-keys/#shardsshkeysungrant--ssh_keysungrant) | take a key off a sandbox |
+| [`shard.sshKeys.remove` / `ssh_keys.remove`](/docs/reference/sdks/ssh-keys/#shardsshkeysremove--ssh_keysremove) | delete a key |
+
 **Network policies**
 
 | Method | Description |

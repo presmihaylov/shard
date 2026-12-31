@@ -38,7 +38,7 @@ func TestEveryReapplyRechecksWhatTheProxyForwards(t *testing.T) {
 	if err := wrapped.Reapply(t.Context(), "sb"); err != nil {
 		t.Fatal(err)
 	}
-	d.serveProxy(func(context.Context) { net.calls = append(net.calls, "recheck") })
+	d.serveProxy("proxy", func(context.Context) { net.calls = append(net.calls, "recheck") })
 	if err := wrapped.Reapply(t.Context(), "sb"); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestEveryReapplyRechecksWhatTheProxyForwards(t *testing.T) {
 	if err := wrapped.ReapplyAll(t.Context()); !errors.Is(err, net.err) {
 		t.Fatalf("ReapplyAll = %v, want the network's error", err)
 	}
-	d.serveProxy(nil)
+	d.serveProxy("proxy", nil)
 	_ = wrapped.ReapplyAll(t.Context())
 
 	want := []string{"reapply sb", "reapply sb", "recheck", "reapply all", "recheck", "reapply all"}

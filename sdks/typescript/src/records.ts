@@ -97,6 +97,8 @@ export interface SandboxInfo {
   secretEnv: Record<string, string>;
   /** The names of the secrets the sandbox owns; sandboxSecrets.list has their placeholders. */
   sandboxSecrets: string[];
+  /** The names of the ssh keys the sandbox logs in with. */
+  sshKeys: string[];
   policy: string | null;
   /** The host ports the sandbox forwards, whether or not they listen now. */
   ports: PortForward[];
@@ -157,6 +159,31 @@ export interface Policy {
 export type DNSMode = "open" | "closed";
 
 const dnsModes: readonly DNSMode[] = ["open", "closed"];
+
+/** SSHServer is one user on one server a key logs in to, and the key the server must prove it holds. */
+export interface SSHServer {
+  user: string;
+  host: string;
+  port: number;
+  hostKey: string;
+}
+
+/** SSHKeyInfo is an ssh key without its private half. */
+export interface SSHKeyInfo {
+  name: string;
+  publicKey: string;
+  fingerprint: string;
+  servers: SSHServer[];
+  /** The names of the sandboxes that hold the key. */
+  sandboxes: string[];
+  updatedAt: Date;
+}
+
+/** SSHHostKey is what a server proved itself with. */
+export interface SSHHostKey {
+  hostKey: string;
+  fingerprint: string;
+}
 
 /** SecretInfo is a secret as the daemon lists it, which never holds its value. */
 export interface SecretInfo {
@@ -259,6 +286,7 @@ export function sandboxInfo(value: unknown): SandboxInfo {
     secrets: fields.strings("secrets"),
     secretEnv: fields.stringMap("secret_env"),
     sandboxSecrets: fields.strings("sandbox_secrets"),
+    sshKeys: fields.strings("ssh_keys"),
     policy: fields.optionalString("policy"),
     ports: fields.list("ports").map(portForward),
     // A daemon from before the setting leaves it out, and gives every stop 30 seconds.
@@ -293,6 +321,25 @@ export function secretInfo(value: unknown): SecretInfo {
     placeholder: fields.string("placeholder"),
     updatedAt: fields.date("updated_at"),
   };
+}
+
+export function sshKeyInfo(value: unknown): SSHKeyInfo {
+  const fields = Fields.of(value, "an ssh key");
+
+  return {
+    name: fields.string("name"),
+    publicKey: fields.string("public_key"),
+    fingerprint: fields.string("fingerprint"),
+    servers: fields.list("servers").map((each) => ({ user: each.string("user"), host: each.string("host"), port: each.int("port"), hostKey: each.string("host_key") })),
+    sandboxes: fields.strings("sandboxes"),
+    updatedAt: fields.date("updated_at"),
+  };
+}
+
+export function sshHostKey(value: unknown): SSHHostKey {
+  const fields = Fields.of(value, "an ssh host key");
+
+  return { hostKey: fields.string("host_key"), fingerprint: fields.string("fingerprint") };
 }
 
 const owners = ["sandbox", "host"] as const;

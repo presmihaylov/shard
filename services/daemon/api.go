@@ -173,8 +173,8 @@ func Run(ctx context.Context, cfg Config) error {
 	life := &lifecycle{deps: d, base: ctx}
 	self := process{deps: d, startedAt: time.Now().UTC().Truncate(time.Second)}
 
-	proxyUp, dnsUp, firewallUp := newGate(), newGate(), newGate()
-	tasks := []Task{apiTask{deps: d, lifecycle: life, process: self}, proxyTask{deps: d, up: proxyUp}, dnsTask{deps: d, up: dnsUp}, egressLogTailer{deps: d}, heldLogRotation{deps: d}, diskTrim{deps: d, interval: diskTrimInterval}, liveness{deps: d, lifecycle: life, interval: livenessInterval}, hostFirewall{deps: d, interval: firewallInterval, up: firewallUp}, processTick{deps: d, lifecycle: life, interval: processInterval}, hostPorts{deps: d, lifecycle: life, interval: portsInterval}, autostart{deps: d, lifecycle: life, after: []*gate{proxyUp, dnsUp, firewallUp}, wait: autostartWait}}
+	proxyUp, dnsUp, sshUp, firewallUp := newGate(), newGate(), newGate(), newGate()
+	tasks := []Task{apiTask{deps: d, lifecycle: life, process: self}, proxyTask{deps: d, up: proxyUp}, dnsTask{deps: d, up: dnsUp}, sshTask{deps: d, up: sshUp}, egressLogTailer{deps: d}, heldLogRotation{deps: d}, diskTrim{deps: d, interval: diskTrimInterval}, liveness{deps: d, lifecycle: life, interval: livenessInterval}, hostFirewall{deps: d, interval: firewallInterval, up: firewallUp}, processTick{deps: d, lifecycle: life, interval: processInterval}, hostPorts{deps: d, lifecycle: life, interval: portsInterval}, autostart{deps: d, lifecycle: life, after: []*gate{proxyUp, dnsUp, sshUp, firewallUp}, wait: autostartWait}}
 	dmn := New(cfg.Root, cfg.Out, append(tasks, extra...)...)
 	// vz has no bridge, and a daemon that is not root cannot write the host's netfilter, so neither has the table to share.
 	ownsHost := cfg.Provider != vzvm.Name && os.Geteuid() == 0
@@ -560,6 +560,24 @@ func (l *lifecycle) GrantSecret(ctx context.Context, ref, name string, req sandb
 	}
 
 	return svc.GrantSecret(ctx, ref, name, req)
+}
+
+func (l *lifecycle) GrantSSHKey(ctx context.Context, ref, name string) (models.Sandbox, error) {
+	svc, err := l.service()
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+
+	return svc.GrantSSHKey(ctx, ref, name)
+}
+
+func (l *lifecycle) UngrantSSHKey(ctx context.Context, ref, name string) (models.Sandbox, error) {
+	svc, err := l.service()
+	if err != nil {
+		return models.Sandbox{}, err
+	}
+
+	return svc.UngrantSSHKey(ctx, ref, name)
 }
 
 func (l *lifecycle) UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error) {
@@ -1080,8 +1098,8 @@ func (t proxyTask) Run(ctx context.Context) error {
 
 	logger.Printf("proxy listening on %s, plain %d and tls %d", hostNet.Gateway(), proxy.PlainPort, proxy.TLSPort)
 	t.up.open()
-	t.deps.serveProxy(server.Recheck)
-	defer t.deps.serveProxy(nil)
+	t.deps.serveProxy(t.Name(), server.Recheck)
+	defer t.deps.serveProxy(t.Name(), nil)
 
 	return server.Serve(ctx, plain, secure)
 }

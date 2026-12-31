@@ -3,7 +3,7 @@ import { plainWarning, resolve, type ShardOptions } from "./config.js";
 import type { components } from "./generated/schema.js";
 import { listed } from "./pages.js";
 import * as records from "./records.js";
-import type { Capabilities, Policy, PolicyRule, Port, SandboxInfo, SandboxSecretInfo, SecretInfo, Snapshot, Version } from "./records.js";
+import type { Capabilities, Policy, PolicyRule, Port, SandboxInfo, SandboxSecretInfo, SecretInfo, Snapshot, SSHHostKey, SSHKeyInfo, Version } from "./records.js";
 import { Sandbox, refresh } from "./sandbox.js";
 import { Transport } from "./transport.js";
 import * as wire from "./wire.js";
@@ -23,6 +23,19 @@ export interface SecretList {
   warnings: string[];
 }
 
+export interface SSHKeyList {
+  sshKeys: SSHKeyInfo[];
+  warnings: string[];
+}
+
+/** SSHServerRef is one user on one server; port is 22 when left out. */
+export interface SSHServerRef {
+  user: string;
+  /** A host name or an IPv4 address, spelled the way the sandbox dials it. */
+  host: string;
+  port?: number;
+}
+
 /** CreateOptions make a sandbox from an image or a snapshot, exactly one of them. */
 export interface CreateOptions {
   image?: string;
@@ -40,6 +53,8 @@ export interface CreateOptions {
   secretEnv?: Record<string, string>;
   /** Secrets the sandbox owns, values and all; they go when the sandbox is removed. */
   sandboxSecrets?: SandboxSecretSpec[];
+  /** The names of the ssh keys the sandbox logs in to servers with; it never gets a private key. */
+  sshKeys?: string[];
   policy?: string;
   /** The memory bound; left out, a snapshot's own bound, or else 512 MiB on firecracker and vz and none on gvisor, runc and sysbox. */
   memoryMiB?: number;
@@ -97,6 +112,7 @@ export class Shard {
   readonly policies: Policies;
   readonly secrets: Secrets;
   readonly sandboxSecrets: SandboxSecrets;
+  readonly sshKeys: SSHKeys;
   readonly snapshots: Snapshots;
   private readonly transport: Transport;
 
@@ -110,6 +126,7 @@ export class Shard {
     this.policies = new Policies(this.transport);
     this.secrets = new Secrets(this.transport);
     this.sandboxSecrets = new SandboxSecrets(this.transport);
+    this.sshKeys = new SSHKeys(this.transport);
     this.snapshots = new Snapshots(this.transport);
   }
 
@@ -262,6 +279,70 @@ export class SandboxSecrets {
   }
 }
 
+/** SSHKeys are the ssh keys sandboxes log in to servers with; no call answers with a private key. */
+export class SSHKeys {
+  constructor(private readonly transport: Transport) {}
+
+  /** create makes a key on the host. Put its publicKey on the servers, then allow each one. */
+  async create(name: string): Promise<SSHKeyInfo> {
+    return records.sshKeyInfo((await this.transport.api.POST("/v0/ssh-keys", { body: { name } })).data);
+  }
+
+  /** set stores a private key you have, or replaces one once every server it is allowed on takes the new key; force skips that check. */
+  async set(name: string, privateKey: string, options: { force?: boolean } = {}): Promise<SSHKeyInfo> {
+    const body = { private_key: privateKey, force: options.force || undefined };
+    const { data } = await this.transport.api.PUT("/v0/ssh-keys/{name}", { params: { path: { name } }, body });
+
+    return records.sshKeyInfo(data);
+  }
+
+  async get(name: string): Promise<SSHKeyInfo> {
+    return records.sshKeyInfo((await this.transport.api.GET("/v0/ssh-keys/{name}", { params: { path: { name } } })).data);
+  }
+
+  async list(): Promise<SSHKeyList> {
+    const { rows, warnings } = await listed("/v0/ssh-keys", "ssh_keys", (cursor) => this.transport.api.GET("/v0/ssh-keys", { params: { query: { cursor } } }));
+
+    return { sshKeys: rows.map(records.sshKeyInfo), warnings };
+  }
+
+  /** remove deletes a key no sandbox holds; force deletes it anyway and ends the connections made with it. */
+  async remove(name: string, options: { force?: boolean } = {}): Promise<void> {
+    await this.transport.api.DELETE("/v0/ssh-keys/{name}", { params: { path: { name }, query: { force: options.force || undefined } } });
+  }
+
+  /** scan asks a server for its host key. Check that it is the right server before you pass the key to allow. */
+  async scan(host: string, port?: number): Promise<SSHHostKey> {
+    return records.sshHostKey((await this.transport.api.POST("/v0/ssh-host-keys/scan", { body: { host, port } })).data);
+  }
+
+  /** allow logs in to the server and stores it only when that works; hostKey is the server's public key or its SHA256: fingerprint. */
+  async allow(name: string, server: SSHServerRef, hostKey: string): Promise<SSHKeyInfo> {
+    const { user, host, port } = server;
+    const { data } = await this.transport.api.PUT("/v0/ssh-keys/{name}/servers", { params: { path: { name } }, body: { user, host, port, host_key: hostKey } });
+
+    return records.sshKeyInfo(data);
+  }
+
+  /** disallow takes the server off the key and ends the connections open to it. */
+  async disallow(name: string, server: SSHServerRef): Promise<SSHKeyInfo> {
+    const { user, host, port } = server;
+    const { data } = await this.transport.api.DELETE("/v0/ssh-keys/{name}/servers", { params: { path: { name } }, body: { user, host, port } });
+
+    return records.sshKeyInfo(data);
+  }
+
+  /** grant lets the sandbox log in with the key at once, running or not. */
+  grant(sandbox: SandboxRef, name: string): Promise<SandboxInfo> {
+    return changed(sandbox, (id) => this.transport.api.PUT("/v0/sandboxes/{id}/ssh-keys/{name}", { params: { path: { id, name } } }));
+  }
+
+  /** ungrant takes the key off the sandbox and ends the connections it made with it. */
+  ungrant(sandbox: SandboxRef, name: string): Promise<SandboxInfo> {
+    return changed(sandbox, (id) => this.transport.api.DELETE("/v0/sandboxes/{id}/ssh-keys/{name}", { params: { path: { id, name } } }));
+  }
+}
+
 function sandboxSecretBody(options: SandboxSecretOptions): components["schemas"]["SandboxSecretRequest"] {
   const { value, destinations, placeholder, env, noEnv } = options;
 
@@ -298,7 +379,7 @@ export class Snapshots {
 }
 
 function createBody(options: CreateOptions): CreateRequest {
-  const { image, snapshot, name, env, workdir, user, secrets, secretEnv, sandboxSecrets, policy, memoryMiB, vcpus, diskMiB, ports, swapMiB, stopGraceSeconds } = options;
+  const { image, snapshot, name, env, workdir, user, secrets, secretEnv, sandboxSecrets, sshKeys, policy, memoryMiB, vcpus, diskMiB, ports, swapMiB, stopGraceSeconds } = options;
   if ((image === undefined) === (snapshot === undefined)) {
     throw new TypeError("a sandbox is made from an image or a snapshot, exactly one of them");
   }
@@ -313,6 +394,7 @@ function createBody(options: CreateOptions): CreateRequest {
     secrets: secrets?.length ? [...secrets] : undefined,
     secret_env: secretEnv && Object.keys(secretEnv).length ? { ...secretEnv } : undefined,
     sandbox_secrets: sandboxSecrets?.length ? sandboxSecrets.map((spec) => ({ name: spec.name, ...sandboxSecretBody(spec) })) : undefined,
+    ssh_keys: sshKeys?.length ? [...sshKeys] : undefined,
     policy: policy || undefined,
     resources: { memory_mib: memoryMiB, vcpus: vcpus ?? 0, disk_mib: diskMiB ?? 0, swap_mib: swapMiB },
     ports: ports?.length ? ports.map((each) => ({ host_port: each.hostPort, guest_port: each.guestPort, public: each.public || undefined })) : undefined,

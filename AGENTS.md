@@ -77,6 +77,7 @@ pkg/netns/                 netns, veth, bridge, NAT rules
 pkg/conntrack/             the kernel's connection tracking table, over netlink
 pkg/store/                 atomic file write, the daemon singleton lock
 pkg/proxy/                 intercepting HTTP and TLS proxy
+pkg/sshproxy/              the ssh server and client that log in for a sandbox and relay its session
 pkg/reflink/               one clone by reference, and whether a directory's filesystem does it
 pkg/xfs/                   mkfs.xfs, the loop mount and the fstab line of one image
 pkg/size/                  the size a flag takes, read and written in whole MiB
@@ -91,6 +92,7 @@ services/sandboxstate/     the sandbox record repository
 services/broker/           the proxy director: judge a request, put the secret value in
 services/egress/           compile and apply policy
 services/secret/           grants and destination binding
+services/sshkey/           the stored ssh keys and the servers each one may log in to
 services/datadir/          the root on a reflink filesystem: probe, provision the image, or refuse
 services/daemon/           shard daemon: the wiring of every layer, and the background work
 services/api/              the REST handlers the daemon serves over its unix socket
@@ -111,6 +113,7 @@ packaging/launchd/         the LaunchDaemon for the native Mac daemon
 packaging/kernel/          the guest kernel build: pinned image, config per arch, release tag helper
 services/kernel/           the guest kernel fetch: release URL, checksum, the dev override
 third_party/vz/            Code-Hex/vz as upstream wrote it, bar the patches its UPSTREAM file names
+third_party/crypto/        golang.org/x/crypto, kept the same way
 sdks/typescript/           useshards, the TypeScript SDK over the daemon's API
 sdks/python/               the useshards Python SDK: an async client, and the sync one generated from it
 sdks/suite/                the check names every SDK's live suite runs, so the SDKs stay alike

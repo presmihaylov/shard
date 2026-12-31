@@ -1,0 +1,224 @@
+---
+title: SSH keys
+description: The routes that store ssh keys and the servers each one logs in to, and never answer a private key.
+sidebar:
+  order: 8
+---
+
+{/* make openapi writes this part from the routes. Edit the routes, not this part. */}
+
+Each route answers an error with the [Error](/docs/reference/api/#error) body, unless its responses say otherwise.
+
+## Ask a server for its host key
+
+`POST /v0/ssh-host-keys/scan` · scope `secret:*`
+
+**Request body**
+
+[SSHHostRequest](#sshhostrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SSHHostKey](#sshhostkey) as `application/json` |
+
+## List ssh keys, never their private halves
+
+`GET /v0/ssh-keys` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `limit` | query | integer (int64) | no | The most items on a page; absent returns the whole list. At least 1. |
+| `cursor` | query | string | no | The next value of the previous page; this page starts after it. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SshKeysResponse](#sshkeysresponse) as `application/json` |
+
+## Read an ssh key, its servers and the sandboxes that hold it
+
+`GET /v0/ssh-keys/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The ssh key name. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SSHKeyView](#sshkeyview) as `application/json` |
+
+## Make an ssh key on the host and answer its public half
+
+`POST /v0/ssh-keys` · scope `secret:*`
+
+**Request body**
+
+[CreateSSHKeyRequest](#createsshkeyrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 201 | [SSHKeyView](#sshkeyview) as `application/json` |
+
+## Store or replace an ssh key
+
+`PUT /v0/ssh-keys/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The ssh key name. |
+
+**Request body**
+
+[SSHKeyRequest](#sshkeyrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SSHKeyView](#sshkeyview) as `application/json` |
+
+## Remove an ssh key
+
+`DELETE /v0/ssh-keys/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The ssh key name. |
+| `force` | query | boolean | no | Remove the key even when a sandbox still holds it, and end the connections made with it. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 204 | none |
+
+## Log in to a server with an ssh key and allow it
+
+`PUT /v0/ssh-keys/{name}/servers` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The ssh key name. |
+
+**Request body**
+
+[SSHServerRequest](#sshserverrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SSHKeyView](#sshkeyview) as `application/json` |
+
+## Take a server off an ssh key
+
+`DELETE /v0/ssh-keys/{name}/servers` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The ssh key name. |
+
+**Request body**
+
+[SSHLogin](#sshlogin) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [SSHKeyView](#sshkeyview) as `application/json` |
+
+## Objects
+
+### CreateSSHKeyRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | At least 1 character. |
+
+### SSHHostKey
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `fingerprint` | string | yes |  |
+| `host_key` | string | yes | The server's public key. Pass it on when you allow the server, once you know it is the right one. |
+
+### SSHHostRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `host` | string | yes | A host name or an IPv4 address. At least 1 character. |
+| `port` | integer (int64) | no | Absent or 0 is 22. From 0 to 65535. |
+
+### SSHKeyRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `force` | boolean | no | Replace the key even when a server it is allowed on does not accept the new one. |
+| `private_key` | string | yes | The private key file whole, from its BEGIN line to its END line. A key with a passphrase is refused. At least 1 character. |
+
+### SSHKeyView
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `fingerprint` | string | yes |
+| `name` | string | yes |
+| `public_key` | string | yes |
+| `sandboxes` | array of string | yes |
+| `servers` | array of [SSHServer](#sshserver) | yes |
+| `updated_at` | string (date-time) | yes |
+
+### SSHLogin
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `host` | string | yes | A host name or an IPv4 address, spelled the way the sandbox will dial it. At least 1 character. |
+| `port` | integer (int64) | no | Absent or 0 is 22. 80 and 443 are for web traffic and are refused. From 0 to 65535. |
+| `user` | string | yes | At least 1 character. |
+
+### SSHServer
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `host` | string | yes |
+| `host_key` | string | yes |
+| `port` | integer (int64) | yes |
+| `user` | string | yes |
+
+### SSHServerRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `host` | string | yes | A host name or an IPv4 address, spelled the way the sandbox will dial it. At least 1 character. |
+| `host_key` | string | yes | The server's public key, as POST /v0/ssh-host-keys/scan answers it, or its fingerprint, SHA256:... Any other key the server presents is refused. At least 1 character. |
+| `port` | integer (int64) | no | Absent or 0 is 22. 80 and 443 are for web traffic and are refused. From 0 to 65535. |
+| `user` | string | yes | At least 1 character. |
+
+### SshKeysResponse
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `next` | string or null | yes |
+| `ssh_keys` | array of [SSHKeyView](#sshkeyview) | yes |
+| `warnings` | array of string | no |
+
+{/* make openapi writes everything above this line. Write by hand below it. */}

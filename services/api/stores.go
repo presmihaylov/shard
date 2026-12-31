@@ -21,6 +21,14 @@ type Stores interface {
 	SetSecret(name string, req sandbox.SecretRequest) (secret.Secret, error)
 	Secrets() ([]secret.Secret, error)
 	RemoveSecret(name string, force bool) error
+	SSHKeys() ([]sandbox.SSHKeyView, error)
+	SSHKey(name string) (sandbox.SSHKeyView, error)
+	CreateSSHKey(name string) (sandbox.SSHKeyView, error)
+	SetSSHKey(ctx context.Context, name string, req sandbox.SSHKeyRequest) (sandbox.SSHKeyView, error)
+	RemoveSSHKey(ctx context.Context, name string, force bool) error
+	AllowSSHServer(ctx context.Context, name string, req sandbox.SSHServerRequest) (sandbox.SSHKeyView, error)
+	DisallowSSHServer(ctx context.Context, name string, req sandbox.SSHLogin) (sandbox.SSHKeyView, error)
+	ScanSSHHost(ctx context.Context, req sandbox.SSHHostRequest) (sandbox.SSHHostKey, error)
 	PullImage(ctx context.Context, ref string) (image.Image, error)
 	LoadImage(ctx context.Context, src io.Reader, tag string) ([]image.Image, error)
 	Images() ([]image.Image, error)

@@ -145,6 +145,13 @@
             "description": "The snapshot id or name to create from. A create names exactly one of image and snapshot.",
             "type": "string"
           },
+          "ssh_keys": {
+            "description": "The names of stored ssh keys the sandbox logs in with. The sandbox never gets the private key.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "stop_grace_seconds": {
             "description": "How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once.",
             "format": "int64",
@@ -161,6 +168,19 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "CreateSSHKeyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
         "type": "object"
       },
       "CreateTokenRequest": {
@@ -374,7 +394,8 @@
             "enum": [
               "proxy",
               "host",
-              "dns"
+              "dns",
+              "ssh"
             ],
             "type": "string"
           },
@@ -878,6 +899,13 @@
           },
           "snapshot": {
             "type": "string"
+          },
+          "ssh_keys": {
+            "description": "The ssh keys the sandbox logs in with, by name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "started_at": {
             "format": "date-time",
@@ -1543,6 +1571,184 @@
         ],
         "type": "object"
       },
+      "SSHHostKey": {
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "host_key": {
+            "description": "The server's public key. Pass it on when you allow the server, once you know it is the right one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_key",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "SSHHostRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "description": "A host name or an IPv4 address.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "port": {
+            "description": "Absent or 0 is 22.",
+            "format": "int64",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "host"
+        ],
+        "type": "object"
+      },
+      "SSHKeyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "description": "Replace the key even when a server it is allowed on does not accept the new one.",
+            "type": "boolean"
+          },
+          "private_key": {
+            "description": "The private key file whole, from its BEGIN line to its END line. A key with a passphrase is refused.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "private_key"
+        ],
+        "type": "object"
+      },
+      "SSHKeyView": {
+        "additionalProperties": false,
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "sandboxes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/SSHServer"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sandboxes",
+          "name",
+          "public_key",
+          "fingerprint",
+          "servers",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SSHLogin": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "description": "A host name or an IPv4 address, spelled the way the sandbox will dial it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "port": {
+            "description": "Absent or 0 is 22. 80 and 443 are for web traffic and are refused.",
+            "format": "int64",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "user",
+          "host"
+        ],
+        "type": "object"
+      },
+      "SSHServer": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "host_key": {
+            "type": "string"
+          },
+          "port": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user",
+          "host",
+          "port",
+          "host_key"
+        ],
+        "type": "object"
+      },
+      "SSHServerRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "description": "A host name or an IPv4 address, spelled the way the sandbox will dial it.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "host_key": {
+            "description": "The server's public key, as POST /v0/ssh-host-keys/scan answers it, or its fingerprint, SHA256:... Any other key the server presents is refused.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "port": {
+            "description": "Absent or 0 is 22. 80 and 443 are for web traffic and are refused.",
+            "format": "int64",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_key",
+          "user",
+          "host"
+        ],
+        "type": "object"
+      },
       "Sandbox": {
         "additionalProperties": false,
         "properties": {
@@ -1617,6 +1823,13 @@
           },
           "snapshot": {
             "type": "string"
+          },
+          "ssh_keys": {
+            "description": "The ssh keys the sandbox logs in with, by name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "started_at": {
             "format": "date-time",
@@ -2011,6 +2224,34 @@
         },
         "required": [
           "snapshots",
+          "next"
+        ],
+        "type": "object"
+      },
+      "SshKeysResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ssh_keys": {
+            "items": {
+              "$ref": "#/components/schemas/SSHKeyView"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ssh_keys",
           "next"
         ],
         "type": "object"
@@ -2424,7 +2665,7 @@
         "x-shard-scope": "sandbox:read"
       },
       "post": {
-        "description": "A create that names secrets or sets sandbox_secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.",
+        "description": "A create that names secrets or ssh keys, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.",
         "operationId": "create-sandbox",
         "parameters": [
           {
@@ -4683,6 +4924,114 @@
         "x-shard-scope": "ssh"
       }
     },
+    "/v0/sandboxes/{id}/ssh-keys/{name}": {
+      "delete": {
+        "operationId": "ungrant-ssh-key",
+        "parameters": [
+          {
+            "description": "The sandbox id or name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The sandbox id or name.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ssh key name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The ssh key name.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Take an ssh key off a sandbox",
+        "tags": [
+          "sandboxes"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "put": {
+        "operationId": "grant-ssh-key",
+        "parameters": [
+          {
+            "description": "The sandbox id or name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The sandbox id or name.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ssh key name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The ssh key name.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Let a sandbox log in with an ssh key",
+        "tags": [
+          "sandboxes"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      }
+    },
     "/v0/sandboxes/{id}/start": {
       "post": {
         "operationId": "start-sandbox",
@@ -5150,6 +5499,399 @@
         ],
         "x-shard-sandbox-token": "",
         "x-shard-scope": "sandbox:read"
+      }
+    },
+    "/v0/ssh-host-keys/scan": {
+      "post": {
+        "operationId": "scan-ssh-host-key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SSHHostRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHHostKey"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Ask a server for its host key",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      }
+    },
+    "/v0/ssh-keys": {
+      "get": {
+        "operationId": "list-ssh-keys",
+        "parameters": [
+          {
+            "description": "The most items on a page; absent returns the whole list.",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "The most items on a page; absent returns the whole list.",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The next value of the previous page; this page starts after it.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "The next value of the previous page; this page starts after it.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SshKeysResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List ssh keys, never their private halves",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "post": {
+        "operationId": "create-ssh-key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSSHKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHKeyView"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Make an ssh key on the host and answer its public half",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      }
+    },
+    "/v0/ssh-keys/{name}": {
+      "delete": {
+        "operationId": "remove-ssh-key",
+        "parameters": [
+          {
+            "description": "The ssh key name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The ssh key name.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Remove the key even when a sandbox still holds it, and end the connections made with it.",
+            "explode": false,
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "description": "Remove the key even when a sandbox still holds it, and end the connections made with it.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove an ssh key",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "get": {
+        "operationId": "get-ssh-key",
+        "parameters": [
+          {
+            "description": "The ssh key name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The ssh key name.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHKeyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read an ssh key, its servers and the sandboxes that hold it",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "put": {
+        "operationId": "put-ssh-key",
+        "parameters": [
+          {
+            "description": "The ssh key name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The ssh key name.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SSHKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHKeyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Store or replace an ssh key",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      }
+    },
+    "/v0/ssh-keys/{name}/servers": {
+      "delete": {
+        "operationId": "disallow-ssh-server",
+        "parameters": [
+          {
+            "description": "The ssh key name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The ssh key name.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SSHLogin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHKeyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Take a server off an ssh key",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "put": {
+        "operationId": "allow-ssh-server",
+        "parameters": [
+          {
+            "description": "The ssh key name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The ssh key name.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SSHServerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSHKeyView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Log in to a server with an ssh key and allow it",
+        "tags": [
+          "ssh keys"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
       }
     },
     "/v0/tokens": {

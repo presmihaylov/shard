@@ -1,0 +1,88 @@
+---
+title: Let a sandbox log in to servers with an ssh key it cannot read
+description: Keep the private key on the host, choose the servers it works on, and let plain ssh, scp, rsync and git in the sandbox use it.
+sidebar:
+  label: SSH keys
+  order: 8
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+You'll let a sandbox log in to a server as `deploy`. The private key stays on the host. When the sandbox runs `ssh`, shard logs in for it and passes the session through.
+
+You need a shard server, a client, and a server you can add a public key to.
+
+```sh
+# Make a key. It prints the public half.
+shard ssh-key create web
+
+# Add that line to ~/.ssh/authorized_keys of deploy on the server, then allow the server.
+# It shows the server's fingerprint, asks if it is the right server, and logs in once to check.
+shard ssh-key allow web deploy@web-1.example.com
+
+# Create a sandbox that holds the key.
+shard create --name agent --ssh-key web buildpack-deps:trixie-scm
+
+# Log in from the sandbox, with no key and no setup in it.
+shard exec agent ssh deploy@web-1.example.com uptime
+```
+
+The image needs an ssh client. To use a private key you have already, run `shard ssh-key set web < ~/.ssh/web` in place of `create`. It must have no passphrase.
+
+<Aside type="caution">
+The sandbox can do on the server whatever that user can do there, including read its files and add keys of its own. Give the key a user with only the rights it needs.
+</Aside>
+
+## Allow a server
+
+A key works only for the user, host and port you allow. `shard ssh-key allow` stores a server only after a login with the key worked, so an entry that exists has worked at least once.
+
+- **Port.** Write it after the host, as in `deploy@web-1.example.com:2222`. It is 22 when you leave it out. Ports 80 and 443 are refused.
+- **Host key.** In a script, pass `--host-key` with the server's public key or its `SHA256:` fingerprint. Without it, the command asks at the terminal.
+- **More servers.** Run `allow` again. One key can have many servers.
+- **Private addresses.** The daemon refuses them unless `--egress-allow-private` lists them.
+
+In the sandbox, use the same host name you allowed. shard learns which address a name has when the sandbox looks it up, so a login to the bare address may find no key.
+
+## Change what a sandbox can reach
+
+Each of these takes effect at once, on running sandboxes too:
+
+| Command | Effect |
+| --- | --- |
+| `shard ssh-key grant agent web` | The sandbox can log in with the key |
+| `shard ssh-key ungrant agent web` | It no longer can, and its open sessions end |
+| `shard ssh-key disallow web deploy@web-1.example.com` | No sandbox can log in there with the key, and open sessions end |
+| `shard ssh-key set web < new-key` | New logins use the new key, once it works on every allowed server |
+| `shard ssh-key remove web` | Deletes the key, when no sandbox holds it |
+
+A fork copies the keys of its sandbox. A snapshot carries none.
+
+## Know what works
+
+Commands, terminals, `scp`, `sftp`, `rsync`, `git`, `-L` forwards and `-W` jumps work. These are refused:
+
+- `-R`, which would open a port on the server back into the sandbox
+- `-A`, which would lend the server a login agent
+- X11 forwarding
+
+A server you did not allow gets a direct connection, so the sandbox can still use a key of its own there.
+
+One sandbox can hold 64 connections, and 64 sessions and forwards over all of them. It can start 64 logins at once, then one a second. Past a limit, `ssh` fails and says so.
+
+## Use it with a network policy
+
+A policy must allow the server too, on its ssh port:
+
+```sh
+shard policy create --allow "web-1.example.com tcp:22" web-only
+```
+
+`shard policy logs agent` lists each login decision with the source `ssh`.
+
+## If a login fails
+
+- **`Permission denied (publickey)`:** the line above it says why, for example that the key is not allowed for that user.
+- **The server closed the connection before the login:** many servers limit how many logins they take at once, or block an address for a short while after failed ones. Every sandbox on a host logs in from the same address, so they share that limit. Wait a minute and try again.
+
+See the [command reference](/docs/reference/cli/ssh-keys/) and the [SDK methods](/docs/reference/sdks/ssh-keys/).

@@ -42,6 +42,7 @@ class Sandbox:
     secret_env: SandboxSecretEnv | Unset = UNSET
     secrets: list[str] | Unset = UNSET
     snapshot: str | Unset = UNSET
+    ssh_keys: list[str] | Unset = UNSET
     started_at: datetime.datetime | Unset = UNSET
     stop_grace_seconds: int | Unset = UNSET
     stopped_reason: str | Unset = UNSET
@@ -109,6 +110,10 @@ class Sandbox:
 
         snapshot = self.snapshot
 
+        ssh_keys: list[str] | Unset = UNSET
+        if not isinstance(self.ssh_keys, Unset):
+            ssh_keys = self.ssh_keys
+
         started_at: str | Unset = UNSET
         if not isinstance(self.started_at, Unset):
             started_at = self.started_at.isoformat()
@@ -155,6 +160,8 @@ class Sandbox:
             field_dict["secrets"] = secrets
         if snapshot is not UNSET:
             field_dict["snapshot"] = snapshot
+        if ssh_keys is not UNSET:
+            field_dict["ssh_keys"] = ssh_keys
         if started_at is not UNSET:
             field_dict["started_at"] = started_at
         if stop_grace_seconds is not UNSET:
@@ -235,6 +242,8 @@ class Sandbox:
 
         snapshot = d.pop("snapshot", UNSET)
 
+        ssh_keys = cast(list[str], d.pop("ssh_keys", UNSET))
+
         _started_at = d.pop("started_at", UNSET)
         started_at: datetime.datetime | Unset
         if isinstance(_started_at, Unset):
@@ -266,6 +275,7 @@ class Sandbox:
             secret_env=secret_env,
             secrets=secrets,
             snapshot=snapshot,
+            ssh_keys=ssh_keys,
             started_at=started_at,
             stop_grace_seconds=stop_grace_seconds,
             stopped_reason=stopped_reason,

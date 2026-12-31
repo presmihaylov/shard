@@ -84,13 +84,30 @@ func (j *Judge) Judge(f netstack.Flow) netstack.Verdict {
 	return netstack.Verdict{Rule: RuleDefault}
 }
 
-// Fronted says the guest's 80 and 443 go through the proxy: the last apply compiled a chain for it, as the host dnats only for a chain.
+// Fronted says the guest's 80 and 443 go through the proxy, as the last apply compiled its chain.
 func (j *Judge) Fronted(guest netip.Addr) bool {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
-	_, ok := j.chains[guest]
+	chain, ok := j.chains[guest]
 
-	return ok
+	return ok && chain.web()
+}
+
+// SSH says a connection is to a server the guest holds a key for, which the host turns to the ssh proxy.
+func (j *Judge) SSH(f netstack.Flow) bool {
+	j.mu.RLock()
+	chain := j.chains[f.Guest]
+	j.mu.RUnlock()
+	for _, target := range chain.SSH {
+		if target.Port != int(f.Destination.Port()) {
+			continue
+		}
+		if target.Addr == f.Destination.Addr() || target.Host != "" && slices.Contains(j.Names.Lookup(chain.ID, f.Destination.Addr()), target.Host) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // matches is the nft match of render: a prefix set or a name rule's set, the protocol when one is named, and the port set when one is.

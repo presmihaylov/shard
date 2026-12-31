@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
-	"github.com/presmihaylov/shard/services/egress"
 )
 
 // LostReason is what a record says once the daemon found no process and no checkpoint behind it.
@@ -57,7 +56,7 @@ func (s *Service) ReconcileAll(ctx context.Context, sandboxes []models.Sandbox, 
 				state = models.StateRunning
 			}
 			// No egress rule can match a live sandbox with no address, so a daemon serving beside it would leave it open (SHARD-565).
-			if state.Live() && egress.Fronted(sb) && !sb.Address.IsValid() {
+			if state.Live() && chained(sb) && !sb.Address.IsValid() {
 				unguarded = append(unguarded, fmt.Errorf("sandbox %s is %s with no address on record, so no egress rule guards it: %w", sb.ID, state, err))
 			}
 		}
