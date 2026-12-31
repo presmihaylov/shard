@@ -227,7 +227,6 @@ jobs:
     env:
       SHARD_REMOTE: https://127.0.0.1:8443
       SHARD_GATE_HOST_PATHS: /mnt/reflink
-      SHARD_GATE_SSH: runner@10.99.0.2:22
     steps:
       - uses: actions/checkout@v7
 
@@ -256,23 +255,8 @@ jobs:
       - name: build
         run: make build build-shard-init
 
-      # In a network of its own, as shard never logs in to an address of its own host.
       - name: ssh server
-        run: |
-          dir="$RUNNER_TEMP/ssh"
-          mkdir -p "$dir"
-          touch "$dir/authorized_keys"
-          sudo ip netns add gate-ssh
-          sudo ip link add gate-ssh0 type veth peer name eth0 netns gate-ssh
-          sudo ip addr add 10.99.0.1/24 dev gate-ssh0
-          sudo ip link set gate-ssh0 up
-          sudo ip -n gate-ssh addr add 10.99.0.2/24 dev eth0
-          sudo ip -n gate-ssh link set eth0 up
-          sudo mkdir -p /run/sshd
-          sudo ssh-keygen -A
-          sudo ip netns exec gate-ssh /usr/sbin/sshd -E "$dir/sshd.log" -o StrictModes=no -o "AuthorizedKeysFile=$dir/authorized_keys" -o PidFile=none
-          echo "SHARD_GATE_SSH_AUTHORIZED_KEYS=$dir/authorized_keys" >>"$GITHUB_ENV"
-          timeout 30 sh -c 'until ssh-keyscan -t ed25519 10.99.0.2 2>/dev/null | grep -q ed25519; do sleep 0.2; done'
+        run: sdks/gate/sshd.sh "$RUNNER_TEMP/ssh"
 
       # The daemon refuses a root that cannot reflink, and the runner's ext4 cannot.
       - name: daemon, front and tokens
