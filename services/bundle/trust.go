@@ -2,6 +2,8 @@ package bundle
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,6 +28,9 @@ const trustRel = "etc/shard/ca-certificates.crt"
 
 // trustAnnotation keeps the image's bundle a plant read, because TrustEnv names shard's copy from then on.
 const trustAnnotation = "dev.shard.trust"
+
+// trustedCAAnnotation is the fingerprint of the proxy CA planted last, which an older shard keeps while it drops the CA's name from the sandbox record.
+const trustedCAAnnotation = "dev.shard.trust.ca"
 
 // anchors is where each family's rebuild of its bundle reads a local CA from, so apt, apk or update-ca-trust keeps the proxy CA in.
 var anchors = map[string]string{
@@ -248,8 +253,25 @@ func (b Bundle) TrustProxy(proxyCA []byte) error {
 	// shard owns the trust store of a fronted sandbox, so a variable the image set is pointed at the merged bundle.
 	spec.Process.Env = runspec.MergeEnv(spec.Process.Env, trust)
 	spec.Annotations[trustAnnotation] = planted
+	spec.Annotations[trustedCAAnnotation] = fingerprint(proxyCA)
 
 	return b.writeSpec(spec)
+}
+
+// TrustsProxy reads the plant from config.json and never from the layer, which the guest writes.
+func (b Bundle) TrustsProxy(proxyCA []byte) (bool, error) {
+	spec, err := b.readSpec()
+	if err != nil {
+		return false, err
+	}
+
+	return spec.Annotations[trustedCAAnnotation] == fingerprint(proxyCA), nil
+}
+
+func fingerprint(proxyCA []byte) string {
+	sum := sha256.Sum256(bytes.TrimSpace(proxyCA))
+
+	return hex.EncodeToString(sum[:])
 }
 
 // layeredTrust merges the proxy CA into the roots the overlay of layers shows, which a refusal calls name.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,9 @@ import (
 	"github.com/presmihaylov/shard/pkg/store"
 	"github.com/presmihaylov/shard/services/api"
 )
+
+// MLDSAHostKeyType is the type of the daemon's post-quantum host key, as OpenSSH names it.
+const MLDSAHostKeyType = ssh.KeyAlgoMLDSA44Ed25519
 
 // SSHPin is where ssh keeps the host key of one daemon, and the one name it files that key under for every sandbox.
 type SSHPin struct {
@@ -63,23 +67,26 @@ func shortHash(s string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// Pin makes key the one host key of the daemon, so ssh checks the daemon's key against what the API, already trusted, said it is.
-func (p SSHPin) Pin(key ssh.PublicKey) error {
+// Pin makes keys the host keys of the daemon, so ssh checks the daemon's key against what the API, already trusted, said it is.
+func (p SSHPin) Pin(keys []ssh.PublicKey) error {
 	dir := filepath.Dir(p.KnownHosts)
 	if err := store.MkdirAllDurable(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s for the ssh host keys: %w", dir, err)
 	}
 
-	line := knownhosts.Line([]string{p.Alias}, key) + "\n"
-	if err := store.WriteFileIfChanged(p.KnownHosts, []byte(line), 0o600); err != nil {
+	var lines strings.Builder
+	for _, key := range keys {
+		lines.WriteString(knownhosts.Line([]string{p.Alias}, key) + "\n")
+	}
+	if err := store.WriteFileIfChanged(p.KnownHosts, []byte(lines.String()), 0o600); err != nil {
 		return fmt.Errorf("pin the daemon's ssh host key in %s: %w", p.KnownHosts, err)
 	}
 
 	return nil
 }
 
-// SSH opens one ssh connection into the running sandbox ref, and answers it with the host key the daemon sent on the 101.
-func (c *Client) SSH(ctx context.Context, ref string) (net.Conn, ssh.PublicKey, error) {
+// SSH opens one ssh connection into the running sandbox ref, and answers it with the host keys the daemon sent on the 101.
+func (c *Client) SSH(ctx context.Context, ref string) (net.Conn, []ssh.PublicKey, error) {
 	path := "/v0/sandboxes/" + url.PathEscape(ref) + "/ssh"
 
 	conn, header, err := c.upgrade(ctx, path, "an ssh connection to sandbox "+ref)
@@ -87,12 +94,31 @@ func (c *Client) SSH(ctx context.Context, ref string) (net.Conn, ssh.PublicKey, 
 		return nil, nil, missing(ref, err)
 	}
 
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(header.Get(api.SSHHostKeyHeader)))
+	keys, err := hostKeys(header)
 	if err != nil {
 		err = fmt.Errorf("the daemon at %s sent no ssh host key shard can read in %s: %w", c.target, api.SSHHostKeyHeader, err)
 
 		return nil, nil, errors.Join(err, conn.CloseNow())
 	}
 
-	return websocket.NetConn(ctx, conn, websocket.MessageBinary), key, nil
+	return websocket.NetConn(ctx, conn, websocket.MessageBinary), keys, nil
+}
+
+// hostKeys reads the keys the daemon sent; one from before the ML-DSA key sends the first alone.
+func hostKeys(header http.Header) ([]ssh.PublicKey, error) {
+	lines := []string{header.Get(api.SSHHostKeyHeader)}
+	if line := header.Get(api.SSHMLDSAHostKeyHeader); line != "" {
+		lines = append(lines, line)
+	}
+
+	keys := make([]ssh.PublicKey, 0, len(lines))
+	for _, line := range lines {
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+
+	return keys, nil
 }

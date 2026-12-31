@@ -1,6 +1,6 @@
 module github.com/presmihaylov/shard
 
-go 1.26.12
+go 1.27.5
 
 // The website's node_modules may ship .go files, and ./... must never walk them.
 ignore ./website

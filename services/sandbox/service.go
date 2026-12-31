@@ -12,6 +12,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/ext4"
+	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/egress"
@@ -111,8 +112,8 @@ type Config struct {
 	Policies     Policies
 	Substrate    Substrate
 	Environments Environments
-	// ProxyCA hands a fronted sandbox the certificate it must trust, so the proxy can terminate its TLS.
-	ProxyCA func() ([]byte, error)
+	// ProxyCA hands a fronted sandbox the certificate of the CA its record names, so the proxy can terminate its TLS.
+	ProxyCA func(name string) ([]byte, error)
 	SSHKeys SSHKeys
 	// SSHCA is what a sandbox with an ssh key trusts the ssh proxy by.
 	SSHCA func() (*sshproxy.CA, error)
@@ -612,14 +613,14 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 	if err := validate(req); err != nil {
 		return models.Sandbox{}, err
 	}
-	snapshot := ""
+	snapshot, trusts := "", proxy.CurrentCA
 	if req.Snapshot != "" {
 		seed, err := s.seed(ctx, req.Snapshot, req)
 		if err != nil {
 			return models.Sandbox{}, err
 		}
 		defer seed.unlock()
-		req, snapshot = seed.req, seed.id
+		req, snapshot, trusts = seed.req, seed.id, seed.proxyCA
 	}
 	res, err := s.checkBounds(s.resources(req.Resources))
 	if err != nil {
@@ -647,7 +648,7 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 		}
 	}
 	if req.fronted() {
-		if _, err := s.proxyCA(); err != nil {
+		if _, err := s.proxyCA(trusts); err != nil {
 			return models.Sandbox{}, err
 		}
 	}
@@ -698,6 +699,7 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 			// The values go in at Complete, which holds the request; the record names the secrets only.
 			SandboxSecrets: ownedNames(req.SandboxSecrets),
 			SSHKeys:        req.SSHKeys,
+			ProxyCA:        trusts,
 			Policy:         req.Policy,
 			Ports:          byHostPort(req.Ports),
 			// Recorded, never resolved to 30 here, so a record says whether create named a grace.
@@ -893,7 +895,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 
 	var proxyCA []byte
 	if req.fronted() {
-		if proxyCA, err = s.proxyCA(); err != nil {
+		if proxyCA, err = s.proxyCA(sb.ProxyCA); err != nil {
 			return err
 		}
 	}
@@ -1791,13 +1793,13 @@ func (s *Service) record(id string) (models.Sandbox, error) {
 	return sb, nil
 }
 
-// proxyCA is what a fronted sandbox is built to trust. A shard without one fronts nothing, and says so.
-func (s *Service) proxyCA() ([]byte, error) {
+// proxyCA is what a fronted sandbox whose record names this CA is built to trust. A shard without one fronts nothing, and says so.
+func (s *Service) proxyCA(name string) ([]byte, error) {
 	if s.cfg.ProxyCA == nil {
 		return nil, &RequestError{Err: errors.New("this server needs a proxy certificate authority for policies and secrets; ask its administrator to configure one")}
 	}
 
-	return s.cfg.ProxyCA()
+	return s.cfg.ProxyCA(name)
 }
 
 // validBounds refuses a bound below zero or past what any host holds, before a provider reads it.

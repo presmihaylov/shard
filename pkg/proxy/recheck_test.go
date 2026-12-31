@@ -354,10 +354,7 @@ func TestARecheckCutsOnARefusalTheLogMissed(t *testing.T) {
 
 // A cut closes an upgraded TLS guest at once: a close_notify to a guest that reads nothing could hold every later cut for 5 seconds.
 func TestACutClosesATLSGuestWithoutWaitingOnIt(t *testing.T) {
-	ca, err := LoadCA(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := currentCA(t, t.TempDir())
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(ca.CertPEM())
 	// A pipe has no buffer, so any write the guest does not read blocks, as on a full socket.

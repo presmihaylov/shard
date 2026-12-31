@@ -43,7 +43,7 @@ type Sandboxes interface {
 // Server answers ssh connections, each into the one sandbox its caller names.
 type Server struct {
 	sandboxes Sandboxes
-	signer    ssh.Signer
+	keys      HostKeys
 	config    *ssh.ServerConfig
 	report    func(string)
 
@@ -54,14 +54,15 @@ type Server struct {
 	probeEvery, goneAfter time.Duration
 }
 
-// New makes a server that presents signer and reports what went wrong after a client could be told.
-func New(signer ssh.Signer, sandboxes Sandboxes, report func(string)) *Server {
+// New makes a server that presents keys and reports what went wrong after a client could be told.
+func New(keys HostKeys, sandboxes Sandboxes, report func(string)) *Server {
 	// The route that hands a connection over checked the token already, so ssh itself asks for nothing.
 	config := &ssh.ServerConfig{NoClientAuth: true, NoClientAuthCallback: checkUser, ServerVersion: serverVersion}
-	config.AddHostKey(signer)
+	config.AddHostKey(keys.Ed25519)
+	config.AddHostKey(keys.MLDSA)
 
 	return &Server{
-		sandboxes: sandboxes, signer: signer, config: config, report: report,
+		sandboxes: sandboxes, keys: keys, config: config, report: report,
 		connections: newQuota("ssh connections", maxTokenConnections, maxSandboxConnections, maxConnections),
 		forwards:    newQuota("ssh forwards", maxTokenForwards, maxSandboxForwards, maxAllForwards),
 		inbound:     newInbound(maxSandboxInbound, maxInbound),
@@ -80,9 +81,14 @@ func checkUser(conn ssh.ConnMetadata) (*ssh.Permissions, error) {
 	return nil, nil
 }
 
-// HostKey is the host key as one authorized_keys line, which a client pins in its known_hosts.
-func (s *Server) HostKey() string {
-	line := ssh.MarshalAuthorizedKey(s.signer.PublicKey())
+// HostKey is the Ed25519 host key as one authorized_keys line, which a client pins in its known_hosts.
+func (s *Server) HostKey() string { return keyLine(s.keys.Ed25519) }
+
+// MLDSAHostKey is the same line for the ML-DSA host key.
+func (s *Server) MLDSAHostKey() string { return keyLine(s.keys.MLDSA) }
+
+func keyLine(signer ssh.Signer) string {
+	line := ssh.MarshalAuthorizedKey(signer.PublicKey())
 
 	return string(line[:len(line)-1])
 }

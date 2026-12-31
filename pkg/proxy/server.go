@@ -121,8 +121,9 @@ var ErrUnlogged = errors.New("the decision is not in the egress log")
 // Config is what a Server is built from.
 type Config struct {
 	// Address is the gateway address both listeners bind, so only the bridge reaches them.
-	Address  netip.Addr
-	CA       *CA
+	Address netip.Addr
+	// CA is the authority the sandbox at source trusts, asked on every handshake.
+	CA       func(source netip.Addr) (*CA, error)
 	Director Director
 	Log      *log.Logger
 }
@@ -227,7 +228,16 @@ func (s *Server) Serve(ctx context.Context, plain, secure net.Listener) error {
 				return nil, errors.New("the tls server name is longer than a dns name")
 			}
 
-			return s.cfg.CA.Leaf(canonicalHost(hello.ServerName))
+			source, err := netip.ParseAddrPort(hello.Conn.RemoteAddr().String())
+			if err != nil {
+				return nil, fmt.Errorf("read the address of the connection: %w", err)
+			}
+			ca, err := s.cfg.CA(source.Addr())
+			if err != nil {
+				return nil, fmt.Errorf("find the proxy CA the sandbox trusts: %w", err)
+			}
+
+			return ca.Leaf(canonicalHost(hello.ServerName))
 		},
 	}
 	h1 := tlsConfig.Clone()

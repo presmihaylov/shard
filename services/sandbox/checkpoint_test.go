@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/sandbox"
@@ -1126,6 +1127,7 @@ func withEveryPolicy(sb models.Sandbox) models.Sandbox {
 	sb.SandboxSecrets = []string{"AGENT_KEY"}
 	sb.SSHKeys = []string{"web"}
 	sb.Policy = "locked"
+	sb.ProxyCA = proxy.CurrentCA
 	sb.Processes = []models.Process{proc("web", models.RestartOnFailure), exitedProcess()}
 	// No create asks for it, but a fork runs the source's memory image and so its kernel (SHARD-745).
 	sb.Kernel = "kernel-6.12.110-3"

@@ -23,9 +23,14 @@ import (
 )
 
 const (
-	// CertFile is the CA certificate under the proxy directory, which a fronted sandbox is made to trust.
-	CertFile = "ca.crt"
-	keyFile  = "ca.key"
+	// CurrentCA names the CA every new sandbox trusts, as its record keeps it.
+	CurrentCA = "p384"
+	// CertFile is the current CA's certificate under the proxy directory.
+	CertFile = "ca-p384.crt"
+	keyFile  = "ca-p384.key"
+	// firstCertFile is the P-256 CA of every shard up to v0.1.33, which the sandboxes made then trust for good.
+	firstCertFile = "ca.crt"
+	firstKeyFile  = "ca.key"
 
 	caLifetime   = 10 * 365 * 24 * time.Hour
 	leafLifetime = 24 * time.Hour
@@ -76,11 +81,18 @@ func leafOf(el *list.Element) *leaf {
 	return cached
 }
 
+// CAs are the authorities of one root: a sandbox goes on trusting the CA it was built with, so the proxy signs with that one.
+type CAs struct {
+	current *CA
+	// first is nil on a root no older shard minted a CA on.
+	first *CA
+}
+
 // mintMu keeps two callers in the daemon from minting two CAs; the daemon lock keeps a second daemon off the root.
 var mintMu sync.Mutex
 
-// LoadCA reads the CA under dir and mints one when there is none, so every caller gets the same one.
-func LoadCA(dir string) (*CA, error) {
+// LoadCAs reads the CAs under dir and mints the current one when there is none, so every caller gets the same ones.
+func LoadCAs(dir string) (*CAs, error) {
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return nil, fmt.Errorf("create %s: %w", dir, err)
 	}
@@ -88,19 +100,36 @@ func LoadCA(dir string) (*CA, error) {
 	mintMu.Lock()
 	defer mintMu.Unlock()
 
-	ca, err := readCA(dir)
-	if err == nil {
-		return ca, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	first, err := readCA(dir, firstCertFile, firstKeyFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
-	return mintCA(dir)
+	current, err := readCA(dir, CertFile, keyFile)
+	if errors.Is(err, os.ErrNotExist) {
+		current, err = mintCA(dir)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return &CAs{current: current, first: first}, nil
 }
 
-func readCA(dir string) (*CA, error) {
-	certPEM, err := os.ReadFile(filepath.Join(dir, CertFile))
+// Named is the CA a sandbox record names; a record from before the names existed holds none, and trusts the first.
+func (cas *CAs) Named(name string) (*CA, error) {
+	if name == CurrentCA || name == "" && cas.first == nil {
+		return cas.current, nil
+	}
+	if name == "" {
+		return cas.first, nil
+	}
+
+	return nil, fmt.Errorf("this shard holds no proxy CA %q: a newer shard made the sandbox", name)
+}
+
+func readCA(dir, certFile, keyFile string) (*CA, error) {
+	certPEM, err := os.ReadFile(filepath.Join(dir, certFile))
 	if err != nil {
 		return nil, fmt.Errorf("read the proxy CA: %w", err)
 	}
@@ -126,7 +155,7 @@ func readCA(dir string) (*CA, error) {
 }
 
 func mintCA(dir string) (*CA, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate the proxy CA key: %w", err)
 	}
@@ -234,7 +263,7 @@ func (ca *CA) keep(host string, cert *tls.Certificate) {
 }
 
 func (ca *CA) mint(host string) (*tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(ca.key.Curve, rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate a key for %s: %w", host, err)
 	}

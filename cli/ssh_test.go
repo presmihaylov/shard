@@ -46,6 +46,7 @@ func self(t *testing.T) string {
 
 func TestSSHConfigSendsEveryShardHostThroughTheProxy(t *testing.T) {
 	config := sshEnv(t)
+	fakeSSH(t)
 	var out bytes.Buffer
 
 	if err := (App{Version: "test", Out: &out}).Run(t.Context(), []string{"ssh-config"}); err != nil {
@@ -63,6 +64,27 @@ func TestSSHConfigSendsEveryShardHostThroughTheProxy(t *testing.T) {
 	}, "\n") + "\n"
 	if out.String() != want {
 		t.Errorf("ssh-config printed\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
+// Only an ssh that knows the type is asked to prefer it, as an older one would refuse the whole config.
+func TestSSHConfigPrefersTheMLDSAHostKeyWhenSSHKnowsIt(t *testing.T) {
+	for script, want := range map[string]bool{
+		"echo ssh-ed25519; echo ssh-mldsa44-ed25519": true,
+		"echo ssh-ed25519":                           false,
+		"exit 255":                                   false,
+	} {
+		sshEnv(t)
+		if err := os.WriteFile(fakeSSH(t), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil { //nolint:gosec // G306: the shell wants it executable
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := (App{Version: "test", Out: &out}).Run(t.Context(), []string{"ssh-config"}); err != nil {
+			t.Fatalf("ssh-config: %v", err)
+		}
+		if got := strings.Contains(out.String(), "  HostKeyAlgorithms ^ssh-mldsa44-ed25519\n"); got != want {
+			t.Errorf("with an ssh that runs %q the config asks for ML-DSA: %v, want %v", script, got, want)
+		}
 	}
 }
 
@@ -151,7 +173,7 @@ func TestSSHExecsTheClientWithTheConfigsOptions(t *testing.T) {
 	sshEnv(t)
 	path := fakeSSH(t)
 
-	options, err := (App{Root: DefaultRoot}).sshOptions()
+	options, err := (App{Root: DefaultRoot}).sshOptions(t.Context())
 	if err != nil {
 		t.Fatalf("sshOptions: %v", err)
 	}

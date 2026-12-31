@@ -1,8 +1,10 @@
 package vzvm
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/presmihaylov/shard/models"
@@ -60,6 +62,15 @@ func (e *environment) TrustProxy(proxyCA []byte) error {
 	return e.update(func(r *record) error { return r.trust(proxyCA) })
 }
 
+func (e *environment) TrustsProxy(proxyCA []byte) (bool, error) {
+	r, err := e.read()
+	if err != nil {
+		return false, err
+	}
+
+	return r.Run.Trust != nil && bytes.Contains(r.Run.Trust.Roots, bytes.TrimSpace(proxyCA)), nil
+}
+
 // Resize grows the disk before it rewrites the record, so a refused grow leaves the sandbox with the bounds it had.
 func (e *environment) Resize(res models.Resources) error {
 	r, err := e.read()
@@ -109,7 +120,7 @@ func (e *environment) read() (record, error) {
 		return record{}, err
 	}
 	if !found {
-		return record{}, fmt.Errorf("sandbox %s does not exist on %s", e.id, Name)
+		return record{}, fmt.Errorf("sandbox %s does not exist on %s: %w", e.id, Name, fs.ErrNotExist)
 	}
 
 	return r, nil

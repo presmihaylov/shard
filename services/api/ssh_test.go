@@ -21,6 +21,8 @@ import (
 	"github.com/presmihaylov/shard/services/sshd"
 )
 
+const fakeMLDSAHostKey = "ssh-mldsa44-ed25519 AAAA"
+
 const fakeHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPpJ0Xk1M8fM6m6Hn9Fq1u3oYwqXbq8VYd3m8pD2fL9Q"
 
 // fakeSSH answers the stream with what Explain makes of explain, then echoes it until the client closes.
@@ -34,6 +36,8 @@ type fakeSSH struct {
 }
 
 func (f *fakeSSH) HostKey() string { return fakeHostKey }
+
+func (f *fakeSSH) MLDSAHostKey() string { return fakeMLDSAHostKey }
 
 func (f *fakeSSH) Admit(token, sandbox string) (func(), error) {
 	if f.full != nil {
@@ -122,6 +126,9 @@ func TestSSHUpgradesAndHandsTheStreamToTheServer(t *testing.T) {
 	}
 	if got := resp.Header.Get(api.SSHHostKeyHeader); got != fakeHostKey {
 		t.Errorf("the 101 carried host key %q, want %q", got, fakeHostKey)
+	}
+	if got := resp.Header.Get(api.SSHMLDSAHostKeyHeader); got != fakeMLDSAHostKey {
+		t.Errorf("the 101 carried ML-DSA host key %q, want %q", got, fakeMLDSAHostKey)
 	}
 	if s.verbs.ref != "web" {
 		t.Errorf("the route asked about %q, want the reference web", s.verbs.ref)

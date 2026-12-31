@@ -94,6 +94,7 @@ func (s *Service) CreateSnapshot(ctx context.Context, req SnapshotRequest) (mode
 		Provider:   s.cfg.Provider.Name(),
 		DiskMiB:    disk,
 		MemoryMiB:  sb.Resources.MemoryMiB,
+		ProxyCA:    sb.ProxyCA,
 		CreatedAt:  time.Now().UTC(),
 	}, func(snapID, files string) error {
 		s.bindSnapshot(hold, snapID)
@@ -136,11 +137,13 @@ func (s *Service) RemoveSnapshot(ctx context.Context, ref string) error {
 
 // seeded is a snapshot a create reads, held under its lock until unlock.
 type seeded struct {
-	req    CreateRequest
-	id     string
-	img    image.Image
-	files  string
-	unlock func()
+	req   CreateRequest
+	id    string
+	img   image.Image
+	files string
+	// proxyCA is the CA the snapshot's own files may hold, in a Java keystore for one, so the new sandbox trusts the same.
+	proxyCA string
+	unlock  func()
 }
 
 // seed checks the snapshot a create names and fills the request from it: its image, and its disk and memory unless the request bounds them.
@@ -213,7 +216,7 @@ func (s *Service) readSeed(id string, req CreateRequest) (seeded, error) {
 
 	req.Image = snap.Image
 
-	return seeded{req: req, id: id, img: img, files: files}, nil
+	return seeded{req: req, id: id, img: img, files: files, proxyCA: snap.ProxyCA}, nil
 }
 
 // diskBound is the larger of the disk the substrate holds and the one the record names, since a resize grows the

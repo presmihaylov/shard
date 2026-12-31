@@ -129,6 +129,16 @@ func (b *Broker) Decide(ctx context.Context, req proxy.Request) (proxy.Decision,
 	}, nil
 }
 
+// ProxyCA names the CA the sandbox at source trusts.
+func (b *Broker) ProxyCA(source netip.Addr) (string, error) {
+	sb, err := b.sandbox(source)
+	if err != nil {
+		return "", err
+	}
+
+	return sb.ProxyCA, nil
+}
+
 // denied records and returns a deny reached before any lookup, so its record carries no resolved address and
 // the 403 reason names only the host the guest sent (SHARD-342).
 func (b *Broker) denied(id string, req proxy.Request, decision egress.Decision) (proxy.Decision, error) {

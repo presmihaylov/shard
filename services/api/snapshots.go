@@ -14,7 +14,14 @@ type snapshotsResponse struct {
 }
 
 func (h *Handler) createSnapshot(ctx context.Context, in *bodyRequest[sandbox.SnapshotRequest]) (*reply[models.Snapshot], error) {
-	return answer(h.lifecycle.CreateSnapshot(ctx, in.Body))
+	return answer(publicSnapshot(h.lifecycle.CreateSnapshot(ctx, in.Body)))
+}
+
+// publicSnapshot is the record without what only the daemon reads.
+func publicSnapshot(snap models.Snapshot, err error) (models.Snapshot, error) {
+	snap.ProxyCA = ""
+
+	return snap, err
 }
 
 func (h *Handler) listSnapshots(ctx context.Context, in *pageInput) (*reply[snapshotsResponse], error) {
@@ -30,11 +37,15 @@ func (h *Handler) listSnapshots(ctx context.Context, in *pageInput) (*reply[snap
 
 	snapshots, next := page(snapshots, q, func(snap models.Snapshot) string { return snap.ID })
 
+	for i := range snapshots {
+		snapshots[i].ProxyCA = ""
+	}
+
 	return answer(snapshotsResponse{Snapshots: snapshots, Next: next}, nil)
 }
 
 func (h *Handler) getSnapshot(ctx context.Context, in *refPath) (*reply[models.Snapshot], error) {
-	return answer(h.lifecycle.InspectSnapshot(ctx, in.Ref))
+	return answer(publicSnapshot(h.lifecycle.InspectSnapshot(ctx, in.Ref)))
 }
 
 func (h *Handler) removeSnapshot(ctx context.Context, in *refPath) (*struct{}, error) {

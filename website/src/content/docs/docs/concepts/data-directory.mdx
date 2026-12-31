@@ -21,6 +21,7 @@ The data directory is where the daemon keeps everything it manages: the sandboxe
 ├── auth/               the signing key and token ledger of shard serve
 ├── sandbox-tokens/     records of the API tokens limited to given sandboxes
 ├── ssh_host_ed25519_key  the host key that shard ssh connects to
+├── ssh_host_mldsa44_ed25519_key  the post-quantum host key beside it
 ├── .reserve            64 MiB held back, so a full disk can still free space
 ├── sandboxes/<id>/     one per sandbox: its record, logs and runtime files
 ├── names/              a link per sandbox name
@@ -37,7 +38,7 @@ The data directory is where the daemon keeps everything it manages: the sandboxe
 ├── sandbox-secrets/    a file per sandbox that owns secrets, mode 0600
 ├── ssh-keys/           a file per stored ssh key and its servers, mode 0600
 ├── policies/           the network policies
-├── proxy/              the certificate authority of the egress proxy
+├── proxy/              the certificate authorities of the egress proxy
 ├── ssh-proxy/          the certificate authority of the ssh proxy
 ├── egress.cursor       where the daemon left off in the kernel log
 ├── kernel/             Firecracker and vz: the guest kernel

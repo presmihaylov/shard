@@ -4,13 +4,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,17 +33,11 @@ import (
 	"golang.org/x/net/http2/hpack"
 )
 
-func TestLoadCAMintsOnceAndSignsALeafPerHost(t *testing.T) {
+func TestLoadCAsMintsOnceAndSignsALeafPerHost(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "proxy")
 
-	ca, err := LoadCA(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := LoadCA(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := currentCA(t, dir)
+	again := currentCA(t, dir)
 	if !bytes.Equal(ca.CertPEM(), again.CertPEM()) {
 		t.Error("a second load minted a second CA")
 	}
@@ -69,11 +69,130 @@ func TestLoadCAMintsOnceAndSignsALeafPerHost(t *testing.T) {
 	}
 }
 
-func TestLeafCacheStaysBounded(t *testing.T) {
-	ca, err := LoadCA(t.TempDir())
+// currentCA is the CA a new sandbox of the root at dir trusts.
+func currentCA(t *testing.T, dir string) *CA {
+	t.Helper()
+
+	cas, err := LoadCAs(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ca, err := cas.Named(CurrentCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ca
+}
+
+// writeFirstCA leaves in dir the P-256 CA a shard up to v0.1.33 minted, and answers its certificate.
+func writeFirstCA(t testing.TB, dir string) []byte {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "shard egress proxy CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true, MaxPathLenZero: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	for file, data := range map[string][]byte{"ca.crt": certPEM, "ca.key": pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})} {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return certPEM
+}
+
+// An upgrade must break no sandbox made before it: its record names no CA, and its guest trusts the P-256 one alone.
+func TestARootFromBeforeP384KeepsItsFirstCAForItsOldSandboxes(t *testing.T) {
+	dir := t.TempDir()
+	firstPEM := writeFirstCA(t, dir)
+	cas, err := LoadCAs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	old, err := cas.Named("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := cas.Named(CurrentCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(old.CertPEM(), firstPEM) || bytes.Equal(current.CertPEM(), firstPEM) {
+		t.Fatal("the old sandboxes do not keep the first CA apart from the current one")
+	}
+
+	for _, c := range []struct {
+		signs, other *CA
+		curve        elliptic.Curve
+	}{{old, current, elliptic.P256()}, {current, old, elliptic.P384()}} {
+		leaf, err := c.signs.Leaf("api.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key, ok := leaf.Leaf.PublicKey.(*ecdsa.PublicKey); !ok || key.Curve != c.curve {
+			t.Errorf("the leaf key is %T, want one on %s", leaf.Leaf.PublicKey, c.curve.Params().Name)
+		}
+		for ca, trusted := range map[*CA]bool{c.signs: true, c.other: false} {
+			pool := x509.NewCertPool()
+			pool.AppendCertsFromPEM(ca.CertPEM())
+			if _, err := leaf.Leaf.Verify(x509.VerifyOptions{DNSName: "api.example.com", Roots: pool}); (err == nil) != trusted {
+				t.Errorf("a %s leaf verifies with %v, want trusted to be %v", c.curve.Params().Name, err, trusted)
+			}
+		}
+	}
+}
+
+func TestNamedOnARootWithNoFirstCA(t *testing.T) {
+	cas, err := LoadCAs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unnamed, err := cas.Named("")
+	if err != nil || unnamed != cas.current {
+		t.Errorf("a record that names no CA got %p, %v; want the current one", unnamed, err)
+	}
+	if _, err := cas.Named("p521"); err == nil {
+		t.Error("a CA this shard does not hold was answered with another")
+	}
+}
+
+func BenchmarkLeafMint(b *testing.B) {
+	dir := b.TempDir()
+	writeFirstCA(b, dir)
+	cas, err := LoadCAs(dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, ca := range []*CA{cas.first, cas.current} {
+		b.Run(ca.key.Curve.Params().Name, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := ca.mint("api.example.com"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestLeafCacheStaysBounded(t *testing.T) {
+	ca := currentCA(t, t.TempDir())
 
 	for i := range leafCap + 5 {
 		if _, err := ca.Leaf(strings.Repeat("h", i%50+1) + ".example.com"); err != nil {
@@ -88,10 +207,7 @@ func TestLeafCacheStaysBounded(t *testing.T) {
 
 // Many misses for one host at once sign one leaf, so a guest that races a name costs one signing, and a cached host never waits on it.
 func TestConcurrentMissesForOneHostSignOnce(t *testing.T) {
-	ca, err := LoadCA(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := currentCA(t, t.TempDir())
 	cached, err := ca.Leaf("cached.example.com")
 	if err != nil {
 		t.Fatal(err)
@@ -278,10 +394,7 @@ type harness struct {
 func newHarness(t *testing.T, upstream http.Handler, tunes ...func(*Server)) *harness {
 	t.Helper()
 
-	ca, err := LoadCA(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := currentCA(t, t.TempDir())
 
 	echo := httptest.NewServer(upstream)
 	t.Cleanup(echo.Close)
@@ -295,7 +408,7 @@ func newHarness(t *testing.T, upstream http.Handler, tunes ...func(*Server)) *ha
 		*l = listener
 	}
 
-	server, err := New(Config{Address: netip.MustParseAddr("127.0.0.1"), CA: ca, Director: h.director, Log: log.New(h.log, "", 0)})
+	server, err := New(Config{Address: netip.MustParseAddr("127.0.0.1"), CA: func(netip.Addr) (*CA, error) { return ca, nil }, Director: h.director, Log: log.New(h.log, "", 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +501,11 @@ func (h *harness) h2Origin(t *testing.T, handler http.Handler) {
 
 func trustProxyCA(s *Server) {
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(s.cfg.CA.CertPEM())
+	ca, err := s.cfg.CA(netip.Addr{})
+	if err != nil {
+		panic(err)
+	}
+	pool.AppendCertsFromPEM(ca.CertPEM())
 	s.transport.TLSClientConfig.RootCAs = pool
 }
 

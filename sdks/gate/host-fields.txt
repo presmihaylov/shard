@@ -10,5 +10,6 @@ address
 host_interface
 stopped_by_operator
 log_starts
+proxy_ca
 run_started_at
 path

@@ -813,9 +813,13 @@ func (d *deps) egressReader() (*egress.LogReader, error) {
 	return egress.NewLogReader(decisions), nil
 }
 
-// proxyCA is the certificate a fronted sandbox is built to trust, minted on the first ask and read back after.
-func (d *deps) proxyCA() ([]byte, error) {
-	ca, err := proxy.LoadCA(filepath.Join(d.cfg.Root, "proxy"))
+// proxyCA is the certificate of the CA a sandbox record names, minted on the first ask and read back after.
+func (d *deps) proxyCA(name string) ([]byte, error) {
+	cas, err := proxy.LoadCAs(filepath.Join(d.cfg.Root, "proxy"))
+	if err != nil {
+		return nil, err
+	}
+	ca, err := cas.Named(name)
 	if err != nil {
 		return nil, err
 	}

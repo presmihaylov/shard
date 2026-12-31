@@ -221,7 +221,7 @@ func (s *Service) UngrantSecret(ctx context.Context, ref, name string) (models.S
 
 // plant writes what a grant puts in a sandbox that is not running: the proxy CA, and the placeholder unless the grant sets no variable.
 func (s *Service) plant(id string, sb models.Sandbox, name, variable, placeholder string) error {
-	proxyCA, err := s.proxyCA()
+	proxyCA, err := s.proxyCA(sb.ProxyCA)
 	if err != nil {
 		return err
 	}

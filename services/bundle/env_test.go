@@ -169,6 +169,36 @@ func TestTrustProxyPlantsTheCALateAndNeverTwice(t *testing.T) {
 	}
 }
 
+// The daemon asks this after a rollback, so it answers from the plant alone, whichever way the CA came in.
+func TestTrustsProxyNamesTheCAPlantedLast(t *testing.T) {
+	b := built(t)
+	const other = "-----BEGIN CERTIFICATE-----\nanother-proxy\n-----END CERTIFICATE-----\n"
+	trusts := func(ca string) bool {
+		t.Helper()
+		got, err := b.TrustsProxy([]byte(ca))
+		if err != nil {
+			t.Fatalf("TrustsProxy: %v", err)
+		}
+
+		return got
+	}
+
+	if trusts(proxyCA) {
+		t.Error("a bundle with no plant trusts the proxy CA")
+	}
+	for _, ca := range []string{proxyCA, other} {
+		if err := b.TrustProxy([]byte(ca)); err != nil {
+			t.Fatalf("TrustProxy: %v", err)
+		}
+		if !trusts(ca) {
+			t.Errorf("the bundle does not name the CA it was planted with:\n%s", ca)
+		}
+	}
+	if trusts(proxyCA) {
+		t.Error("the bundle still names the CA of an earlier plant")
+	}
+}
+
 func TestTrustProxyRefusesAnImageWithNoRoots(t *testing.T) {
 	spec := newSpec(t)
 	b, _ := build(t, spec, models.ImageConfig{})

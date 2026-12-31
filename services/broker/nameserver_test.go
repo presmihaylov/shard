@@ -12,7 +12,6 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/presmihaylov/shard/models"
-	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/services/egress"
 )
 
@@ -38,10 +37,7 @@ func TestAWebRequestPassesWhileTheFirstNameserverIsSilent(t *testing.T) {
 
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hello") }))
 	defer site.Close()
-	ca, err := proxy.LoadCA(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := currentCA(t, t.TempDir())
 	f := newFront(t, ca, &pinned{Broker: b, source: source, upstream: addrPort(t, site.Listener.Addr())})
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+f.plain.Addr().String()+"/", nil)

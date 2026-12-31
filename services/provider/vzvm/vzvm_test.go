@@ -2648,3 +2648,35 @@ func TestTheEnvironmentDiskBoundTakesAnImageLargerThanTheRecord(t *testing.T) {
 		t.Errorf("DiskBound over a %d MiB disk with the record at %d MiB = %d, %v; want %d", grown, recorded, got, err, grown)
 	}
 }
+
+// The daemon asks after a rollback, when the sandbox record no longer names the CA the guest writes at every boot.
+func TestTheEnvironmentKnowsTheProxyCAItPlanted(t *testing.T) {
+	h := newHarness(t)
+	spec := h.newSpec(t)
+	spec.RootFS = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(spec.RootFS, "etc/ssl/certs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spec.RootFS, "etc/ssl/certs/ca-certificates.crt"), []byte("image-roots\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.provider.Create(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	env, err := h.provider.Environment(spec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if trusts, err := env.TrustsProxy([]byte("proxy-ca\n")); err != nil || trusts {
+		t.Errorf("before the plant TrustsProxy = %v, %v; want false", trusts, err)
+	}
+	if err := env.TrustProxy([]byte("proxy-ca\n")); err != nil {
+		t.Fatal(err)
+	}
+	for ca, want := range map[string]bool{"proxy-ca\n": true, "another-ca\n": false} {
+		if trusts, err := env.TrustsProxy([]byte(ca)); err != nil || trusts != want {
+			t.Errorf("TrustsProxy(%q) = %v, %v; want %v", ca, trusts, err, want)
+		}
+	}
+}

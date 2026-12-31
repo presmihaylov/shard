@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/proxy"
 )
 
 // LostReason is what a record says once the daemon found no process and no checkpoint behind it.
@@ -29,6 +30,7 @@ const ReconcileConcurrency = 16
 func (s *Service) ReconcileAll(ctx context.Context, sandboxes []models.Sandbox, report func(string), retry func(step string, run func() error) error) error {
 	// First, because a probe and a correction read the layers and the record a rollback puts back.
 	sandboxes = s.recoverRebuilds(ctx, sandboxes, report)
+	s.recoverProxyCAs(sandboxes, report, retry)
 
 	// The probe is the slow part, so run every probe concurrently, then apply the corrections one at a time.
 	probes := s.probeAll(ctx, sandboxes)
@@ -76,6 +78,65 @@ func (s *Service) ReconcileAll(ctx context.Context, sandboxes []models.Sandbox, 
 	}
 
 	return nil
+}
+
+// recoverProxyCAs restores the CA names a rollback cost, before the proxy signs for the sandboxes that kept running.
+func (s *Service) recoverProxyCAs(sandboxes []models.Sandbox, report func(string), retry func(step string, run func() error) error) {
+	for i, sb := range sandboxes {
+		// Its undo failed, so the layers may be half swapped; the undo that succeeds restores the name.
+		if sb.Rebuild != nil && sb.Rebuild.Phase == models.RebuildSwapping {
+			continue
+		}
+
+		dropped, err := s.droppedProxyCA(sb.ID, sb)
+		if err == nil && !dropped {
+			continue
+		}
+		if err == nil {
+			err = retry("the proxy CA of sandbox "+sb.ID, func() error {
+				return s.cfg.Repo.Update(sb.ID, func(rec *models.Sandbox) error {
+					rec.ProxyCA = proxy.CurrentCA
+
+					return nil
+				})
+			})
+		}
+		if err != nil {
+			report(fmt.Sprintf("sandbox %s: could not tell which proxy CA it trusts, so its HTTPS through the proxy may fail: %v", sb.ID, err))
+
+			continue
+		}
+		sandboxes[i].ProxyCA = proxy.CurrentCA
+		report(fmt.Sprintf("sandbox %s: an older shard dropped the name of its proxy CA, now restored", sb.ID))
+	}
+}
+
+// droppedProxyCA reports a record an older shard rewrote after a rollback: that shard drops the CA's name, and the guest trusts the current CA still.
+func (s *Service) droppedProxyCA(id string, sb models.Sandbox) (bool, error) {
+	if sb.ProxyCA != "" || s.cfg.ProxyCA == nil || s.cfg.Environments == nil {
+		return false, nil
+	}
+
+	trusts, err := s.trustsCurrentCA(id)
+	// A create or a fork cut before its guest was built has no environment to read, and no guest to serve.
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	return trusts, err
+}
+
+func (s *Service) trustsCurrentCA(id string) (bool, error) {
+	ca, err := s.proxyCA(proxy.CurrentCA)
+	if err != nil {
+		return false, err
+	}
+	env, err := s.environment(id)
+	if err != nil {
+		return false, err
+	}
+
+	return env.TrustsProxy(ca)
 }
 
 // probeResult is one sandbox's Status and the error its probe answered, held by the sandbox's index.

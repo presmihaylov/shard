@@ -269,6 +269,8 @@ type Environment interface {
 	RemoveEnv(name string) error
 	// TrustProxy merges the proxy CA into the image roots, so the sandbox trusts the proxy from its next start.
 	TrustProxy(proxyCA []byte) error
+	// TrustsProxy says whether shard planted this proxy CA in the sandbox, as the provider keeps it apart from the sandbox record.
+	TrustsProxy(proxyCA []byte) (bool, error)
 	// Resize sets the bounds the next start runs under, and grows the disk to its new bound; it never shrinks one.
 	Resize(res Resources) error
 	// DiskBound is the disk bound in MiB the substrate holds, which a resize sets before the sandbox record.

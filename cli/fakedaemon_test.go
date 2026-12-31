@@ -121,7 +121,7 @@ func (f *fakeDaemon) build() {
 			Substrate:    f.substrateSvc,
 			Snapshots:    f.snapshotSvc,
 			Environments: f.environments(),
-			ProxyCA: func() ([]byte, error) {
+			ProxyCA: func(string) ([]byte, error) {
 				if f.proxyCA == nil {
 					return nil, errors.New("this server needs a proxy certificate authority for policies and secrets; ask its administrator to configure one")
 				}
