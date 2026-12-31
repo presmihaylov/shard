@@ -1,0 +1,34 @@
+--- a/ssh/buffer.go
++++ b/ssh/buffer.go
+@@ -43,13 +43,26 @@
+ // buf must not be modified after the call to write.
+ func (b *buffer) write(buf []byte) {
+ 	b.Cond.L.Lock()
+-	e := &element{buf: buf}
+-	b.tail.next = e
+-	b.tail = e
+-	b.Cond.Signal()
+-	b.Cond.L.Unlock()
++	defer b.Cond.L.Unlock()
++	defer b.Cond.Signal()
++
++	// Shard: small packets share an element, so what waits here takes at most a few times
++	// the memory of its bytes. The window counts bytes alone, and a peer picks the packets.
++	switch t := b.tail; {
++	case len(t.buf) == 0:
++		t.buf = buf
++	case len(t.buf)+len(buf) <= maxElement:
++		t.buf = append(t.buf, buf...)
++	default:
++		e := &element{buf: buf}
++		t.next = e
++		b.tail = e
++	}
+ }
+ 
++// maxElement is how many bytes packets that share an element add up to.
++const maxElement = channelMaxPacket
++
+ // eof closes the buffer. Reads from the buffer once all
+ // the data has been consumed will receive io.EOF.
+ func (b *buffer) eof() {

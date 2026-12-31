@@ -1,0 +1,2 @@
+golang.org/x/crypto v0.61.0, the packages shard builds and no tests, patched in ssh/buffer.go: small packets of a channel share a buffer. Upstream keeps each apart, and its window counts only bytes, so a peer that sends one byte at a time to a channel nobody reads makes 2 MiB of window take over 100 MiB.
+scripts/crypto-upstream.sh fails unless this copy is upstream at the version go.mod requires plus shard.patch. To update, bump the version in go.mod and here, then run it with "update".

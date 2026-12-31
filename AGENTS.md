@@ -113,6 +113,7 @@ packaging/launchd/         the LaunchDaemon for the native Mac daemon
 packaging/kernel/          the guest kernel build: pinned image, config per arch, release tag helper
 services/kernel/           the guest kernel fetch: release URL, checksum, the dev override
 third_party/vz/            Code-Hex/vz as upstream wrote it, bar the patches its UPSTREAM file names
+third_party/crypto/        golang.org/x/crypto, kept the same way
 sdks/typescript/           useshards, the TypeScript SDK over the daemon's API
 sdks/python/               the useshards Python SDK: an async client, and the sync one generated from it
 sdks/suite/                the check names every SDK's live suite runs, so the SDKs stay alike

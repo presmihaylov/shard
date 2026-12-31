@@ -23,7 +23,7 @@ const (
 	// MaxSourceConns bounds the connections one source holds open, each of which holds a login on a server.
 	MaxSourceConns = 64
 	// MaxSourceChannels bounds the sessions and forwards one source holds open over all its connections: each may buffer
-	// 2 MiB each way in the daemon, which a meter holds a connection to.
+	// 2 MiB each way in the daemon, which third_party/crypto keeps to about that in memory.
 	MaxSourceChannels = 64
 	// MaxChannels is that bound for all sources together.
 	MaxChannels = 512
@@ -91,18 +91,14 @@ type Server struct {
 	channels map[netip.Addr]int
 	open     int
 	logins   map[netip.Addr]*rate.Limiter
-	slack    int64
-	ledgers  map[netip.Addr]*ledger
 }
 
 // conn is one guest connection; login is set once it is through.
 type conn struct {
 	req    Request
-	guest  *meter
+	guest  net.Conn
 	login  *Login
 	server *ssh.Client
-	// metered is the connection under server.
-	metered *meter
 }
 
 // New makes the host key this daemon's life presents, which the CA signs anew for each connection.
@@ -118,7 +114,6 @@ func New(cfg Config) (*Server, error) {
 	return &Server{
 		cfg: cfg, host: host, log: lograte.New(cfg.Log, "ssh"),
 		conns: map[*conn]struct{}{}, channels: map[netip.Addr]int{}, logins: map[netip.Addr]*rate.Limiter{},
-		slack: sourceSlack, ledgers: map[netip.Addr]*ledger{},
 	}, nil
 }
 
@@ -183,7 +178,7 @@ func (s *Server) serve(ctx context.Context, guest net.Conn) {
 
 		return
 	}
-	c := &conn{req: Request{Source: source, Destination: destination}, guest: newMeter(guest, s.ledger(source))}
+	c := &conn{req: Request{Source: source, Destination: destination}, guest: guest}
 	if !s.track(c) {
 		s.log.Printf(source, "ssh: refused a connection of %s: it holds %d already", source, MaxSourceConns)
 
@@ -205,7 +200,7 @@ func (s *Server) serve(ctx context.Context, guest net.Conn) {
 	if ok, err := s.cfg.Director.Allowed(ctx, source, *c.login); err != nil || !ok {
 		return
 	}
-	relay(ctx, down, chans, reqs, c.server, meters{guest: c.guest, server: c.metered}, func() bool { return s.takeChannel(source) }, func() { s.freeChannel(source) })
+	relay(ctx, down, chans, reqs, c.server, func() bool { return s.takeChannel(source) }, func() { s.freeChannel(source) })
 }
 
 // handshake logs the guest in only once the proxy is logged in to the server, so a refusal reaches the guest as one.
@@ -289,7 +284,7 @@ func (s *Server) login(ctx context.Context, c *conn) error {
 		return told("the login could not be checked; ask the server administrator to read the shard daemon log", err)
 	}
 
-	server, metered, err := dial(ctx, login, c.guest.ledger)
+	server, err := Dial(ctx, login)
 	if err != nil {
 		s.log.Printf(c.req.Source, "ssh: %s to %s@%s with key %s: %v", c.req.Source, login.User, login.Host, login.Key, err)
 
@@ -297,7 +292,7 @@ func (s *Server) login(ctx context.Context, c *conn) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c.server, c.metered, c.login = server, metered, &login
+	c.server, c.login = server, &login
 
 	return nil
 }
@@ -322,19 +317,6 @@ func (s *Server) track(c *conn) bool {
 	s.conns[c] = struct{}{}
 
 	return true
-}
-
-// ledger is what the connections of source share. The addresses are the sandboxes' own range, so the map stays small.
-func (s *Server) ledger(source netip.Addr) *ledger {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l, ok := s.ledgers[source]
-	if !ok {
-		l = newLedger(s.slack)
-		s.ledgers[source] = l
-	}
-
-	return l
 }
 
 // mayLogin counts one login of source. The addresses are the sandboxes' own range, so the map stays small.

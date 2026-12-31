@@ -132,7 +132,7 @@ fmt-check:
 	golangci-lint fmt --diff
 
 vuln:
-	go run $(GOVULNCHECK) ./...
+	scripts/vuln.sh $(GOVULNCHECK)
 
 # Regenerates the spec and the REST API reference pages from the routes; a unit test fails while either differs (SHARD-489, SHARD-714).
 openapi:

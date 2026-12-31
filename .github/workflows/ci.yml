@@ -166,7 +166,10 @@ jobs:
           cache: true
 
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
+        run: scripts/vuln.sh golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }}
+
+      - name: the copy of x/crypto is upstream plus our patch
+        run: scripts/crypto-upstream.sh
 
   # Unit tests on the oldest and the newest Python the SDK supports; the shared suite needs a daemon.
   python-sdk:
