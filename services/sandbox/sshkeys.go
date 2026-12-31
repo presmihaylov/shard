@@ -294,7 +294,7 @@ func (s *Stores) AllowSSHServer(ctx context.Context, name string, req SSHServerR
 	if err != nil {
 		return SSHKeyView{}, err
 	}
-	_, signer, err := s.cfg.SSHKeys.Signer(name)
+	tried, signer, err := s.cfg.SSHKeys.Signer(name)
 	if err != nil {
 		return SSHKeyView{}, keyRefused(err)
 	}
@@ -305,7 +305,17 @@ func (s *Stores) AllowSSHServer(ctx context.Context, name string, req SSHServerR
 		return SSHKeyView{}, err
 	}
 
-	view, err := s.keyView(s.cfg.SSHKeys.Allow(name, server, func() error { return s.serverFree(name, server) }))
+	view, err := s.keyView(s.cfg.SSHKeys.Allow(name, server, func() error {
+		current, err := s.cfg.SSHKeys.Get(name)
+		if err != nil {
+			return err
+		}
+		if current.PublicKey != tried.PublicKey {
+			return &RequestError{Err: fmt.Errorf("ssh key %s was replaced while %s was checked, so nothing changed: run it again", name, server)}
+		}
+
+		return s.serverFree(name, server)
+	}))
 	if err != nil {
 		return SSHKeyView{}, err
 	}
@@ -477,7 +487,8 @@ func (s *Service) GrantSSHKey(ctx context.Context, ref, name string) (models.San
 	}
 	defer unlock()
 	if slices.Contains(sb.SSHKeys, name) {
-		return sb, nil
+		// The grant before may have failed to reach the guest.
+		return sb, s.vouchRunning(ctx, id, sb.State)
 	}
 	// A key removed with --force leaves its name behind, which is no reason to refuse another.
 	held := slices.DeleteFunc(slices.Clone(sb.SSHKeys), func(other string) bool {
@@ -496,13 +507,20 @@ func (s *Service) GrantSSHKey(ctx context.Context, ref, name string) (models.San
 
 		return models.Sandbox{}, fmt.Errorf("the host did not take the rules of ssh key %s, so it is not granted: %w", name, errors.Join(err, revert))
 	}
-	if sb.State == models.StateRunning {
-		if err := s.vouchSSH(ctx, id); err != nil {
-			return models.Sandbox{}, err
-		}
+	if err := s.vouchRunning(ctx, id, sb.State); err != nil {
+		return models.Sandbox{}, err
 	}
 
 	return s.record(id)
+}
+
+// vouchRunning is vouchSSH for a sandbox that runs; any other gets it when it starts or resumes.
+func (s *Service) vouchRunning(ctx context.Context, id string, state models.State) error {
+	if state != models.StateRunning {
+		return nil
+	}
+
+	return s.vouchSSH(ctx, id)
 }
 
 // UngrantSSHKey takes a key off a sandbox and ends the connections it made with it.
@@ -515,12 +533,12 @@ func (s *Service) UngrantSSHKey(ctx context.Context, ref, name string) (models.S
 		return models.Sandbox{}, err
 	}
 	defer unlock()
-	if !slices.Contains(sb.SSHKeys, name) {
-		return sb, nil
+	if slices.Contains(sb.SSHKeys, name) {
+		if err := s.writeSSHKeys(id, func(keys []string) []string { return without(keys, name) }); err != nil {
+			return models.Sandbox{}, err
+		}
 	}
-	if err := s.writeSSHKeys(id, func(keys []string) []string { return without(keys, name) }); err != nil {
-		return models.Sandbox{}, err
-	}
+	// Also for a key it does not hold: the ungrant before may have failed here.
 	if err := s.cfg.Network.Reapply(ctx, id); uncutOnly(err) != nil {
 		return models.Sandbox{}, &CauseError{Text: "the ssh key is off the sandbox, but the host rules are as they were", Err: err}
 	}

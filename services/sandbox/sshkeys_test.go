@@ -221,3 +221,65 @@ func TestAGrantIsOnTheRecordBeforeTheHostRules(t *testing.T) {
 		t.Errorf("ungrant = %v, %v, want no key", got.SSHKeys, err)
 	}
 }
+
+func TestAServerIsNotStoredForAKeyReplacedDuringItsLogin(t *testing.T) {
+	stores, keys := newSSHStores(t)
+	if _, err := stores.CreateSSHKey("web"); err != nil {
+		t.Fatal(err)
+	}
+	private, _, err := sshproxy.Generate("new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, hostKey := sshServer(t, func(string, ssh.PublicKey) bool {
+		_, err := stores.SetSSHKey(context.Background(), "web", sandbox.SSHKeyRequest{PrivateKey: string(private)})
+
+		return err == nil
+	})
+
+	_, err = stores.AllowSSHServer(t.Context(), "web", sandbox.SSHServerRequest{SSHLogin: loginTo(port), HostKey: hostKey})
+	if err == nil || !strings.Contains(err.Error(), "was replaced") {
+		t.Fatalf("allow with a key replaced during its login = %v, want a refusal", err)
+	}
+	if held, err := keys.Get("web"); err != nil || len(held.Servers) != 0 {
+		t.Errorf("the new key has the servers %+v, %v, and none of them took it", held.Servers, err)
+	}
+}
+
+func TestAGrantTriesTheGuestAgainAfterItFailed(t *testing.T) {
+	broken := errors.New("no CA")
+	keys, err := sshkey.New(filepath.Join(t.TempDir(), "ssh-keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb := running()
+	svc, _ := newService(t, &recorder{}, sb, func(cfg *sandbox.Config) {
+		cfg.SSHKeys = keys
+		cfg.SSHCA = func() (*sshproxy.CA, error) { return nil, broken }
+	})
+	if _, err := keys.Create("web", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, attempt := range []string{"first", "second"} {
+		if _, err := svc.GrantSSHKey(t.Context(), sb.ID, "web"); !errors.Is(err, broken) {
+			t.Errorf("the %s grant = %v, want the guest's failure", attempt, err)
+		}
+	}
+}
+
+func TestAnUngrantTriesTheHostRulesAgainAfterTheyFailed(t *testing.T) {
+	sb := running()
+	sb.SSHKeys = []string{"web"}
+	svc, l, _ := grantService(t, sb)
+	l.repo.r.fail = []string{"net.Reapply"}
+	for _, attempt := range []string{"first", "second"} {
+		if _, err := svc.UngrantSSHKey(t.Context(), sb.ID, "web"); err == nil {
+			t.Errorf("the %s ungrant passed while the host kept its rules", attempt)
+		}
+	}
+	l.repo.r.fail = nil
+	if got, err := svc.UngrantSSHKey(t.Context(), sb.ID, "web"); err != nil || got.SSHKeys != nil {
+		t.Errorf("ungrant = %v, %v, want no key", got.SSHKeys, err)
+	}
+}
