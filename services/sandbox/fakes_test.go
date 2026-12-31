@@ -23,6 +23,7 @@ import (
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/secret"
+	"github.com/presmihaylov/shard/services/supervisor"
 )
 
 // recorder logs what the fakes were asked in order; a name in fail fails every call, a name#N the Nth only.
@@ -565,6 +566,10 @@ func (f *fakeProvider) Exec(ctx context.Context, id string, spec models.ExecSpec
 
 	if f.serve != nil {
 		return f.serve(spec)
+	}
+	// A copied sandbox has its known_hosts read, which most tests hold none of.
+	if slices.Equal(spec.Argv, []string{supervisor.InitPath, supervisor.FilesMode}) {
+		return models.ExitStatus{}, supervisor.WriteMessage(spec.Stdout, supervisor.FileReply{Stat: &models.FileStat{Type: models.FileRegular}})
 	}
 
 	if spec.Report != nil && !f.execNoPID {

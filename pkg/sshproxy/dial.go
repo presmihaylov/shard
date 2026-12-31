@@ -75,6 +75,12 @@ func SameKey(a, b ssh.PublicKey) bool {
 
 // Dial logs in to the server, and signs nothing before the server proved it holds the host key.
 func Dial(ctx context.Context, login Login) (*ssh.Client, error) {
+	client, _, err := dial(ctx, login)
+
+	return client, err
+}
+
+func dial(ctx context.Context, login Login) (*ssh.Client, *meter, error) {
 	var mismatch error
 	reached := false
 	cfg := &ssh.ClientConfig{
@@ -91,21 +97,21 @@ func Dial(ctx context.Context, login Login) (*ssh.Client, error) {
 			return mismatch
 		},
 	}
-	client, err := connect(ctx, login.Address, cfg)
+	client, metered, err := connect(ctx, login.Address, cfg)
 	if err == nil {
-		return client, nil
+		return client, metered, nil
 	}
 	if mismatch != nil {
-		return nil, mismatch
+		return nil, nil, mismatch
 	}
 	if negotiated(err) {
-		return nil, &HostKeyError{Host: login.Host, Want: ssh.FingerprintSHA256(login.HostKey)}
+		return nil, nil, &HostKeyError{Host: login.Host, Want: ssh.FingerprintSHA256(login.HostKey)}
 	}
 	if reached && ctx.Err() == nil && !broken(err) {
-		return nil, &RefusedError{Host: login.Host, User: login.User, Err: err}
+		return nil, nil, &RefusedError{Host: login.Host, User: login.User, Err: err}
 	}
 
-	return nil, &UnreachableError{Host: login.Host, Err: err}
+	return nil, nil, &UnreachableError{Host: login.Host, Err: err}
 }
 
 // scanned is the host key kinds a scan asks for, the one to show first at the front.
@@ -125,7 +131,7 @@ func HostKeys(ctx context.Context, host string, address netip.AddrPort, enough f
 			algorithms = append(algorithms, hostKeyAlgorithms(kind)...)
 		}
 		var found ssh.PublicKey
-		_, err := connect(ctx, address, &ssh.ClientConfig{
+		_, _, err := connect(ctx, address, &ssh.ClientConfig{
 			HostKeyAlgorithms: algorithms,
 			HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 				found = key
@@ -150,17 +156,18 @@ func HostKeys(ctx context.Context, host string, address netip.AddrPort, enough f
 	return keys, nil
 }
 
-func connect(ctx context.Context, address netip.AddrPort, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+func connect(ctx context.Context, address netip.AddrPort, cfg *ssh.ClientConfig) (*ssh.Client, *meter, error) {
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
 	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address.String())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	metered := newMeter(raw)
 	// The handshake reads no context, so the end of one closes the connection under it.
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() }) //nolint:errcheck // the handshake returns the fault
-	conn, chans, reqs, err := ssh.NewClientConn(raw, address.String(), cfg)
+	conn, chans, reqs, err := ssh.NewClientConn(metered, address.String(), cfg)
 	if !stop() && err == nil {
 		err = context.Cause(ctx)
 	}
@@ -169,10 +176,10 @@ func connect(ctx context.Context, address netip.AddrPort, cfg *ssh.ClientConfig)
 			err = errors.Join(err, cerr)
 		}
 
-		return nil, err
+		return nil, nil, err
 	}
 
-	return ssh.NewClient(conn, chans, reqs), nil
+	return ssh.NewClient(conn, chans, reqs), metered, nil
 }
 
 // hostKeyAlgorithms is the signatures a key of this kind makes; ssh-rsa itself is SHA-1, which no server is asked for.

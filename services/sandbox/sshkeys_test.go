@@ -387,3 +387,25 @@ func TestAForkTrustsTheProxyByACAOfItsOwn(t *testing.T) {
 		t.Errorf("the fork's known_hosts is %q, want its own CA in place of the source's", held)
 	}
 }
+
+func TestACopyWithNoKeyStopsTrustingTheSourcesCA(t *testing.T) {
+	root, err := sshproxy.LoadCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := forkSource()
+	ca, err := root.Sandbox(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, l := newService(t, &recorder{}, source)
+	held := ca.KnownHosts("mine ssh-ed25519 AAAA\n")
+	l.provider.serve = knownHostsGuest(t, &held)
+
+	if _, err := svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if held != "mine ssh-ed25519 AAAA\n" {
+		t.Errorf("the fork's known_hosts is %q, want the source's CA gone", held)
+	}
+}

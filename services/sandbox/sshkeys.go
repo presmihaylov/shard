@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -508,6 +509,8 @@ func (s *Service) GrantSSHKey(ctx context.Context, ref, name string) (models.San
 	}
 	if err := s.cfg.Network.Reapply(ctx, id); uncutOnly(err) != nil {
 		revert := s.writeSSHKeys(id, func(keys []string) []string { return without(keys, name) })
+		// A login that landed in between was allowed then, and this ends it.
+		revert = errors.Join(revert, uncutOnly(s.cfg.Network.Reapply(ctx, id)))
 
 		return models.Sandbox{}, fmt.Errorf("the host did not take the rules of ssh key %s, so it is not granted: %w", name, errors.Join(err, revert))
 	}
@@ -584,6 +587,7 @@ const (
 	knownHosts = "/etc/ssh/ssh_known_hosts"
 	// maxKnownHosts bounds what is read of the guest's file, which the guest may have made any size.
 	maxKnownHosts = 1 << 20
+	copiedWait    = 30 * time.Second
 )
 
 // vouchSSH makes the guest trust the ssh proxy, before anything in it can dial a server; a sandbox with no key is left alone.
@@ -595,27 +599,49 @@ func (s *Service) vouchSSH(ctx context.Context, id string) error {
 	if len(sb.SSHKeys) == 0 {
 		return nil
 	}
-	if err := s.writeKnownHosts(ctx, id); err != nil {
-		return &CauseError{Text: fmt.Sprintf("sandbox %s is running, but its ssh clients do not trust the ssh proxy yet, so they refuse to connect; start it again", nameOf(id, sb)), Err: err}
-	}
 
-	return nil
+	return s.vouched(id, sb, s.writeKnownHosts(ctx, id, true))
 }
 
-func (s *Service) writeKnownHosts(ctx context.Context, id string) error {
-	root, err := s.cfg.SSHCA()
+// vouchCopied is vouchSSH for a disk that came from another sandbox, whose CA must go even when the copy has no key.
+func (s *Service) vouchCopied(ctx context.Context, id string) error {
+	sb, err := s.cfg.Repo.Get(id)
 	if err != nil {
 		return err
 	}
-	ca, err := root.Sandbox(id)
-	if err != nil {
-		return err
+
+	// A guest that does not answer must not hold a copy nobody gave a key to.
+	ctx, cancel := context.WithTimeout(ctx, copiedWait)
+	defer cancel()
+
+	return s.vouched(id, sb, s.writeKnownHosts(ctx, id, len(sb.SSHKeys) != 0))
+}
+
+func (s *Service) vouched(id string, sb models.Sandbox, err error) error {
+	if err == nil {
+		return nil
 	}
+
+	return &CauseError{Text: fmt.Sprintf("sandbox %s is running, but shard could not set which ssh servers its clients trust; start it again", nameOf(id, sb)), Err: err}
+}
+
+func (s *Service) writeKnownHosts(ctx context.Context, id string, trust bool) error {
 	held, err := s.readKnownHosts(ctx, id)
 	if err != nil {
 		return err
 	}
-	want := ca.KnownHosts(held)
+	want := sshproxy.WithoutCA(held)
+	if trust {
+		root, err := s.cfg.SSHCA()
+		if err != nil {
+			return err
+		}
+		ca, err := root.Sandbox(id)
+		if err != nil {
+			return err
+		}
+		want = ca.KnownHosts(held)
+	}
 	if want == held {
 		return nil
 	}

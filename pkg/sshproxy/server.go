@@ -23,7 +23,7 @@ const (
 	// MaxSourceConns bounds the connections one source holds open, each of which holds a login on a server.
 	MaxSourceConns = 64
 	// MaxSourceChannels bounds the sessions and forwards one source holds open over all its connections: each may buffer
-	// 2 MiB each way in the daemon.
+	// 2 MiB each way in the daemon, which a meter holds a connection to.
 	MaxSourceChannels = 64
 	// MaxChannels is that bound for all sources together.
 	MaxChannels = 512
@@ -35,6 +35,7 @@ const (
 	handshakeTimeout = 45 * time.Second
 	keepaliveEvery   = 30 * time.Second
 	keepaliveWait    = 15 * time.Second
+	answerWait       = time.Minute
 	serverVersion    = "SSH-2.0-OpenSSH_9.9 shard"
 )
 
@@ -95,9 +96,11 @@ type Server struct {
 // conn is one guest connection; login is set once it is through.
 type conn struct {
 	req    Request
-	guest  net.Conn
+	guest  *meter
 	login  *Login
 	server *ssh.Client
+	// metered is the connection under server.
+	metered *meter
 }
 
 // New makes the host key this daemon's life presents, which the CA signs anew for each connection.
@@ -164,7 +167,7 @@ func (s *Server) Recheck(ctx context.Context) {
 			reason = err.Error()
 		}
 		s.log.Printf(c.req.Source, "ssh: closed the connection of %s to %s@%s: %s", c.req.Source, held.User, held.Host, reason)
-		s.report("close a guest's ssh connection", c.guest.Close())
+		s.hangup(c)
 	}
 }
 
@@ -177,7 +180,7 @@ func (s *Server) serve(ctx context.Context, guest net.Conn) {
 
 		return
 	}
-	c := &conn{req: Request{Source: source, Destination: destination}, guest: guest}
+	c := &conn{req: Request{Source: source, Destination: destination}, guest: newMeter(guest)}
 	if !s.track(c) {
 		s.log.Printf(source, "ssh: refused a connection of %s: it holds %d already", source, MaxSourceConns)
 
@@ -199,7 +202,7 @@ func (s *Server) serve(ctx context.Context, guest net.Conn) {
 	if ok, err := s.cfg.Director.Allowed(ctx, source, *c.login); err != nil || !ok {
 		return
 	}
-	relay(ctx, down, chans, reqs, c.server, func() bool { return s.takeChannel(source) }, func() { s.freeChannel(source) })
+	relay(ctx, down, chans, reqs, c.server, meters{guest: c.guest, server: c.metered}, func() bool { return s.takeChannel(source) }, func() { s.freeChannel(source) })
 }
 
 // handshake logs the guest in only once the proxy is logged in to the server, so a refusal reaches the guest as one.
@@ -283,7 +286,7 @@ func (s *Server) login(ctx context.Context, c *conn) error {
 		return told("the login could not be checked; ask the server administrator to read the shard daemon log", err)
 	}
 
-	server, err := Dial(ctx, login)
+	server, metered, err := dial(ctx, login)
 	if err != nil {
 		s.log.Printf(c.req.Source, "ssh: %s to %s@%s with key %s: %v", c.req.Source, login.User, login.Host, login.Key, err)
 
@@ -291,7 +294,7 @@ func (s *Server) login(ctx context.Context, c *conn) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c.server, c.login = server, &login
+	c.server, c.metered, c.login = server, metered, &login
 
 	return nil
 }
@@ -363,7 +366,15 @@ func (s *Server) closeAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for c := range s.conns {
-		s.report("close a guest's ssh connection", c.guest.Close())
+		s.hangup(c)
+	}
+}
+
+// hangup closes both sides, as a relay that waits on one does not see the other close.
+func (s *Server) hangup(c *conn) {
+	s.report("close a guest's ssh connection", c.guest.Close())
+	if c.server != nil {
+		s.report("close a server's ssh connection", c.server.Close())
 	}
 }
 

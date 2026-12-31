@@ -84,17 +84,22 @@ func (ca *CA) Sandbox(id string) (*SandboxCA, error) {
 
 // KnownHosts is a guest's known_hosts with the CA's line in it and the line of any other sandbox's or shard's CA gone; every other line stays.
 func (ca *SandboxCA) KnownHosts(held string) string {
+	held = WithoutCA(held)
+	if held != "" && !strings.HasSuffix(held, "\n") {
+		held += "\n"
+	}
+
+	return held + fmt.Sprintf("@cert-authority * %s %s\n", AuthorizedKey(ca.signer.PublicKey()), caMark)
+}
+
+// WithoutCA is a guest's known_hosts with no ssh proxy's CA in it.
+func WithoutCA(held string) string {
 	var b strings.Builder
 	for line := range strings.Lines(held) {
-		if strings.HasSuffix(strings.TrimSpace(line), " "+caMark) {
-			continue
+		if !strings.HasSuffix(strings.TrimSpace(line), " "+caMark) {
+			b.WriteString(line)
 		}
-		b.WriteString(line)
 	}
-	if b.Len() != 0 && !strings.HasSuffix(b.String(), "\n") {
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "@cert-authority * %s %s\n", AuthorizedKey(ca.signer.PublicKey()), caMark)
 
 	return b.String()
 }

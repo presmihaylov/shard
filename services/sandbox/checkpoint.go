@@ -426,7 +426,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		return models.Sandbox{}, err
 	}
 	// The fork's disk trusts the proxy as the source did, and each sandbox has a CA of its own.
-	if err := s.vouchSSH(ctx, id); err != nil {
+	if err := s.vouchCopied(ctx, id); err != nil {
 		return models.Sandbox{}, err
 	}
 

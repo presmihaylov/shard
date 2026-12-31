@@ -19,6 +19,7 @@ import (
 	"github.com/presmihaylov/shard/services/image"
 	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/secret"
+	"github.com/presmihaylov/shard/services/supervisor"
 )
 
 // recorder is the shared log of what the fakes were asked to do and in which order.
@@ -367,6 +368,10 @@ func (f *fakeLifecycleProvider) Exec(_ context.Context, id string, spec models.E
 
 	if f.serve != nil {
 		return f.serve(spec)
+	}
+	// A copied sandbox has its known_hosts read, and this one holds none.
+	if slices.Equal(spec.Argv, []string{supervisor.InitPath, supervisor.FilesMode}) {
+		return models.ExitStatus{}, supervisor.WriteMessage(spec.Stdout, supervisor.FileReply{Stat: &models.FileStat{Type: models.FileRegular}})
 	}
 
 	if f.execErr != nil {

@@ -1005,7 +1005,11 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	if err != nil {
 		return fmt.Errorf("sandbox %s is running but its record was not updated: %w", id, err)
 	}
-	if err := s.vouchSSH(ctx, id); err != nil {
+	vouch := s.vouchSSH
+	if sb.Snapshot != "" {
+		vouch = s.vouchCopied
+	}
+	if err := vouch(ctx, id); err != nil {
 		return err
 	}
 
