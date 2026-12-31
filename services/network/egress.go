@@ -16,6 +16,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/netstack"
 	"github.com/presmihaylov/shard/pkg/proxy"
+	"github.com/presmihaylov/shard/pkg/sshproxy"
 )
 
 // EgressSource says what every fronted sandbox compiles to; nil is no policy and no secret anywhere. A *HeldChains error comes with every chain.
@@ -85,7 +86,24 @@ type Chain struct {
 	Address netip.Addr
 	Policy  bool
 	Rules   []Compiled
+	// SSH is the servers the sandbox holds a key for, whose connections go to the ssh proxy.
+	SSH []SSHTarget
+	// SSHOnly is a sandbox with a key and neither a policy nor a secret, so its web ports go straight out.
+	SSHOnly bool
 }
+
+// SSHTarget is one server's address and port: the name a sandbox resolves, or an address when Host is empty.
+type SSHTarget struct {
+	Host string
+	Addr netip.Addr
+	Port int
+}
+
+// web says the chain's web ports go to the proxy.
+func (c Chain) web() bool { return !c.SSHOnly }
+
+// resolves says the chain's lookups go to shard's resolver whatever nameserver the guest asks: a name rule and a named server both match through the answers.
+func (c Chain) resolves() bool { return c.Policy || len(c.SSH) != 0 }
 
 // Compiled is one rule with its addresses as prefixes, or a name rule's name. Protocol empty is every protocol.
 type Compiled struct {
@@ -145,9 +163,12 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 	// A fronted sandbox's web ports land on the proxy, which is the one thing on the host a sandbox may reach.
 	fmt.Fprintf(&b, "\tchain prerouting {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
 	for _, chain := range chains {
-		fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s tcp dport 80 dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.gateway, proxy.PlainPort)
-		fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s tcp dport 443 dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.gateway, proxy.TLSPort)
-		if !chain.Policy {
+		s.writeSSHRedirects(&b, chain)
+		if chain.web() {
+			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s tcp dport 80 dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.gateway, proxy.PlainPort)
+			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s tcp dport 443 dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.gateway, proxy.TLSPort)
+		}
+		if !chain.resolves() {
 			continue
 		}
 		// A policy attached after the create finds a resolv.conf that still names a public resolver, so :53 is caught.
@@ -159,10 +180,12 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 	fmt.Fprintf(&b, "\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n")
 	fmt.Fprintf(&b, "\t\tiifname %q ct state established,related accept\n", s.cfg.Bridge)
 	for _, chain := range chains {
-		proxied := fmt.Sprintf("iifname %q ip saddr %s ip daddr %s tcp dport { %d, %d }", s.cfg.Bridge, chain.Address, s.gateway, proxy.PlainPort, proxy.TLSPort)
-		// Each rule counts only its own sandbox's connections, so one sandbox past its share never refuses another (SHARD-350).
-		over := fmt.Sprintf("%s ct count over %d", proxied, proxy.MaxSourceConns)
-		fmt.Fprintf(&b, "\t\t%s %s\n\t\t%s drop\n\t\t%s accept\n", over, logStatement(RuleLimit), over, proxied)
+		if chain.web() {
+			s.writeProxied(&b, chain, fmt.Sprintf("{ %d, %d }", proxy.PlainPort, proxy.TLSPort), proxy.MaxSourceConns)
+		}
+		if len(chain.SSH) != 0 {
+			s.writeProxied(&b, chain, strconv.Itoa(sshproxy.Port), sshproxy.MaxSourceConns)
+		}
 	}
 	// Every sandbox may ask the resolver, so one whose policy was detached keeps resolving; the resolver judges by source.
 	fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s udp dport %d accept\n", s.cfg.Bridge, s.gateway, dns.Port)
@@ -228,6 +251,25 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 	b.WriteString("\t}\n}\n")
 
 	return b.String()
+}
+
+// writeProxied lets one sandbox reach a proxy's ports, up to its share.
+func (s *Service) writeProxied(b *strings.Builder, chain Chain, ports string, most int) {
+	proxied := fmt.Sprintf("iifname %q ip saddr %s ip daddr %s tcp dport %s", s.cfg.Bridge, chain.Address, s.gateway, ports)
+	// Each rule counts only its own sandbox's connections, so one sandbox past its share never refuses another (SHARD-350).
+	over := fmt.Sprintf("%s ct count over %d", proxied, most)
+	fmt.Fprintf(b, "\t\t%s %s\n\t\t%s drop\n\t\t%s accept\n", over, logStatement(RuleLimit), over, proxied)
+}
+
+// writeSSHRedirects turns the sandbox's connections to each server it holds a key for to the ssh proxy, and no other connection.
+func (s *Service) writeSSHRedirects(b *strings.Builder, chain Chain) {
+	for i, target := range chain.SSH {
+		match := target.Addr.String()
+		if target.Host != "" {
+			match = "@" + sshSetName(s.hostInterface(chain.Address), i)
+		}
+		fmt.Fprintf(b, "\t\tiifname %q ip saddr %s ip daddr %s tcp dport %d dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, match, target.Port, s.gateway, sshproxy.Port)
+	}
 }
 
 // nftLine is where nft names the line of its stdin it refused.

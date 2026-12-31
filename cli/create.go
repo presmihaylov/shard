@@ -133,6 +133,7 @@ func sandboxFlags(flags *flag.FlagSet, req *sandbox.CreateRequest) {
 	flags.StringVar(&req.Name, "name", "", "")
 	flags.Var((*envList)(&req.Env), "env", "")
 	flags.Var(&secretList{names: &req.Secrets, env: &req.SecretEnv}, "secret", "")
+	flags.Var((*sshKeyList)(&req.SSHKeys), "ssh-key", "")
 	flags.StringVar(&req.Policy, "policy", "", "")
 	flags.StringVar(&req.WorkDir, "workdir", "", "")
 	flags.StringVar(&req.User, "user", "", "")
@@ -353,6 +354,23 @@ func (e *envList) Set(value string) error {
 	}
 
 	*e = append(*e, value)
+
+	return nil
+}
+
+// sshKeyList is --ssh-key, which refuses a name the store could not hold before anything is pulled.
+type sshKeyList []string
+
+func (l *sshKeyList) String() string { return strings.Join(*l, ",") }
+
+func (l *sshKeyList) Set(value string) error {
+	if err := sandbox.ValidSSHKeyName(value); err != nil {
+		return err
+	}
+	if slices.Contains(*l, value) {
+		return errors.New("the same ssh key was given twice")
+	}
+	*l = append(*l, value)
 
 	return nil
 }

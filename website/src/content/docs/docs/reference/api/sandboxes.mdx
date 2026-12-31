@@ -1,6 +1,6 @@
 ---
 title: Sandboxes
-description: The routes that create and manage sandboxes, read their egress decisions, manage their secrets and attach policies.
+description: The routes that create and manage sandboxes, read their egress decisions, manage their secrets and ssh keys and attach policies.
 sidebar:
   order: 2
 ---
@@ -58,7 +58,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 `POST /v0/sandboxes` · scope `sandbox:write`
 
-A create that names secrets or sets sandbox\_secrets also needs the secret:\* scope, one that names a policy needs policy:\*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.
+A create that names secrets or ssh keys, or sets sandbox\_secrets, also needs the secret:\* scope, one that names a policy needs policy:\*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.
 
 **Parameters**
 
@@ -360,6 +360,40 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | --- | --- |
 | 200 | [Sandbox](#sandbox) as `application/json` |
 
+## Let a sandbox log in with an ssh key
+
+`PUT /v0/sandboxes/{id}/ssh-keys/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+| `name` | path | string | yes | The ssh key name. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [Sandbox](#sandbox) as `application/json` |
+
+## Take an ssh key off a sandbox
+
+`DELETE /v0/sandboxes/{id}/ssh-keys/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+| `name` | path | string | yes | The ssh key name. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [Sandbox](#sandbox) as `application/json` |
+
 ## Objects
 
 ### CopyRequest
@@ -390,6 +424,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `secret_env` | object | no | The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable. |
 | `secrets` | array of string | no | The names of stored secrets to grant. The sandbox gets a placeholder for each, never the value. |
 | `snapshot` | string | no | The snapshot id or name to create from. A create names exactly one of image and snapshot. |
+| `ssh_keys` | array of string | no | The names of stored ssh keys the sandbox logs in with. The sandbox never gets the private key. |
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once. From 0 to 900. |
 | `user` | string | no | The default user for commands. |
 | `workdir` | string | no | The default directory for commands. |
@@ -429,7 +464,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `reason` | string | no |  |
 | `rule` | string | yes |  |
 | `rule_text` | string | no |  |
-| `source` | string | yes | One of `proxy`, `host`, `dns`. |
+| `source` | string | yes | One of `proxy`, `host`, `dns`, `ssh`. |
 | `time` | string (date-time) | yes |  |
 | `verdict` | string | yes | One of `allow`, `deny`. |
 
@@ -482,6 +517,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `secret_env` | object | no | The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no |  |
+| `ssh_keys` | array of string | no | The ssh keys the sandbox logs in with, by name. |
 | `started_at` | string (date-time) | no |  |
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. A stop can set its own with grace\_seconds. Older daemons leave the field out and wait 30. |
@@ -601,6 +637,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `secret_env` | object | no | The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable. |
 | `secrets` | array of string | no |  |
 | `snapshot` | string | no |  |
+| `ssh_keys` | array of string | no | The ssh keys the sandbox logs in with, by name. |
 | `started_at` | string (date-time) | no |  |
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. A stop can set its own with grace\_seconds. Older daemons leave the field out and wait 30. |

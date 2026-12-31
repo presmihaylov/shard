@@ -5,6 +5,7 @@ from .copy_request import CopyRequest
 from .create_line import CreateLine
 from .create_request import CreateRequest
 from .create_request_secret_env import CreateRequestSecretEnv
+from .create_ssh_key_request import CreateSSHKeyRequest
 from .create_token_request import CreateTokenRequest
 from .created_token import CreatedToken
 from .destination import Destination
@@ -87,6 +88,14 @@ from .secrets_response import SecretsResponse
 from .snapshot import Snapshot
 from .snapshot_request import SnapshotRequest
 from .snapshots_response import SnapshotsResponse
+from .ssh_host_key import SSHHostKey
+from .ssh_host_request import SSHHostRequest
+from .ssh_key_request import SSHKeyRequest
+from .ssh_key_view import SSHKeyView
+from .ssh_keys_response import SshKeysResponse
+from .ssh_login import SSHLogin
+from .ssh_server import SSHServer
+from .ssh_server_request import SSHServerRequest
 from .stop_request import StopRequest
 from .terminal_size import TerminalSize
 from .version_response import VersionResponse
@@ -98,6 +107,7 @@ __all__ = (
     "CreateLine",
     "CreateRequest",
     "CreateRequestSecretEnv",
+    "CreateSSHKeyRequest",
     "CreateTokenRequest",
     "Destination",
     "DestinationKind",
@@ -179,6 +189,14 @@ __all__ = (
     "Snapshot",
     "SnapshotRequest",
     "SnapshotsResponse",
+    "SSHHostKey",
+    "SSHHostRequest",
+    "SSHKeyRequest",
+    "SshKeysResponse",
+    "SSHKeyView",
+    "SSHLogin",
+    "SSHServer",
+    "SSHServerRequest",
     "StopRequest",
     "TerminalSize",
     "VersionResponse",

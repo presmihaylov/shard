@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/ext4"
+	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
@@ -111,6 +113,9 @@ type Config struct {
 	Environments Environments
 	// ProxyCA hands a fronted sandbox the certificate it must trust, so the proxy can terminate its TLS.
 	ProxyCA func() ([]byte, error)
+	SSHKeys SSHKeys
+	// SSHCA is what a sandbox with an ssh key trusts the ssh proxy by.
+	SSHCA func() (*sshproxy.CA, error)
 	// PullTimeout bounds one pull; zero is no bound.
 	PullTimeout time.Duration
 	// SnapshotBudget bounds the host bytes all snapshots take together; zero takes DefaultSnapshotBudget.
@@ -211,6 +216,8 @@ type CreateRequest struct {
 	SecretEnv map[string]string `json:"secret_env,omitempty" doc:"The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable."`
 	// SandboxSecrets are secrets the sandbox owns: their values are set here, never in the host store, and go with the sandbox.
 	SandboxSecrets []SandboxSecretSpec `json:"sandbox_secrets,omitempty" maxItems:"256" doc:"Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy."`
+	// SSHKeys are the stored keys the ssh proxy signs with for the sandbox.
+	SSHKeys []string `json:"ssh_keys,omitempty" doc:"The names of stored ssh keys the sandbox logs in with. The sandbox never gets the private key."`
 	// Policy is what the host enforces for the sandbox.
 	Policy    string          `json:"policy,omitempty" doc:"The name of the stored network policy to attach."`
 	Resources ResourceRequest `json:"resources" required:"false"`
@@ -631,6 +638,9 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 	if _, err := s.grantSecrets(req); err != nil {
 		return models.Sandbox{}, err
 	}
+	if err := s.checkSSHKeys(cmp.Or(req.Name, "the new one"), req.SSHKeys); err != nil {
+		return models.Sandbox{}, err
+	}
 	if req.Policy != "" {
 		if _, err := s.cfg.Policies.Get(req.Policy); err != nil {
 			return models.Sandbox{}, policyRefused(req.Policy, err)
@@ -671,7 +681,7 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 
 	// The secrets are checked again with the pending record under the store's lock, so no set moves a placeholder between.
 	var sb models.Sandbox
-	err = s.frozenFor(req.Secrets, func() error {
+	record := func() error {
 		if _, err := s.grantSecrets(req); err != nil {
 			return err
 		}
@@ -687,6 +697,7 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 			SecretEnv: secretEnv(req),
 			// The values go in at Complete, which holds the request; the record names the secrets only.
 			SandboxSecrets: ownedNames(req.SandboxSecrets),
+			SSHKeys:        req.SSHKeys,
 			Policy:         req.Policy,
 			Ports:          byHostPort(req.Ports),
 			// Recorded, never resolved to 30 here, so a record says whether create named a grace.
@@ -696,7 +707,8 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 		sb = created
 
 		return err
-	})
+	}
+	err = s.frozenFor(req.Secrets, func() error { return s.frozenSSHKeys(cmp.Or(req.Name, "the new one"), req.SSHKeys, record) })
 	if err != nil {
 		// The record or the name failed after the admission, so nothing will ever write that disk.
 		if reserved != "" {
@@ -960,7 +972,7 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	}
 
 	// The rules are keyed by the address, which the record holds only now, so the host learns it before the guest runs.
-	if req.fronted() {
+	if req.fronted() || len(req.SSHKeys) != 0 {
 		if err := s.cfg.Network.Reapply(ctx, id); err != nil {
 			return err
 		}
@@ -992,6 +1004,9 @@ func (s *Service) Complete(ctx context.Context, id string, req CreateRequest) (e
 	})
 	if err != nil {
 		return fmt.Errorf("sandbox %s is running but its record was not updated: %w", id, err)
+	}
+	if err := s.vouchSSH(ctx, id); err != nil {
+		return err
 	}
 
 	return s.openPorts(id)

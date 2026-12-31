@@ -2,7 +2,7 @@
 title: Tokens
 description: The routes that create a token limited to given sandboxes and revoke it.
 sidebar:
-  order: 11
+  order: 12
 ---
 
 These routes make tokens for clients that may reach only some sandboxes. They answer over `shard serve`, to a token with the `token:write` scope. The daemon socket refuses them. This creates a token that can run commands in the sandbox `web` for an hour:

@@ -28,14 +28,21 @@ func sharedName(host string, rule Compiled) string {
 	return "shared_" + host + "_" + rule.ID
 }
 
+// sshSetName is the set of what one named server of a sandbox's keys resolved to.
+func sshSetName(host string, i int) string {
+	return "ssh_" + host + "_" + strconv.Itoa(i)
+}
+
 // namedSets computes every name rule's sets from one snapshot of what each sandbox resolved, for the chains about to be or already loaded.
 func (s *Service) namedSets(chains []Chain, tables map[string]table, now time.Time) namedSets {
 	sets := namedSets{}
 	for _, chain := range chains {
-		if !chain.Policy {
-			continue
-		}
 		host := s.hostInterface(chain.Address)
+		for i, target := range chain.SSH {
+			if target.Host != "" {
+				sets[sshSetName(host, i)] = tables[chain.ID].matched(Compiled{Host: target.Host}, now)
+			}
+		}
 		for _, rule := range chain.Rules {
 			if rule.Host == "" || len(rule.rawPorts()) == 0 {
 				continue

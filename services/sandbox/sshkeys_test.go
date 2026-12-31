@@ -1,0 +1,223 @@
+package sandbox_test
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/sshproxy"
+	"github.com/presmihaylov/shard/services/sandbox"
+	"github.com/presmihaylov/shard/services/sshkey"
+)
+
+// sshServer is a server on 127.0.0.1 that takes the logins accepts answers true for.
+func sshServer(t *testing.T, accepts func(user string, key ssh.PublicKey) bool) (port int, hostKey string) {
+	t.Helper()
+
+	_, host, err := sshproxy.Generate("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if !accepts(c.User(), key) {
+			return nil, errors.New("not this key")
+		}
+
+		return &ssh.Permissions{}, nil
+	}}
+	cfg.AddHostKey(host)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() }) //nolint:errcheck // the test is over
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				server, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				go func() {
+					for ch := range chans {
+						_ = ch.Reject(ssh.Prohibited, "") //nolint:errcheck // the client is leaving
+					}
+				}()
+				_ = server.Wait() //nolint:errcheck // it ends as the client leaves
+			}()
+		}
+	}()
+
+	return ln.Addr().(*net.TCPAddr).Port, sshproxy.AuthorizedKey(host.PublicKey())
+}
+
+type loopback struct{}
+
+func (loopback) Reach(context.Context, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+}
+
+func newSSHStores(t *testing.T, records ...models.Sandbox) (*sandbox.Stores, *sshkey.Store) {
+	t.Helper()
+
+	keys, err := sshkey.New(filepath.Join(t.TempDir(), "ssh-keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sandbox.NewStores(sandbox.StoresConfig{
+		Repo: &fakeRepo{r: &recorder{}, left: records}, SSHKeys: keys, Reach: loopback{},
+		Network: func() (sandbox.Reapplier, error) { return reapplying{}, nil },
+	}), keys
+}
+
+func loginTo(port int) sandbox.SSHLogin {
+	return sandbox.SSHLogin{User: "deploy", Host: "web.example.com", Port: port}
+}
+
+func TestAServerIsStoredOnlyOnceTheKeyLoggedInToIt(t *testing.T) {
+	stores, keys := newSSHStores(t)
+	key, err := stores.CreateSSHKey("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept := false
+	port, hostKey := sshServer(t, func(user string, k ssh.PublicKey) bool {
+		return accept && user == "deploy" && strings.HasPrefix(key.PublicKey, sshproxy.AuthorizedKey(k))
+	})
+
+	_, err = stores.AllowSSHServer(t.Context(), "web", sandbox.SSHServerRequest{SSHLogin: loginTo(port), HostKey: hostKey})
+	if _, refused := errors.AsType[*sshproxy.RefusedError](err); !refused {
+		t.Fatalf("allow of a server that refuses the key = %v, want a RefusedError", err)
+	}
+	if held, err := keys.Get("web"); err != nil || len(held.Servers) != 0 {
+		t.Fatalf("a refused login left %+v, %v", held.Servers, err)
+	}
+
+	accept = true
+	scanned, err := stores.ScanSSHHost(t.Context(), sandbox.SSHHostRequest{Host: "web.example.com", Port: port})
+	if err != nil || scanned.HostKey != hostKey {
+		t.Fatalf("scan = %+v, %v, want %s", scanned, err, hostKey)
+	}
+	_, err = stores.AllowSSHServer(t.Context(), "web", sandbox.SSHServerRequest{SSHLogin: loginTo(port), HostKey: "SHA256:wrong"})
+	if _, mismatch := errors.AsType[*sshproxy.HostKeyError](err); !mismatch {
+		t.Fatalf("allow with another fingerprint = %v, want a HostKeyError", err)
+	}
+	view, err := stores.AllowSSHServer(t.Context(), "web", sandbox.SSHServerRequest{SSHLogin: loginTo(port), HostKey: scanned.Fingerprint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Servers) != 1 || view.Servers[0].HostKey != hostKey {
+		t.Errorf("the fingerprint stored %+v, want the whole key %s", view.Servers, hostKey)
+	}
+}
+
+func TestAKeyIsReplacedOnlyWhenEveryServerTakesTheNewOne(t *testing.T) {
+	stores, _ := newSSHStores(t)
+	old, err := stores.CreateSSHKey("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, hostKey := sshServer(t, func(_ string, k ssh.PublicKey) bool {
+		return strings.HasPrefix(old.PublicKey, sshproxy.AuthorizedKey(k))
+	})
+	if _, err := stores.AllowSSHServer(t.Context(), "web", sandbox.SSHServerRequest{SSHLogin: loginTo(port), HostKey: hostKey}); err != nil {
+		t.Fatal(err)
+	}
+	private, signer, err := sshproxy.Generate("new")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := stores.SetSSHKey(t.Context(), "web", sandbox.SSHKeyRequest{PrivateKey: string(private)}); err == nil {
+		t.Fatal("a key its server refuses replaced the old one")
+	}
+	if held, err := stores.SSHKey("web"); err != nil || held.Fingerprint != old.Fingerprint {
+		t.Fatalf("the refused replace left %s, %v, want the old key", held.Fingerprint, err)
+	}
+	view, err := stores.SetSSHKey(t.Context(), "web", sandbox.SSHKeyRequest{PrivateKey: string(private), Force: true})
+	if err != nil || view.Fingerprint != ssh.FingerprintSHA256(signer.PublicKey()) || len(view.Servers) != 1 {
+		t.Errorf("a forced replace = %+v, %v, want the new key on the same server", view, err)
+	}
+}
+
+func TestAKeyInUseStaysAndItsNameIsNotReused(t *testing.T) {
+	stores, _ := newSSHStores(t, models.Sandbox{ID: "sb-1", Name: "agent", SSHKeys: []string{"web"}})
+	if _, err := stores.CreateSSHKey("web"); err == nil {
+		t.Fatal("a create reused the name of a removed key a sandbox still holds, which hands the sandbox the new key")
+	}
+
+	stores, keys := newSSHStores(t, models.Sandbox{ID: "sb-1", Name: "agent", SSHKeys: []string{"web"}})
+	if _, err := keys.Create("web", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	err := stores.RemoveSSHKey(t.Context(), "web", false)
+	if held, ok := errors.AsType[*sandbox.HeldError](err); !ok || !slices.Contains(held.Users, "agent") {
+		t.Fatalf("remove of a held key = %v, want a HeldError that names agent", err)
+	}
+	if err := stores.RemoveSSHKey(t.Context(), "web", true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func grantService(t *testing.T, sb models.Sandbox) (*sandbox.Service, layers, *sshkey.Store) {
+	t.Helper()
+
+	keys, err := sshkey.New(filepath.Join(t.TempDir(), "ssh-keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	svc, l := newService(t, &recorder{}, sb, func(cfg *sandbox.Config) {
+		cfg.SSHKeys = keys
+		cfg.SSHCA = func() (*sshproxy.CA, error) { return sshproxy.LoadCA(dir) }
+	})
+
+	return svc, l, keys
+}
+
+func TestAGrantIsOnTheRecordBeforeTheHostRules(t *testing.T) {
+	sb := running()
+	sb.State = models.StateStopped
+	svc, l, keys := grantService(t, sb)
+	if _, err := svc.GrantSSHKey(t.Context(), sb.ID, "web"); err == nil {
+		t.Fatal("a grant of a key that does not exist passed")
+	}
+	for _, name := range []string{"web", "db"} {
+		if _, err := keys.Create(name, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		server := models.SSHServer{User: "deploy", Host: "web.example.com", Port: 22, HostKey: "ssh-ed25519 AAAA"}
+		if _, err := keys.Allow(name, server, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := svc.GrantSSHKey(t.Context(), sb.ID, "web")
+	if err != nil || !slices.Equal(got.SSHKeys, []string{"web"}) {
+		t.Fatalf("grant = %v, %v", got.SSHKeys, err)
+	}
+	if !slices.Contains(l.repo.r.calls, "net.Reapply") {
+		t.Errorf("the grant did not reach the host rules: %v", l.repo.r.calls)
+	}
+	if _, err := svc.GrantSSHKey(t.Context(), sb.ID, "db"); err == nil || !strings.Contains(err.Error(), "two ssh keys") {
+		t.Errorf("a second key for the same user and server = %v, want a refusal", err)
+	}
+	got, err = svc.UngrantSSHKey(t.Context(), sb.ID, "web")
+	if err != nil || got.SSHKeys != nil {
+		t.Errorf("ungrant = %v, %v, want no key", got.SSHKeys, err)
+	}
+}

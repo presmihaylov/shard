@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
-	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/sandboxstate"
 )
 
@@ -301,6 +300,10 @@ func (s *Service) Resume(ctx context.Context, ref string) (_ models.Sandbox, err
 	if err := RecordRunning(ctx, s.cfg.Repo, s.cfg.Provider, id, true); err != nil {
 		return models.Sandbox{}, err
 	}
+	// A key granted while the sandbox was paused.
+	if err := s.vouchSSH(ctx, id); err != nil {
+		return models.Sandbox{}, err
+	}
 	if err := s.openPorts(id); err != nil {
 		return models.Sandbox{}, err
 	}
@@ -364,6 +367,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		SecretEnv:  maps.Clone(src.SecretEnv),
 		// The guest holds the placeholders, so the fork gets its own copy of the values it can rotate apart.
 		SandboxSecrets: slices.Clone(src.SandboxSecrets),
+		SSHKeys:        slices.Clone(src.SSHKeys),
 		Policy:         src.Policy,
 		Processes:      slices.Clone(src.Processes),
 		Kernel:         src.Kernel,
@@ -538,7 +542,7 @@ func (s *Service) claimCopy(ctx context.Context, td *Teardown, req CopyRequest, 
 	}
 
 	// The rules are keyed by the address, which the record holds only now, so the host learns it before the guest runs.
-	if egress.Fronted(from) {
+	if chained(from) {
 		if err := s.cfg.Network.Reapply(ctx, claim.id); err != nil {
 			return claim, err
 		}

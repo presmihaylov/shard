@@ -41,6 +41,7 @@ import (
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/secret"
+	"github.com/presmihaylov/shard/services/sshkey"
 )
 
 // deps is every layer the daemon drives. Each one is built on the first ask and kept, so a daemon on
@@ -68,8 +69,10 @@ type deps struct {
 	runnerSvc *runsc.Runner
 	// forwardSvc holds the host port listeners, one set for the daemon's life.
 	forwardSvc *portforward.Forwarder
-	// proxyRecheck judges again what the running proxy forwards, after every reapply; nil while no proxy serves.
-	proxyRecheck func(context.Context)
+	// proxyRechecks judge again what each running proxy forwards, after every reapply, by its task; nil while it does not serve.
+	proxyRechecks map[string]func(context.Context)
+	sshKeySvc     *sshkey.Store
+	sshCAMu       sync.Mutex
 
 	unreadableLogSvc *sandboxstate.UnreadableLog
 	// states is the supervisor's live task registry, set once before the tasks run, so GET /v0/daemon reports it.
@@ -379,6 +382,7 @@ func (d *deps) stackLocked() (*netstack.Stack, error) {
 		Address:    gateway,
 		Redirects:  map[uint16]uint16{80: proxy.PlainPort, 443: proxy.TLSPort},
 		Redirected: addresses.Fronted,
+		Captured:   addresses.SSH,
 		Drops:      drops.report,
 		Overflow:   drops.overflow,
 		Judge:      addresses.Judge,
@@ -769,7 +773,12 @@ func (d *deps) egressLocked() (*egress.Service, error) {
 		return nil, err
 	}
 
-	return egress.New(policies, repo, gateway, d.resolvers(), nil).WithFloor(d.floor), nil
+	keys, err := d.sshKeysLocked()
+	if err != nil {
+		return nil, err
+	}
+
+	return egress.New(policies, repo, gateway, d.resolvers(), nil).WithFloor(d.floor).WithSSHKeys(keys), nil
 }
 
 // egressLog is the decision log every fronted sandbox gets one file of, under its own state directory.
@@ -849,6 +858,11 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		return nil, err
 	}
 
+	keys, err := d.sshKeysLocked()
+	if err != nil {
+		return nil, err
+	}
+
 	policies, err := d.policiesLocked()
 	if err != nil {
 		return nil, err
@@ -891,6 +905,8 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		Substrate:      sub,
 		Environments:   envs,
 		ProxyCA:        d.proxyCA,
+		SSHKeys:        keys,
+		SSHCA:          d.sshCA,
 		PullTimeout:    d.cfg.PullTimeout,
 		SnapshotBudget: d.cfg.SnapshotBudget,
 		HostMemoryMiB:  hostMemory >> 20,
@@ -931,6 +947,11 @@ func (d *deps) stores() (*sandbox.Stores, error) {
 		return nil, err
 	}
 
+	keys, err := d.sshKeysLocked()
+	if err != nil {
+		return nil, err
+	}
+
 	compiler, err := d.egressLocked()
 	if err != nil {
 		return nil, err
@@ -946,6 +967,8 @@ func (d *deps) stores() (*sandbox.Stores, error) {
 		Policies:  policies,
 		Compiler:  compiler,
 		Secrets:   secrets,
+		SSHKeys:   keys,
+		Reach:     compiler,
 		Images:    images,
 		Snapshots: snaps,
 		Network: func() (sandbox.Reapplier, error) {

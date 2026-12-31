@@ -375,6 +375,27 @@ func (s *Service) Lookup(ctx context.Context, host string) ([]netip.Addr, error)
 	return addrs, nil
 }
 
+// PrivateHostError is a host with no address the host may dial for a sandbox.
+type PrivateHostError struct{ Host string }
+
+func (e *PrivateHostError) Error() string {
+	return e.Host + " is at a private address, or is this host itself, which no sandbox may reach: start the daemon with --egress-allow-private to open a private range"
+}
+
+// Reach is every address of host a sandbox could be allowed to dial, so shard itself never probes one that none may.
+func (s *Service) Reach(ctx context.Context, host string) ([]netip.Addr, error) {
+	addrs, err := s.Lookup(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	addrs = slices.DeleteFunc(addrs, func(addr netip.Addr) bool { return s.floor.Blocks(addr) || s.local.Contains(addr) })
+	if len(addrs) == 0 {
+		return nil, &PrivateHostError{Host: host}
+	}
+
+	return addrs, nil
+}
+
 // FormatRule spells a rule the way policy create takes it, so an error can quote it back.
 func FormatRule(rule models.Rule) string {
 	dest := rule.Destination.Value

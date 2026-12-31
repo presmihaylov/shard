@@ -80,7 +80,7 @@ export interface paths {
         /** List active sandboxes */
         get: operations["list-sandboxes"];
         put?: never;
-        /** Create a sandbox @description A create that names secrets or sets sandbox_secrets also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden. */
+        /** Create a sandbox @description A create that names secrets or ssh keys, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden. */
         post: operations["create-sandbox"];
         delete?: never;
         options?: never;
@@ -542,6 +542,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/sandboxes/{id}/ssh-keys/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Let a sandbox log in with an ssh key */
+        put: operations["grant-ssh-key"];
+        post?: never;
+        /** Take an ssh key off a sandbox */
+        delete: operations["ungrant-ssh-key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/sandboxes/{id}/start": {
         parameters: {
             query?: never;
@@ -664,6 +682,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/ssh-host-keys/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ask a server for its host key */
+        post: operations["scan-ssh-host-key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v0/ssh-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List ssh keys, never their private halves */
+        get: operations["list-ssh-keys"];
+        put?: never;
+        /** Make an ssh key on the host and answer its public half */
+        post: operations["create-ssh-key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v0/ssh-keys/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an ssh key, its servers and the sandboxes that hold it */
+        get: operations["get-ssh-key"];
+        /** Store or replace an ssh key */
+        put: operations["put-ssh-key"];
+        post?: never;
+        /** Remove an ssh key */
+        delete: operations["remove-ssh-key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v0/ssh-keys/{name}/servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Log in to a server with an ssh key and allow it */
+        put: operations["allow-ssh-server"];
+        post?: never;
+        /** Take a server off an ssh key */
+        delete: operations["disallow-ssh-server"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/tokens": {
         parameters: {
             query?: never;
@@ -769,12 +859,17 @@ export interface components {
             secrets?: string[];
             /** @description The snapshot id or name to create from. A create names exactly one of image and snapshot. */
             snapshot?: string;
+            /** @description The names of stored ssh keys the sandbox logs in with. The sandbox never gets the private key. */
+            ssh_keys?: string[];
             /** @description How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once (int64). */
             stop_grace_seconds?: number;
             /** @description The default user for commands. */
             user?: string;
             /** @description The default directory for commands. */
             workdir?: string;
+        };
+        CreateSSHKeyRequest: {
+            name: string;
         };
         CreateTokenRequest: {
             /** @description How long the new token can open connections. An open connection stays until the token expires. Absent is as long as the token lasts (int64). */
@@ -831,7 +926,7 @@ export interface components {
             rule: string;
             rule_text?: string;
             /** @enum {string} */
-            source: "proxy" | "host" | "dns";
+            source: "proxy" | "host" | "dns" | "ssh";
             /** Format: date-time */
             time: string;
             /** @enum {string} */
@@ -974,6 +1069,8 @@ export interface components {
             };
             secrets?: string[];
             snapshot?: string;
+            /** @description The ssh keys the sandbox logs in with, by name. */
+            ssh_keys?: string[];
             /** Format: date-time */
             started_at?: string;
             /** @enum {string} */
@@ -1152,6 +1249,55 @@ export interface components {
             user?: string;
             workdir?: string;
         };
+        SSHHostKey: {
+            fingerprint: string;
+            /** @description The server's public key. Pass it on when you allow the server, once you know it is the right one. */
+            host_key: string;
+        };
+        SSHHostRequest: {
+            /** @description A host name or an IPv4 address. */
+            host: string;
+            /** @description Absent or 0 is 22 (int64). */
+            port?: number;
+        };
+        SSHKeyRequest: {
+            /** @description Replace the key even when a server it is allowed on does not accept the new one. */
+            force?: boolean;
+            /** @description The private key file whole, from its BEGIN line to its END line. A key with a passphrase is refused. */
+            private_key: string;
+        };
+        SSHKeyView: {
+            fingerprint: string;
+            name: string;
+            public_key: string;
+            sandboxes: string[];
+            servers: components["schemas"]["SSHServer"][];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        SSHLogin: {
+            /** @description A host name or an IPv4 address, spelled the way the sandbox will dial it. */
+            host: string;
+            /** @description Absent or 0 is 22. 80 and 443 are for web traffic and are refused (int64). */
+            port?: number;
+            user: string;
+        };
+        SSHServer: {
+            host: string;
+            host_key: string;
+            /** Format: int64 */
+            port: number;
+            user: string;
+        };
+        SSHServerRequest: {
+            /** @description A host name or an IPv4 address, spelled the way the sandbox will dial it. */
+            host: string;
+            /** @description The server's public key, as POST /v0/ssh-host-keys/scan answers it, or its fingerprint, SHA256:... Any other key the server presents is refused. */
+            host_key: string;
+            /** @description Absent or 0 is 22. 80 and 443 are for web traffic and are refused (int64). */
+            port?: number;
+            user: string;
+        };
         Sandbox: {
             /** Format: date-time */
             created_at: string;
@@ -1176,6 +1322,8 @@ export interface components {
             };
             secrets?: string[];
             snapshot?: string;
+            /** @description The ssh keys the sandbox logs in with, by name. */
+            ssh_keys?: string[];
             /** Format: date-time */
             started_at?: string;
             /** @enum {string} */
@@ -1280,6 +1428,11 @@ export interface components {
         SnapshotsResponse: {
             next: string | null;
             snapshots: components["schemas"]["Snapshot"][];
+        };
+        SshKeysResponse: {
+            next: string | null;
+            ssh_keys: components["schemas"]["SSHKeyView"][];
+            warnings?: string[];
         };
         StopRequest: {
             /** @description How long this stop gives each process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is the sandbox's own grace, which is 30 unless its create set stop_grace_seconds (int64). */
@@ -2945,6 +3098,74 @@ export interface operations {
             };
         };
     };
+    "grant-ssh-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+                /** @description The ssh key name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "ungrant-ssh-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+                /** @description The ssh key name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "start-sandbox": {
         parameters: {
             query?: never;
@@ -3262,6 +3483,279 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "scan-ssh-host-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SSHHostRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHHostKey"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-ssh-keys": {
+        parameters: {
+            query?: {
+                /** @description The most items on a page; absent returns the whole list. */
+                limit?: number;
+                /** @description The next value of the previous page; this page starts after it. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshKeysResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "create-ssh-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSSHKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHKeyView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-ssh-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ssh key name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHKeyView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "put-ssh-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ssh key name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SSHKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHKeyView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "remove-ssh-key": {
+        parameters: {
+            query?: {
+                /** @description Remove the key even when a sandbox still holds it, and end the connections made with it. */
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The ssh key name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "allow-ssh-server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ssh key name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SSHServerRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHKeyView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "disallow-ssh-server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ssh key name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SSHLogin"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SSHKeyView"];
+                };
             };
             /** @description Error */
             default: {

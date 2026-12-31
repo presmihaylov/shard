@@ -1,0 +1,273 @@
+---
+title: SSH keys
+description: The SDK methods that store ssh keys, choose the servers they log in to and grant them to sandboxes, in TypeScript and Python.
+sidebar:
+  order: 10
+---
+
+import { TabItem, Tabs } from '@astrojs/starlight/components';
+
+A sandbox logs in to servers with these keys and never holds a private key. [SSH keys](/docs/essentials/ssh-keys/) shows the whole flow.
+
+**Example**
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+const key = await shard.sshKeys.create("web");
+console.log(key.publicKey); // add this line to authorized_keys on the server
+
+const { hostKey, fingerprint } = await shard.sshKeys.scan("web-1.example.com");
+console.log(fingerprint); // check that this is the server's own fingerprint
+
+await shard.sshKeys.allow("web", { user: "deploy", host: "web-1.example.com" }, hostKey);
+await shard.sshKeys.grant("agent", "web");
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+key = shard.ssh_keys.create("web")
+print(key.public_key)  # add this line to authorized_keys on the server
+
+found = shard.ssh_keys.scan("web-1.example.com")
+print(found.fingerprint)  # check that this is the server's own fingerprint
+
+shard.ssh_keys.allow("web", user="deploy", host="web-1.example.com", host_key=found.host_key)
+shard.ssh_keys.grant("agent", "web")
+```
+
+</TabItem>
+</Tabs>
+
+## shard.sshKeys.create / ssh_keys.create
+
+Make an ed25519 key on the host.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.create(name: string): Promise<SSHKeyInfo>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.create(name) -> SSHKeyInfo
+```
+
+</TabItem>
+</Tabs>
+
+Add `publicKey` (`public_key`) to `~/.ssh/authorized_keys` on each server, then allow the server. A name that is taken raises `ConflictError`.
+
+## shard.sshKeys.set / ssh_keys.set
+
+Store a private key you have, or replace the one of that name.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.set(name: string, privateKey: string, options?: { force?: boolean }): Promise<SSHKeyInfo>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.set(name, private_key, *, force=False) -> SSHKeyInfo
+```
+
+</TabItem>
+</Tabs>
+
+The key must have no passphrase. To replace a key, shard first logs in to every server it is allowed on with the new one. When a login fails, nothing changes. `force` skips that check.
+
+## shard.sshKeys.get / ssh_keys.get
+
+Read one key.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.get(name: string): Promise<SSHKeyInfo>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.get(name) -> SSHKeyInfo
+```
+
+</TabItem>
+</Tabs>
+
+The result has `name`, `publicKey` (`public_key`), `fingerprint`, `servers`, `sandboxes` and `updatedAt` (`updated_at`). It never has the private key.
+
+## shard.sshKeys.list / ssh_keys.list
+
+List the keys.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.list(): Promise<{ sshKeys: SSHKeyInfo[]; warnings: string[] }>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.list() -> SSHKeyList  # SSHKeyList(ssh_keys, warnings)
+```
+
+</TabItem>
+</Tabs>
+
+A key file the server cannot read becomes a line in `warnings`.
+
+## shard.sshKeys.scan / ssh_keys.scan
+
+Ask a server for its host key.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.scan(host: string, port?: number): Promise<SSHHostKey>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.scan(host, port=None) -> SSHHostKey
+```
+
+</TabItem>
+</Tabs>
+
+The result has `hostKey` (`host_key`) and `fingerprint`. Compare the fingerprint with one you got from the server itself: a scan cannot tell the right server from one in its place.
+
+## shard.sshKeys.allow / ssh_keys.allow
+
+Log in to a server with a key, and allow it when that works.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.allow(name: string, server: { user: string; host: string; port?: number }, hostKey: string): Promise<SSHKeyInfo>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.allow(name, *, user, host, host_key, port=None) -> SSHKeyInfo
+```
+
+</TabItem>
+</Tabs>
+
+`port` is 22 by default. `hostKey` (`host_key`) is the server's public key or its `SHA256:` fingerprint. A failure raises `APIError` with the code `ssh_unreachable`, `ssh_host_key_mismatch` or `ssh_login_refused`, and stores nothing.
+
+## shard.sshKeys.disallow / ssh_keys.disallow
+
+Take a server off a key.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.disallow(name: string, server: { user: string; host: string; port?: number }): Promise<SSHKeyInfo>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.disallow(name, *, user, host, port=None) -> SSHKeyInfo
+```
+
+</TabItem>
+</Tabs>
+
+Open connections to that server end at once.
+
+## shard.sshKeys.grant / ssh_keys.grant
+
+Let a sandbox log in with a key.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.grant(sandbox: Sandbox | string, name: string): Promise<SandboxInfo>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.grant(sandbox, name) -> SandboxInfo
+```
+
+</TabItem>
+</Tabs>
+
+It takes effect at once, on a running sandbox too.
+
+## shard.sshKeys.ungrant / ssh_keys.ungrant
+
+Take a key off a sandbox.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.ungrant(sandbox: Sandbox | string, name: string): Promise<SandboxInfo>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.ungrant(sandbox, name) -> SandboxInfo
+```
+
+</TabItem>
+</Tabs>
+
+Open connections made with that key end at once.
+
+## shard.sshKeys.remove / ssh_keys.remove
+
+Delete a key.
+
+<Tabs syncKey="lang">
+<TabItem label="TypeScript">
+
+```ts
+shard.sshKeys.remove(name: string, options?: { force?: boolean }): Promise<void>
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+shard.ssh_keys.remove(name, *, force=False) -> None
+```
+
+</TabItem>
+</Tabs>
+
+A key that a sandbox holds raises `ConflictError`. `force` deletes it anyway and ends its connections.

@@ -28,6 +28,7 @@ var referencePages = []referencePage{
 	{"images.mdx", "Images", "The shard commands that download, list and delete images.", []string{"pull", "image"}},
 	{"snapshots.mdx", "Snapshots", "The shard commands that save a stopped sandbox's files as a snapshot and manage snapshots.", []string{"snapshot"}},
 	{"secrets.mdx", "Secrets", "The shard commands that store secrets and choose which sandboxes may use them.", []string{"secret"}},
+	{"ssh-keys.mdx", "SSH keys", "The shard commands that store ssh keys, allow servers and let sandboxes log in without the private key.", []string{"ssh-key"}},
 	{"policies.mdx", "Network policies", "The shard commands that store network policies, attach them to sandboxes and show their decisions.", []string{"policy"}},
 	{"host.mdx", "Host and access", "The shard commands that set up a host, run the daemon and the API server, and manage API tokens.", verbGroups[2].verbs},
 }

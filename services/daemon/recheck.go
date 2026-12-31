@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/presmihaylov/shard/services/sandbox"
 )
 
-// rechecked judges what the proxy forwards again after each reapply, so a rule change reaches an upgraded connection the host's flow cut does not (its upstream leg leaves from the host).
+// rechecked judges what the proxies forward again after each reapply, so a rule change reaches a connection the host's flow cut does not (its upstream leg leaves from the host).
 type rechecked struct {
 	sandbox.Network
 	deps *deps
@@ -26,19 +28,24 @@ func (r rechecked) ReapplyAll(ctx context.Context) error {
 	return err
 }
 
-// serveProxy records the recheck of the proxy that serves, which a reapply runs; nil when it stops.
-func (d *deps) serveProxy(recheck func(context.Context)) {
+// serveProxy records the recheck of a proxy that serves, by the task's name; nil when it stops.
+func (d *deps) serveProxy(task string, recheck func(context.Context)) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.proxyRecheck = recheck
+	if d.proxyRechecks == nil {
+		d.proxyRechecks = map[string]func(context.Context){}
+	}
+	d.proxyRechecks[task] = recheck
 }
 
-// recheckProxy runs even after a reapply that failed: the proxy judges by the stored policy, which changed either way.
+// recheckProxy runs even after a reapply that failed: the proxies judge by the stored policy and keys, which changed either way.
 func (d *deps) recheckProxy(ctx context.Context) {
 	d.mu.Lock()
-	recheck := d.proxyRecheck
+	rechecks := slices.Collect(maps.Values(d.proxyRechecks))
 	d.mu.Unlock()
-	if recheck != nil {
-		recheck(context.WithoutCancel(ctx))
+	for _, recheck := range rechecks {
+		if recheck != nil {
+			recheck(context.WithoutCancel(ctx))
+		}
 	}
 }

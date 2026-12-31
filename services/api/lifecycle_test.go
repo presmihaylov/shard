@@ -333,6 +333,18 @@ func (f *fakeLifecycle) UngrantSecret(_ context.Context, ref, name string) (mode
 	return models.Sandbox{ID: ref}, f.err
 }
 
+func (f *fakeLifecycle) GrantSSHKey(_ context.Context, ref, name string) (models.Sandbox, error) {
+	f.ref, f.granted = ref, name
+
+	return models.Sandbox{ID: ref, SSHKeys: []string{name}}, f.err
+}
+
+func (f *fakeLifecycle) UngrantSSHKey(_ context.Context, ref, name string) (models.Sandbox, error) {
+	f.ref, f.granted = ref, name
+
+	return models.Sandbox{ID: ref}, f.err
+}
+
 func (f *fakeLifecycle) AttachPolicy(_ context.Context, ref, name string) (models.Sandbox, error) {
 	f.ref, f.attached = ref, name
 

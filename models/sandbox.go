@@ -69,6 +69,9 @@ type Sandbox struct {
 	// SandboxSecrets names the secrets this sandbox owns; their values live in the host's sandbox secret store and go with the sandbox.
 	SandboxSecrets []string `json:"sandbox_secrets,omitempty"`
 
+	// SSHKeys names the ssh keys the sandbox logs in with; the ssh proxy signs, so the guest never holds one.
+	SSHKeys []string `json:"ssh_keys,omitempty"`
+
 	// Policy names the egress policy the host enforces for this sandbox, empty for none: then it may reach
 	// the internet and nothing private.
 	Policy string `json:"policy,omitempty"`

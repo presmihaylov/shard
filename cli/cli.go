@@ -308,6 +308,17 @@ func commands() []command {
 			{name: "grant", run: App.secretGrant},
 			{name: "ungrant", run: App.secretUngrant},
 		}},
+		{name: "ssh-key", subs: []command{
+			{name: "create", run: App.sshKeyCreate},
+			{name: "set", run: App.sshKeySet},
+			{name: "allow", run: App.sshKeyAllow},
+			{name: "disallow", run: App.sshKeyDisallow},
+			{name: "list", aliases: []string{"ls"}, run: App.sshKeyList},
+			{name: "show", run: App.sshKeyShow},
+			{name: "remove", aliases: []string{"rm"}, run: App.sshKeyRemove},
+			{name: "grant", run: App.sshKeyGrant},
+			{name: "ungrant", run: App.sshKeyUngrant},
+		}},
 		{name: "policy", subs: []command{
 			{name: "create", run: App.policyCreate},
 			{name: "show", run: App.policyShow},

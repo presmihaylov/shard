@@ -21,13 +21,25 @@ from .._generated.api.sandboxes import (
     detach_policy,
     get_sandbox,
     grant_secret,
+    grant_ssh_key,
     list_sandbox_secrets,
     list_sandboxes,
     set_sandbox_secret,
     ungrant_secret,
+    ungrant_ssh_key,
 )
 from .._generated.api.secrets import list_secrets, put_secret, remove_secret
 from .._generated.api.snapshots import create_snapshot, get_snapshot, list_snapshots, remove_snapshot
+from .._generated.api.ssh_keys import (
+    allow_ssh_server,
+    create_ssh_key,
+    disallow_ssh_server,
+    get_ssh_key,
+    list_ssh_keys,
+    put_ssh_key,
+    remove_ssh_key,
+    scan_ssh_host_key,
+)
 from .._generated.types import UNSET
 from .._types import (
     Capabilities,
@@ -42,6 +54,9 @@ from .._types import (
     SecretInfo,
     SecretList,
     Snapshot,
+    SSHHostKey,
+    SSHKeyInfo,
+    SSHKeyList,
     Version,
 )
 from .._wire import Call, create_body, sandbox_secret_body
@@ -71,6 +86,7 @@ class Shard:
         self.policies = Policies(self._transport)
         self.secrets = Secrets(self._transport)
         self.sandbox_secrets = SandboxSecrets(self._transport)
+        self.ssh_keys = SSHKeys(self._transport)
         self.snapshots = Snapshots(self._transport)
 
     def __enter__(self) -> Self:
@@ -96,6 +112,7 @@ class Shard:
         secrets: Sequence[str] | None = None,
         secret_env: Mapping[str, str] | None = None,
         sandbox_secrets: Sequence[SandboxSecret] | None = None,
+        ssh_keys: Sequence[str] | None = None,
         policy: str | None = None,
         memory_mib: int | None = None,
         vcpus: int | None = None,
@@ -106,7 +123,8 @@ class Shard:
     ) -> Sandbox:
         """create a sandbox; stop_grace_seconds, 0 to 900, is how long every stop gives a process to exit, None 30;
         secret_env puts a secret's placeholder in another variable, by secret name;
-        sandbox_secrets are the sandbox's own, and go with it"""
+        sandbox_secrets are the sandbox's own, and go with it;
+        ssh_keys are the stored ssh keys it logs in to servers with, and it never gets a private key"""
         body = create_body(
             image,
             snapshot=snapshot,
@@ -117,6 +135,7 @@ class Shard:
             secrets=secrets,
             secret_env=secret_env,
             sandbox_secrets=sandbox_secrets,
+            ssh_keys=ssh_keys,
             policy=policy,
             memory_mib=memory_mib,
             vcpus=vcpus,
@@ -288,6 +307,95 @@ class Secrets:
             self._transport,
             sandbox,
             lambda: ungrant_secret.sync_detailed(_id(sandbox), name, client=self._transport.api),
+        )
+
+
+class SSHKeys:
+    """The ssh keys sandboxes log in to servers with. No call answers with a private key."""
+
+    def __init__(self, transport: Transport) -> None:
+        self._transport = transport
+
+    def create(self, name: str) -> SSHKeyInfo:
+        """Make a key on the host. Put its public_key on the servers, then allow each one."""
+        body = models.CreateSSHKeyRequest(name=name)
+        record = self._transport.answer(
+            models.SSHKeyView, lambda: create_ssh_key.sync_detailed(client=self._transport.api, body=body)
+        )
+        return _types.ssh_key_info(record)
+
+    def set(self, name: str, private_key: str, *, force: bool = False) -> SSHKeyInfo:
+        """Store a private key you have, or replace one once every server it is allowed on takes the new key;
+        force skips that check."""
+        body = models.SSHKeyRequest(private_key=private_key, force=force or UNSET)
+        record = self._transport.answer(
+            models.SSHKeyView, lambda: put_ssh_key.sync_detailed(name, client=self._transport.api, body=body)
+        )
+        return _types.ssh_key_info(record)
+
+    def get(self, name: str) -> SSHKeyInfo:
+        record = self._transport.answer(
+            models.SSHKeyView, lambda: get_ssh_key.sync_detailed(name, client=self._transport.api)
+        )
+        return _types.ssh_key_info(record)
+
+    def list(self) -> SSHKeyList:
+        keys: builtins.list[SSHKeyInfo] = []
+        warnings: dict[str, None] = {}
+        for page in self._transport.pages(
+            models.SshKeysResponse,
+            lambda cursor: list_ssh_keys.sync_detailed(client=self._transport.api, cursor=cursor),
+        ):
+            keys.extend(_types.ssh_key_info(record) for record in page.ssh_keys)
+            warnings.update(dict.fromkeys(_types.warning_lines(page.warnings)))
+        return SSHKeyList(keys, builtins.list(warnings))
+
+    def remove(self, name: str, *, force: bool = False) -> None:
+        """Remove a key no sandbox holds; force removes it anyway and ends the connections made with it."""
+        self._transport.send(
+            lambda: remove_ssh_key.sync_detailed(name, client=self._transport.api, force=force or UNSET)
+        )
+
+    def scan(self, host: str, port: int | None = None) -> SSHHostKey:
+        """Ask a server for its host key. Check that it is the right server before you pass the key to allow."""
+        body = models.SSHHostRequest(host=host, port=port or UNSET)
+        record = self._transport.answer(
+            models.SSHHostKey, lambda: scan_ssh_host_key.sync_detailed(client=self._transport.api, body=body)
+        )
+        return SSHHostKey(host_key=record.host_key, fingerprint=record.fingerprint)
+
+    def allow(self, name: str, *, user: str, host: str, host_key: str, port: int | None = None) -> SSHKeyInfo:
+        """Log in to the server and store it only when that works. host_key is the server's public key or its
+        SHA256: fingerprint; port is 22 when None."""
+        body = models.SSHServerRequest(user=user, host=host, host_key=host_key, port=port or UNSET)
+        record = self._transport.answer(
+            models.SSHKeyView, lambda: allow_ssh_server.sync_detailed(name, client=self._transport.api, body=body)
+        )
+        return _types.ssh_key_info(record)
+
+    def disallow(self, name: str, *, user: str, host: str, port: int | None = None) -> SSHKeyInfo:
+        """Take the server off the key and end the connections open to it."""
+        body = models.SSHLogin(user=user, host=host, port=port or UNSET)
+        record = self._transport.answer(
+            models.SSHKeyView,
+            lambda: disallow_ssh_server.sync_detailed(name, client=self._transport.api, body=body),
+        )
+        return _types.ssh_key_info(record)
+
+    def grant(self, sandbox: SandboxRef, name: str) -> SandboxInfo:
+        """Let the sandbox log in with the key at once, running or not."""
+        return _changed(
+            self._transport,
+            sandbox,
+            lambda: grant_ssh_key.sync_detailed(_id(sandbox), name, client=self._transport.api),
+        )
+
+    def ungrant(self, sandbox: SandboxRef, name: str) -> SandboxInfo:
+        """Take the key off the sandbox and end the connections it made with it."""
+        return _changed(
+            self._transport,
+            sandbox,
+            lambda: ungrant_ssh_key.sync_detailed(_id(sandbox), name, client=self._transport.api),
         )
 
 

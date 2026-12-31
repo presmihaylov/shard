@@ -459,6 +459,27 @@ func (c *Client) SandboxSecrets(ctx context.Context, ref string) ([]SecretInfo, 
 	return out.Secrets, nil
 }
 
+// GrantSSHKey lets a sandbox log in with a stored ssh key at once, running or not.
+func (c *Client) GrantSSHKey(ctx context.Context, ref, name string) (Sandbox, error) {
+	return c.sshGrant(ctx, http.MethodPut, ref, name)
+}
+
+// UngrantSSHKey takes the key off the sandbox and ends the connections it made with it.
+func (c *Client) UngrantSSHKey(ctx context.Context, ref, name string) (Sandbox, error) {
+	return c.sshGrant(ctx, http.MethodDelete, ref, name)
+}
+
+func (c *Client) sshGrant(ctx context.Context, method, ref, name string) (Sandbox, error) {
+	path := "/v0/sandboxes/" + url.PathEscape(ref) + "/ssh-keys/" + url.PathEscape(name)
+
+	var out Sandbox
+	if err := c.call(ctx, method, path, nil, &out, c.Timeout); err != nil {
+		return Sandbox{}, missing(ref, err)
+	}
+
+	return out, nil
+}
+
 // AttachPolicy gives a created or stopped sandbox the policy the host enforces from its next start.
 func (c *Client) AttachPolicy(ctx context.Context, ref, name string) (Sandbox, error) {
 	return c.policy(ctx, http.MethodPut, ref, sandbox.PolicyAttachRequest{Policy: name})

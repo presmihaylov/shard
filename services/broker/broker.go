@@ -187,7 +187,7 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) 
 	return dns.Ruling{Explained: explained, Asker: sb.ID}, nil
 }
 
-// Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port reads them, so any other sandbox keeps none.
+// Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port and an ssh key's servers read them, so any other sandbox keeps none.
 func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, answers []dns.Answer) error {
 	if b.names == nil || len(answers) == 0 {
 		return nil
@@ -204,7 +204,7 @@ func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, ans
 	if err != nil {
 		return fmt.Errorf("read the rules of sandbox %s: %w", sb.ID, err)
 	}
-	if !effective.NamesRawPorts() {
+	if !effective.NamesRawPorts() && len(sb.SSHKeys) == 0 {
 		return nil
 	}
 

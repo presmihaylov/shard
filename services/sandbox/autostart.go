@@ -239,6 +239,10 @@ func (s *Service) launch(ctx context.Context, id string, by trigger, skip map[st
 	}
 
 	var errs []error
+	// Before the processes, so the first thing they do may be an ssh.
+	if err := s.vouchSSH(ctx, id); err != nil {
+		errs = append(errs, err)
+	}
 	for _, p := range sb.Processes {
 		if skip[p.Name] || !launchable(p, sb, by) {
 			continue

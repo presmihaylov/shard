@@ -75,7 +75,7 @@ Both refusals come from `shard serve`, so a refused request never runs. For a sa
 | `sandbox:delete` | Remove sandboxes and snapshots | Remove a sandbox, remove a snapshot |
 | `exec` | Run commands and access sandbox files | Every exec route, run and kill a process, and every files, ls, mkdir and archive route |
 | `ssh` | Open ssh sessions into sandboxes: shell, files and `-L` forwards. It gives as much access as `exec`. | Open an ssh connection into a sandbox |
-| `secret:*` | Manage secrets and secret grants | Every secrets route, grant and ungrant on a sandbox, and list, set and remove the secrets a sandbox owns |
+| `secret:*` | Manage secrets and secret grants | Every secrets route, grant and ungrant on a sandbox, list, set and remove the secrets a sandbox owns, and every ssh key route |
 | `policy:*` | Manage policies and attach them to sandboxes | Every policies route, and attach and detach on a sandbox |
 | `port:read` | View the host ports forwarded into sandboxes | List the forwards of every sandbox or of one |
 | `port:write` | Forward host ports into sandboxes, publicly too, and remove the forwards | Add, change and remove a forward |
@@ -88,10 +88,10 @@ Some requests need a second scope for what they name:
 
 | Request | Also needs |
 | --- | --- |
-| A create that names a secret, or gives the sandbox secrets of its own | `secret:*` |
+| A create that names a secret or an ssh key, or gives the sandbox secrets of its own | `secret:*` |
 | A create that names a policy | `policy:*` |
 | A create that forwards a port | `port:write` |
-| A fork of a sandbox that has secrets or a policy, which the fork copies | `secret:*` for the secrets, `policy:*` for the policy |
+| A fork of a sandbox that has secrets, ssh keys or a policy, which the fork copies | `secret:*` for the secrets and ssh keys, `policy:*` for the policy |
 
 `shard serve` never reads a request body, so it cannot see what one names. It passes the token's scopes to the daemon in a header, and the daemon refuses the request with `403` before it builds anything:
 
@@ -172,7 +172,7 @@ The list of sandboxes shows a sandbox token only the ones it names. It must give
 
 - create, fork, resize or rebuild a sandbox
 - every snapshot, policy and port route
-- every route of the host's secrets, and granting one to a sandbox
+- every route of the host's secrets and ssh keys, and granting one to a sandbox
 
 With `secret:*`, it can still list, set and remove the secrets that its sandbox owns.
 

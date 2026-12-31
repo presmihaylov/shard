@@ -65,6 +65,9 @@ func (a *Addresses) Names(id string, addr netip.Addr) []string {
 // Fronted is what the stack asks before it redirects a guest's 80 and 443 onto the proxy.
 func (a *Addresses) Fronted(guest netip.Addr) bool { return a.judge.Fronted(guest) }
 
+// SSH is what the stack asks before it hands a guest's connection to the ssh proxy.
+func (a *Addresses) SSH(f netstack.Flow) bool { return a.judge.SSH(f) }
+
 // Allocate leases an address, or answers the one the sandbox holds; the resolver is the gateway, since nothing else is reachable.
 func (a *Addresses) Allocate(ctx context.Context, id string) (models.NetworkSpec, error) {
 	if err := validName(id); err != nil {
@@ -132,7 +135,7 @@ func (a *Addresses) apply(ctx context.Context) error {
 	a.names.Retain(chains)
 	// Only a guest whose chain changed is ruled on again, as the Linux host cuts only those; another guest's flow on a name whose answer expired stays up.
 	// A changed guest's flow on such a name is ruled on by its address alone, as a new flow would be.
-	guests := changed(a.applied, chains)
+	guests := changed(judged(a.applied), judged(chains))
 	a.applied = chains
 	if a.recheck != nil && len(guests) != 0 {
 		a.recheck(guests...)

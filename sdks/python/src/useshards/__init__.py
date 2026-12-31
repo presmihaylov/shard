@@ -5,14 +5,14 @@ from ._async._files import AsyncFiles
 from ._async._follow import AsyncFollow
 from ._async._process import AsyncProcess, AsyncProcesses
 from ._async._sandbox import AsyncCommands, AsyncPorts, AsyncSandbox
-from ._async._shard import AsyncPolicies, AsyncSandboxSecrets, AsyncSecrets, AsyncShard, AsyncSnapshots
+from ._async._shard import AsyncPolicies, AsyncSandboxSecrets, AsyncSecrets, AsyncShard, AsyncSnapshots, AsyncSSHKeys
 from ._capture import DEFAULT_OUTPUT_LIMIT
 from ._sync._command import Command
 from ._sync._files import Files
 from ._sync._follow import Follow
 from ._sync._process import Process, Processes
 from ._sync._sandbox import Commands, Ports, Sandbox
-from ._sync._shard import Policies, SandboxSecrets, Secrets, Shard, Snapshots
+from ._sync._shard import Policies, SandboxSecrets, Secrets, Shard, Snapshots, SSHKeys
 from ._types import (
     Capabilities,
     CommandInfo,
@@ -43,6 +43,10 @@ from ._types import (
     SecretList,
     Signal,
     Snapshot,
+    SSHHostKey,
+    SSHKeyInfo,
+    SSHKeyList,
+    SSHServer,
     TerminalSize,
     Version,
 )
@@ -79,6 +83,7 @@ __all__ = [
     "AsyncPorts",
     "AsyncProcess",
     "AsyncProcesses",
+    "AsyncSSHKeys",
     "AsyncSandbox",
     "AsyncSandboxSecrets",
     "AsyncSecrets",
@@ -124,6 +129,11 @@ __all__ = [
     "ResponseTooLargeError",
     "Restart",
     "RestartPolicy",
+    "SSHHostKey",
+    "SSHKeyInfo",
+    "SSHKeyList",
+    "SSHKeys",
+    "SSHServer",
     "Sandbox",
     "SandboxInfo",
     "SandboxList",
