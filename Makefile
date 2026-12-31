@@ -10,7 +10,7 @@ STRIP    := $(if $(RELEASE),-s -w)
 TRIM     := $(if $(RELEASE),-trimpath)
 LDFLAGS  := -X main.version=$(VERSION) $(STRIP)
 
-GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.1.4
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 # The SSH name of your own Linux test box. Only the devbox targets and itest need it.
 DEVBOX ?= $(error set DEVBOX to the SSH name of your Linux test box, for example DEVBOX=my-box)

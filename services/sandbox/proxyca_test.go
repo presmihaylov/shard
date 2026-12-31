@@ -1,6 +1,7 @@
 package sandbox_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
@@ -94,5 +95,38 @@ func TestARebuildThatGoesBackKeepsTheOldCA(t *testing.T) {
 	}
 	if l.repo.sb.ProxyCA != "" {
 		t.Errorf("the record names the CA %q over the old layer", l.repo.sb.ProxyCA)
+	}
+}
+
+// A rollback to a shard from before the CA had a name drops it from every record it rewrites, while the guest trusts the current CA still.
+func TestADaemonStartRestoresTheCANameAnOlderShardDropped(t *testing.T) {
+	for name, c := range map[string]struct {
+		planted, want string
+		rebuild       *models.Rebuild
+	}{
+		"planted with the current CA": {planted: proxy.CurrentCA, want: proxy.CurrentCA},
+		"planted with the first CA":   {planted: "", want: ""},
+		"in a committed rebuild":      {planted: proxy.CurrentCA, want: proxy.CurrentCA, rebuild: &models.Rebuild{Phase: models.RebuildSettling}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sb := running()
+			sb.Policy, sb.Rebuild = "locked", c.rebuild
+			svc, l, b := grantedWith(t, &recorder{}, sb, []func(*sandbox.Config){namedCA})
+			if err := b.TrustProxy([]byte("ca:" + c.planted)); err != nil {
+				t.Fatalf("TrustProxy: %v", err)
+			}
+
+			var reports []string
+			report := func(line string) { reports = append(reports, line) }
+			if err := svc.ReconcileAll(t.Context(), []models.Sandbox{l.repo.sb}, report, runOnce); err != nil {
+				t.Fatalf("ReconcileAll: %v", err)
+			}
+			if l.repo.sb.ProxyCA != c.want {
+				t.Errorf("the record names the CA %q, want %q", l.repo.sb.ProxyCA, c.want)
+			}
+			if restored := strings.Contains(strings.Join(reports, "\n"), "now restored"); restored != (c.want != "") {
+				t.Errorf("the daemon reported %q", reports)
+			}
+		})
 	}
 }

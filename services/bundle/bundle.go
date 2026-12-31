@@ -160,6 +160,7 @@ func (s *Service) configure(b Bundle, spec models.SandboxSpec, over string) erro
 	}
 	if planted != "" {
 		runtimeSpec.Annotations[trustAnnotation] = planted
+		runtimeSpec.Annotations[trustedCAAnnotation] = fingerprint(spec.ProxyCA)
 	}
 
 	return b.writeSpec(runtimeSpec)
