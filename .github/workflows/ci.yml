@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # go.mod is in the key so that this job and the one above each save their own build cache.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
