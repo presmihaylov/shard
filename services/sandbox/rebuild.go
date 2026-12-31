@@ -333,7 +333,15 @@ func (s *Service) rollBack(ctx context.Context, id string, sb models.Sandbox) (m
 	if err := s.cfg.Provider.RollbackRebuild(ctx, id); err != nil {
 		return sb, err
 	}
-	err := s.cfg.Repo.Update(id, func(rec *models.Sandbox) error {
+	// Only the old layer can say this, so it waits for the rollback, and shares its write so no start runs between the two.
+	dropped, err := s.droppedProxyCA(id, sb)
+	if err != nil {
+		return sb, fmt.Errorf("tell which proxy CA the old layer of sandbox %s trusts: %w", id, err)
+	}
+	err = s.cfg.Repo.Update(id, func(rec *models.Sandbox) error {
+		if dropped {
+			rec.ProxyCA = proxy.CurrentCA
+		}
 		// The rollback ended whatever ran.
 		if rec.State.Live() {
 			rec.State = models.StateStopped

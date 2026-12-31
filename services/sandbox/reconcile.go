@@ -80,20 +80,16 @@ func (s *Service) ReconcileAll(ctx context.Context, sandboxes []models.Sandbox, 
 	return nil
 }
 
-// recoverProxyCAs names the current CA again on a record an older shard rewrote after a rollback, since that shard drops the name and the guest still trusts the CA.
+// recoverProxyCAs restores the CA names a rollback cost, before the proxy signs for the sandboxes that kept running.
 func (s *Service) recoverProxyCAs(sandboxes []models.Sandbox, report func(string), retry func(step string, run func() error) error) {
 	for i, sb := range sandboxes {
-		if sb.ProxyCA != "" || s.cfg.ProxyCA == nil {
-			continue
-		}
-		// A rebuild that has not committed may still go back to the old layer, so what it planted says nothing yet.
-		if sb.Rebuild != nil && sb.Rebuild.Phase != models.RebuildSettling {
+		// Its undo failed, so the layers may be half swapped; the undo that succeeds restores the name.
+		if sb.Rebuild != nil && sb.Rebuild.Phase == models.RebuildSwapping {
 			continue
 		}
 
-		trusts, err := s.trustsCurrentCA(sb.ID)
-		// A create or a fork cut before its guest was built has no environment to read, and no guest to serve.
-		if errors.Is(err, os.ErrNotExist) || err == nil && !trusts {
+		dropped, err := s.droppedProxyCA(sb.ID, sb)
+		if err == nil && !dropped {
 			continue
 		}
 		if err == nil {
@@ -113,6 +109,21 @@ func (s *Service) recoverProxyCAs(sandboxes []models.Sandbox, report func(string
 		sandboxes[i].ProxyCA = proxy.CurrentCA
 		report(fmt.Sprintf("sandbox %s: an older shard dropped the name of its proxy CA, now restored", sb.ID))
 	}
+}
+
+// droppedProxyCA reports a record an older shard rewrote after a rollback: that shard drops the CA's name, and the guest trusts the current CA still.
+func (s *Service) droppedProxyCA(id string, sb models.Sandbox) (bool, error) {
+	if sb.ProxyCA != "" || s.cfg.ProxyCA == nil || s.cfg.Environments == nil {
+		return false, nil
+	}
+
+	trusts, err := s.trustsCurrentCA(id)
+	// A create or a fork cut before its guest was built has no environment to read, and no guest to serve.
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	return trusts, err
 }
 
 func (s *Service) trustsCurrentCA(id string) (bool, error) {

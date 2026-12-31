@@ -104,9 +104,13 @@ func TestADaemonStartRestoresTheCANameAnOlderShardDropped(t *testing.T) {
 		planted, want string
 		rebuild       *models.Rebuild
 	}{
-		"planted with the current CA": {planted: proxy.CurrentCA, want: proxy.CurrentCA},
-		"planted with the first CA":   {planted: "", want: ""},
-		"in a committed rebuild":      {planted: proxy.CurrentCA, want: proxy.CurrentCA, rebuild: &models.Rebuild{Phase: models.RebuildSettling}},
+		"planted with the current CA":      {planted: proxy.CurrentCA, want: proxy.CurrentCA},
+		"planted with the first CA":        {planted: "", want: ""},
+		"during the pull of a rebuild":     {planted: proxy.CurrentCA, want: proxy.CurrentCA, rebuild: &models.Rebuild{Phase: models.RebuildPreparing}},
+		"in a cut rebuild":                 {planted: proxy.CurrentCA, want: proxy.CurrentCA, rebuild: &models.Rebuild{Phase: models.RebuildSwapping, WasRunning: true}},
+		"in a cut rebuild of the first CA": {planted: "", want: "", rebuild: &models.Rebuild{Phase: models.RebuildSwapping, WasRunning: true}},
+		"owed a start after a rebuild":     {planted: proxy.CurrentCA, want: proxy.CurrentCA, rebuild: &models.Rebuild{Phase: models.RebuildStartOwed}},
+		"in a committed rebuild":           {planted: proxy.CurrentCA, want: proxy.CurrentCA, rebuild: &models.Rebuild{Phase: models.RebuildSettling}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sb := running()
@@ -124,9 +128,38 @@ func TestADaemonStartRestoresTheCANameAnOlderShardDropped(t *testing.T) {
 			if l.repo.sb.ProxyCA != c.want {
 				t.Errorf("the record names the CA %q, want %q", l.repo.sb.ProxyCA, c.want)
 			}
+			// The undo of a cut rebuild restores the name in its own write, and reports the undo.
+			if c.rebuild != nil {
+				return
+			}
 			if restored := strings.Contains(strings.Join(reports, "\n"), "now restored"); restored != (c.want != "") {
 				t.Errorf("the daemon reported %q", reports)
 			}
 		})
+	}
+}
+
+// The daemon could not undo the cut rebuild at its own start, so the sandbox's next start does and restores the name.
+func TestAStartRestoresTheCANameTheDaemonStartCouldNot(t *testing.T) {
+	sb := serving(stopped())
+	sb.Policy = "locked"
+	sb.Rebuild = &models.Rebuild{Phase: models.RebuildSwapping, Image: newRef, WasRunning: true}
+	r := &recorder{fail: []string{"provider.RollbackRebuild#1"}}
+	svc, l, b := grantedWith(t, r, sb, []func(*sandbox.Config){namedCA, func(cfg *sandbox.Config) { cfg.Images = twoImages{r: r} }})
+	if err := b.TrustProxy([]byte("ca:" + proxy.CurrentCA)); err != nil {
+		t.Fatalf("TrustProxy: %v", err)
+	}
+
+	if err := svc.ReconcileAll(t.Context(), []models.Sandbox{l.repo.sb}, func(string) {}, runOnce); err != nil {
+		t.Fatalf("ReconcileAll: %v", err)
+	}
+	if l.repo.sb.ProxyCA != "" || l.repo.sb.Rebuild == nil {
+		t.Fatalf("the record reads %+v, want the cut rebuild left for the next start", l.repo.sb)
+	}
+	if _, err := svc.Start(t.Context(), "web"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if l.repo.sb.ProxyCA != proxy.CurrentCA {
+		t.Errorf("the record names the CA %q after the start, want the current one", l.repo.sb.ProxyCA)
 	}
 }
