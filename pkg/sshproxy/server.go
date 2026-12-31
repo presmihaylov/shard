@@ -91,6 +91,8 @@ type Server struct {
 	channels map[netip.Addr]int
 	open     int
 	logins   map[netip.Addr]*rate.Limiter
+	slack    int64
+	ledgers  map[netip.Addr]*ledger
 }
 
 // conn is one guest connection; login is set once it is through.
@@ -116,6 +118,7 @@ func New(cfg Config) (*Server, error) {
 	return &Server{
 		cfg: cfg, host: host, log: lograte.New(cfg.Log, "ssh"),
 		conns: map[*conn]struct{}{}, channels: map[netip.Addr]int{}, logins: map[netip.Addr]*rate.Limiter{},
+		slack: sourceSlack, ledgers: map[netip.Addr]*ledger{},
 	}, nil
 }
 
@@ -180,7 +183,7 @@ func (s *Server) serve(ctx context.Context, guest net.Conn) {
 
 		return
 	}
-	c := &conn{req: Request{Source: source, Destination: destination}, guest: newMeter(guest)}
+	c := &conn{req: Request{Source: source, Destination: destination}, guest: newMeter(guest, s.ledger(source))}
 	if !s.track(c) {
 		s.log.Printf(source, "ssh: refused a connection of %s: it holds %d already", source, MaxSourceConns)
 
@@ -286,7 +289,7 @@ func (s *Server) login(ctx context.Context, c *conn) error {
 		return told("the login could not be checked; ask the server administrator to read the shard daemon log", err)
 	}
 
-	server, metered, err := dial(ctx, login)
+	server, metered, err := dial(ctx, login, c.guest.ledger)
 	if err != nil {
 		s.log.Printf(c.req.Source, "ssh: %s to %s@%s with key %s: %v", c.req.Source, login.User, login.Host, login.Key, err)
 
@@ -319,6 +322,19 @@ func (s *Server) track(c *conn) bool {
 	s.conns[c] = struct{}{}
 
 	return true
+}
+
+// ledger is what the connections of source share. The addresses are the sandboxes' own range, so the map stays small.
+func (s *Server) ledger(source netip.Addr) *ledger {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.ledgers[source]
+	if !ok {
+		l = newLedger(s.slack)
+		s.ledgers[source] = l
+	}
+
+	return l
 }
 
 // mayLogin counts one login of source. The addresses are the sandboxes' own range, so the map stays small.

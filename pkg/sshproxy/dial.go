@@ -75,12 +75,12 @@ func SameKey(a, b ssh.PublicKey) bool {
 
 // Dial logs in to the server, and signs nothing before the server proved it holds the host key.
 func Dial(ctx context.Context, login Login) (*ssh.Client, error) {
-	client, _, err := dial(ctx, login)
+	client, _, err := dial(ctx, login, newLedger(sourceSlack))
 
 	return client, err
 }
 
-func dial(ctx context.Context, login Login) (*ssh.Client, *meter, error) {
+func dial(ctx context.Context, login Login, l *ledger) (*ssh.Client, *meter, error) {
 	var mismatch error
 	reached := false
 	cfg := &ssh.ClientConfig{
@@ -97,7 +97,7 @@ func dial(ctx context.Context, login Login) (*ssh.Client, *meter, error) {
 			return mismatch
 		},
 	}
-	client, metered, err := connect(ctx, login.Address, cfg)
+	client, metered, err := connect(ctx, login.Address, cfg, l)
 	if err == nil {
 		return client, metered, nil
 	}
@@ -138,7 +138,7 @@ func HostKeys(ctx context.Context, host string, address netip.AddrPort, enough f
 
 				return errScanned
 			},
-		})
+		}, newLedger(sourceSlack))
 		// The server holds none of the kinds left.
 		if found == nil && negotiated(err) && len(keys) != 0 {
 			break
@@ -156,7 +156,7 @@ func HostKeys(ctx context.Context, host string, address netip.AddrPort, enough f
 	return keys, nil
 }
 
-func connect(ctx context.Context, address netip.AddrPort, cfg *ssh.ClientConfig) (*ssh.Client, *meter, error) {
+func connect(ctx context.Context, address netip.AddrPort, cfg *ssh.ClientConfig, l *ledger) (*ssh.Client, *meter, error) {
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
@@ -164,7 +164,7 @@ func connect(ctx context.Context, address netip.AddrPort, cfg *ssh.ClientConfig)
 	if err != nil {
 		return nil, nil, err
 	}
-	metered := newMeter(raw)
+	metered := newMeter(raw, l)
 	// The handshake reads no context, so the end of one closes the connection under it.
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() }) //nolint:errcheck // the handshake returns the fault
 	conn, chans, reqs, err := ssh.NewClientConn(metered, address.String(), cfg)

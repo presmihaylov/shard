@@ -3,6 +3,7 @@ package sshproxy_test
 import (
 	"context"
 	"io"
+	"net"
 	"net/netip"
 	"runtime"
 	"sync/atomic"
@@ -81,6 +82,7 @@ func heap() uint64 {
 
 func TestSmallPacketsNobodyReadsAreHeldToALimit(t *testing.T) {
 	f, _ := sink(t, false)
+	f.server.SetSlack(4 << 20)
 	client, _, err := dial(t, f, "deploy")
 	if err != nil {
 		t.Fatal(err)
@@ -127,42 +129,83 @@ func TestSmallPacketsNobodyReadsAreHeldToALimit(t *testing.T) {
 	}
 }
 
-func TestManySmallPacketsPassWhenTheyAreRead(t *testing.T) {
-	f, _ := granted(t)
-	client, _, err := dial(t, f, "deploy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := client.NewSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	in, err := session.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := session.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := session.Start("cat"); err != nil {
-		t.Fatal(err)
-	}
-	// Far more packets than the limit holds, so only reading them lets the last one through.
-	const packets = 300_000
+// endless is a peer that sends as much as is read.
+type endless struct{ net.Conn }
+
+func (endless) Close() error { return nil }
+
+func (endless) Read(p []byte) (int, error) { return len(p), nil }
+
+// packet is a channel that holds one packet at each read.
+type packet struct{ size int }
+
+func (p packet) Read(b []byte) (int, error) { return min(len(b), p.size), nil }
+
+// silent is a channel nothing comes in on.
+type silent struct{ until chan struct{} }
+
+func (s silent) Read([]byte) (int, error) {
+	<-s.until
+
+	return 0, io.EOF
+}
+
+func TestAPausedChannelDoesNotHoldUpAnother(t *testing.T) {
+	quiet := silent{until: make(chan struct{})}
+	defer close(quiet.until)
+	// The first channel is never read, and the last waits for data that does not come.
+	conn, channels := sshproxy.Metered(endless{}, 4<<20, packet{size: 1}, packet{size: 32 << 10}, quiet)
+	go func() { _, _ = channels[2].Read(make([]byte, 1)) }()
+
+	done := make(chan error, 1)
 	go func() {
-		for range packets {
-			if _, err := in.Write([]byte("x")); err != nil {
-				t.Errorf("write: %v", err)
+		wire, payload := make([]byte, 32<<10+36), make([]byte, 32<<10+1)
+		// 32 GiB, whose packets add 36 MiB of their own.
+		for range 1 << 20 {
+			if _, err := conn.Read(wire); err != nil {
+				done <- err
+
+				return
+			}
+			if _, err := channels[1].Read(payload); err != nil {
+				done <- err
 
 				return
 			}
 		}
-		_ = in.Close()
+		done <- nil
 	}()
-	n, err := io.Copy(io.Discard, out)
-	if err != nil || n != packets {
-		t.Errorf("read %d of %d bytes: %v", n, packets, err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the transfer stopped behind the paused channel")
+	}
+}
+
+func TestAChannelThatIsSlowlyReadStillFillsUp(t *testing.T) {
+	// Every read takes the whole buffer, so more is left each time.
+	conn, channels := sshproxy.Metered(endless{}, 1<<20, packet{size: 32<<10 + 1})
+	var taken atomic.Int64
+	go func() {
+		for {
+			if _, err := conn.Read(make([]byte, 64<<10)); err != nil {
+				return
+			}
+			taken.Add(64 << 10)
+		}
+	}()
+	defer func() { _ = conn.Close() }()
+	for range 50 {
+		time.Sleep(time.Millisecond)
+		if _, err := channels[0].Read(make([]byte, 32<<10+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if most := int64(3<<20 + 50*(33<<10) + 64<<10); taken.Load() > most {
+		t.Errorf("took %d bytes in, want at most %d", taken.Load(), most)
 	}
 }
 

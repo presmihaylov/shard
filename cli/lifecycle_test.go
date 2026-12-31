@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -371,6 +372,10 @@ func (f *fakeLifecycleProvider) Exec(_ context.Context, id string, spec models.E
 	}
 	// A copied sandbox has its known_hosts read, and this one holds none.
 	if slices.Equal(spec.Argv, []string{supervisor.InitPath, supervisor.FilesMode}) {
+		if _, err := bufio.NewReader(spec.Stdin).ReadBytes('\n'); err != nil {
+			return models.ExitStatus{}, err
+		}
+
 		return models.ExitStatus{}, supervisor.WriteMessage(spec.Stdout, supervisor.FileReply{Stat: &models.FileStat{Type: models.FileRegular}})
 	}
 
