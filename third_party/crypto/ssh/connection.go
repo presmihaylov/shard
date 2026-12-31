@@ -113,7 +113,13 @@ type connection struct {
 }
 
 func (c *connection) Close() error {
-	return c.sshConn.conn.Close()
+	err := c.sshConn.conn.Close()
+	// For shard: see drain.
+	if t, ok := c.transport.(*handshakeTransport); ok {
+		go t.drain()
+	}
+
+	return err
 }
 
 // sshConn provides net.Conn metadata, but disallows direct reads and

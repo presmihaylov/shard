@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // debugHandshake, if set, prints messages sent and received.  Key
@@ -31,6 +32,13 @@ const chanSize = 16
 // for KEX to complete. This limits the total pending data to maxPendingPackets
 // * maxPacket bytes, which is ~16.8MB.
 const maxPendingPackets = 64
+
+// maxPendingBytes is, for shard, that limit in bytes. As many full data packets fit, so only
+// larger ones reach it: the answer to a ping is as long as the ping, up to 256 KiB.
+const maxPendingBytes = maxPendingPackets * (channelMaxPacket + 1024)
+
+// maxKexTime is, for shard, how long a peer may take to finish a key exchange.
+const maxKexTime = 2 * time.Minute
 
 // keyingTransport is a packet based transport that supports key
 // changes. It need not be thread-safe. It should pass through
@@ -93,6 +101,7 @@ type handshakeTransport struct {
 	// exchange is completed or an error occurs. If not empty, it is emptied
 	// all at once when the key exchange is completed in kexLoop.
 	pendingPackets   [][]byte
+	pendingBytes     int
 	writePacketsLeft uint32
 	writeBytesLeft   int64
 	userAuthComplete bool // whether the user authentication phase is complete
@@ -313,6 +322,7 @@ write:
 	for t.getWriteError() == nil {
 		var request *pendingKex
 		var sent bool
+		var late *time.Timer
 
 		for request == nil || !sent {
 			var ok bool
@@ -331,6 +341,7 @@ write:
 					break
 				}
 				sent = true
+				late = time.AfterFunc(maxKexTime, t.abandon)
 			}
 		}
 
@@ -350,6 +361,7 @@ write:
 		// channel on the pendingKex request.
 
 		err := t.enterKeyExchange(request.otherInit)
+		late.Stop()
 
 		t.mu.Lock()
 		t.writeError = err
@@ -388,6 +400,7 @@ write:
 			}
 		}
 		t.pendingPackets = t.pendingPackets[:0]
+		t.pendingBytes = 0
 		// Unblock writePacket if waiting for KEX.
 		t.writeCond.Broadcast()
 		t.mu.Unlock()
@@ -604,11 +617,12 @@ func (t *handshakeTransport) writePacket(p []byte) error {
 	}
 
 	if t.sentInitMsg != nil {
-		if len(t.pendingPackets) < maxPendingPackets {
+		if len(t.pendingPackets) < maxPendingPackets && t.pendingBytes < maxPendingBytes {
 			// Copy the packet so the writer can reuse the buffer.
 			cp := make([]byte, len(p))
 			copy(cp, p)
 			t.pendingPackets = append(t.pendingPackets, cp)
+			t.pendingBytes += len(cp)
 			return nil
 		}
 		for t.sentInitMsg != nil {
@@ -641,10 +655,25 @@ func (t *handshakeTransport) writePacket(p []byte) error {
 	return nil
 }
 
+// drain is for shard. With both queues full, the reader of t.incoming waits to write and
+// readLoop waits for that reader, so neither would see that the connection closed.
+func (t *handshakeTransport) drain() {
+	for range t.incoming {
+	}
+}
+
+// abandon is for shard: it ends a connection whose peer never finishes a key exchange.
+func (t *handshakeTransport) abandon() {
+	t.conn.Close()
+	t.drain()
+}
+
 func (t *handshakeTransport) Close() error {
 	// Close the connection. This should cause the readLoop goroutine to wake up
 	// and close t.startKex, which will shut down kexLoop if running.
 	err := t.conn.Close()
+
+	go t.drain()
 
 	// Wait for the kexLoop goroutine to complete.
 	// At that point we know that the readLoop goroutine is complete too,

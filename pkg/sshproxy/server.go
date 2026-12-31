@@ -95,8 +95,10 @@ type Server struct {
 
 // conn is one guest connection; login is set once it is through.
 type conn struct {
-	req    Request
-	guest  net.Conn
+	req   Request
+	guest net.Conn
+	// down is the ssh connection on guest, once it is up.
+	down   *ssh.ServerConn
 	login  *Login
 	server *ssh.Client
 }
@@ -195,6 +197,9 @@ func (s *Server) serve(ctx context.Context, guest net.Conn) {
 		return
 	}
 	defer func() { s.report("close a guest's ssh connection", down.Close()) }()
+	s.mu.Lock()
+	c.down = down
+	s.mu.Unlock()
 
 	// The grant may have gone between the login and now, when a recheck did not see this connection yet.
 	if ok, err := s.cfg.Director.Allowed(ctx, source, *c.login); err != nil || !ok {
@@ -371,6 +376,10 @@ func (s *Server) closeAll() {
 // hangup closes both sides, as a relay that waits on one does not see the other close.
 func (s *Server) hangup(c *conn) {
 	s.report("close a guest's ssh connection", c.guest.Close())
+	// Only the ssh connection wakes a reader that waits for the guest to finish a key exchange.
+	if c.down != nil {
+		s.report("close a guest's ssh connection", c.down.Close())
+	}
 	if c.server != nil {
 		s.report("close a server's ssh connection", c.server.Close())
 	}
