@@ -25,12 +25,9 @@ func TestAGuestNeverReadsASecretBackFromA502(t *testing.T) {
 	records := fakeRecords{sandboxes: []models.Sandbox{{ID: "sb", Secrets: []string{"TOKEN"}, Address: netip.MustParsePrefix("127.0.0.1/8")}}}
 	secrets := fakeSecrets{"TOKEN": {Name: "TOKEN", Placeholder: "mock-TOKEN", Destinations: []string{"api.example.com"}}}
 
-	ca, err := proxy.LoadCA(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := currentCA(t, t.TempDir())
 	var logged bytes.Buffer
-	server, err := proxy.New(proxy.Config{Address: netip.MustParseAddr("127.0.0.1"), CA: ca, Director: newBroker(t, records, secrets), Log: log.New(&logged, "", 0)})
+	server, err := proxy.New(proxy.Config{Address: netip.MustParseAddr("127.0.0.1"), CA: func(netip.Addr) (*proxy.CA, error) { return ca, nil }, Director: newBroker(t, records, secrets), Log: log.New(&logged, "", 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +165,7 @@ func newStack(t *testing.T, sandboxes []models.Sandbox, policies ...models.Polic
 	owned := newOwnedStore(t, root)
 	b, _ := newOwnedBrokerLog(t, records, secrets, owned, policies...)
 
-	ca, err := proxy.LoadCA(filepath.Join(root, "proxy"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := currentCA(t, filepath.Join(root, "proxy"))
 
 	refused, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -203,7 +197,7 @@ func newFront(t *testing.T, ca *proxy.CA, director *pinned) *front {
 		t.Fatal(err)
 	}
 
-	server, err := proxy.New(proxy.Config{Address: netip.MustParseAddr("127.0.0.1"), CA: ca, Director: director, Log: log.New(io.Discard, "", 0)})
+	server, err := proxy.New(proxy.Config{Address: netip.MustParseAddr("127.0.0.1"), CA: func(netip.Addr) (*proxy.CA, error) { return ca, nil }, Director: director, Log: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,5 +370,39 @@ func TestTheProxyHonoursALiveGrantFromTheNextRequest(t *testing.T) {
 		if _, sent := s.send(t, "live", "https://api.example.com/v1", "Bearer mock-TOKEN"); sent != step.want {
 			t.Errorf("with secrets %v the broker let out %q, want %q", step.record.Secrets, sent, step.want)
 		}
+	}
+}
+
+// currentCA is the CA a new sandbox of the root at dir trusts.
+func currentCA(t *testing.T, dir string) *proxy.CA {
+	t.Helper()
+
+	cas, err := proxy.LoadCAs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := cas.Named(proxy.CurrentCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ca
+}
+
+// The proxy signs with the CA of the sandbox a connection comes from, so a sandbox from before the upgrade and a new one work side by side.
+func TestProxyCAIsTheOneTheSandboxAtTheSourceTrusts(t *testing.T) {
+	records := fakeRecords{sandboxes: []models.Sandbox{
+		{ID: "old", Address: netip.MustParsePrefix("10.87.0.2/16")},
+		{ID: "new", Address: netip.MustParsePrefix("10.87.0.3/16"), ProxyCA: proxy.CurrentCA},
+	}}
+	b := newBroker(t, records, fakeSecrets{})
+
+	for source, want := range map[string]string{"10.87.0.2": "", "10.87.0.3": proxy.CurrentCA} {
+		if got, err := b.ProxyCA(netip.MustParseAddr(source)); err != nil || got != want {
+			t.Errorf("the sandbox at %s trusts %q, %v; want %q", source, got, err, want)
+		}
+	}
+	if _, err := b.ProxyCA(netip.MustParseAddr("10.87.0.9")); err == nil {
+		t.Error("an address no sandbox holds got a CA")
 	}
 }

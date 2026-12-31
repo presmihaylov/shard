@@ -1190,8 +1190,12 @@ func newService(t *testing.T, r *recorder, sb models.Sandbox, tune ...func(*sand
 		Ports:     l.ports,
 		// The fakes build a real bundle where a grant is under test, so the environment is the bundle's.
 		Environments: bundle.Opener(l.repo.Dir),
-		ProxyCA: func() ([]byte, error) {
-			ca, err := proxy.LoadCA(filepath.Join(root, "proxy"))
+		ProxyCA: func(name string) ([]byte, error) {
+			cas, err := proxy.LoadCAs(filepath.Join(root, "proxy"))
+			if err != nil {
+				return nil, err
+			}
+			ca, err := cas.Named(name)
 			if err != nil {
 				return nil, err
 			}

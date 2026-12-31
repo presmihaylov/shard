@@ -107,7 +107,8 @@ One sandbox takes at most 32 connections at once, one token 64 and the daemon 25
 
 | Header | Status | Type | Description |
 | --- | --- | --- | --- |
-| `Shard-SSH-Host-Key` | 101 | string | The daemon's ssh host key as an authorized\_keys line, the same for every sandbox, which the client pins before it speaks ssh. |
+| `Shard-SSH-Host-Key` | 101 | string | The daemon's Ed25519 ssh host key as an authorized\_keys line, the same for every sandbox, which the client pins before it speaks ssh. |
+| `Shard-SSH-MLDSA-Host-Key` | 101 | string | The daemon's post-quantum host key, of type ssh-mldsa44-ed25519, in the same form. A client whose ssh knows the type pins it too. |
 
 ## Send a signal to a running exec
 

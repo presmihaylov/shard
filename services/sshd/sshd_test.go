@@ -742,52 +742,106 @@ func TestTheConnectionStopsAtItsSessionBound(t *testing.T) {
 	}
 }
 
-func TestTheHostKeyIsMadeOnceAndReadOnEveryStart(t *testing.T) {
+func TestTheHostKeysAreMadeOnceAndReadOnEveryStart(t *testing.T) {
 	root := t.TempDir()
-	first, err := LoadHostKey(root)
+	first, err := LoadHostKeys(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(filepath.Join(root, HostKeyFile))
+	again, err := LoadHostKeys(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("the key file is %v, want 0600", info.Mode().Perm())
+	srv := New(again, &fakeSandboxes{}, nil)
+
+	for _, c := range []struct {
+		file, algo, line string
+		first            ssh.Signer
+	}{
+		{HostKeyFile, ssh.KeyAlgoED25519, srv.HostKey(), first.Ed25519},
+		{MLDSAHostKeyFile, ssh.KeyAlgoMLDSA44Ed25519, srv.MLDSAHostKey(), first.MLDSA},
+	} {
+		info, err := os.Stat(filepath.Join(root, c.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s is %v, want 0600", c.file, info.Mode().Perm())
+		}
+
+		key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(c.line))
+		if err != nil || len(rest) != 0 || strings.HasSuffix(c.line, "\n") {
+			t.Fatalf("the %s line is %q, %v; want one authorized_keys line", c.algo, c.line, err)
+		}
+		if key.Type() != c.algo {
+			t.Errorf("%s holds a %s key, want %s", c.file, key.Type(), c.algo)
+		}
+		if !bytes.Equal(key.Marshal(), c.first.PublicKey().Marshal()) {
+			t.Errorf("a restart made a new %s key, which every client would refuse", c.algo)
+		}
+	}
+}
+
+// A root from before the ML-DSA key gains it beside the Ed25519 one, which every client pinned already.
+func TestAnOlderRootKeepsItsEd25519HostKey(t *testing.T) {
+	root := t.TempDir()
+	before, err := LoadHostKeys(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, MLDSAHostKeyFile)); err != nil {
+		t.Fatal(err)
 	}
 
-	again, err := LoadHostKey(root)
+	after, err := LoadHostKeys(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(first.PublicKey().Marshal(), again.PublicKey().Marshal()) {
-		t.Error("a restart made a new host key, which every client would refuse")
+	if !bytes.Equal(before.Ed25519.PublicKey().Marshal(), after.Ed25519.PublicKey().Marshal()) {
+		t.Error("the upgrade replaced the Ed25519 host key")
 	}
-	if first.PublicKey().Type() != ssh.KeyAlgoED25519 {
-		t.Errorf("key type = %s, want ed25519", first.PublicKey().Type())
-	}
+}
 
-	line := New(first, &fakeSandboxes{}, nil).HostKey()
-	key, _, _, rest, err := ssh.ParseAuthorizedKey([]byte(line))
-	if err != nil || len(rest) != 0 || strings.HasSuffix(line, "\n") {
-		t.Fatalf("HostKey = %q, %v; want one authorized_keys line", line, err)
+// Each client negotiates the one type it pinned, as shard's own and OpenSSH do.
+func TestAClientConnectsWithEitherHostKey(t *testing.T) {
+	keys, err := LoadHostKeys(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !bytes.Equal(key.Marshal(), first.PublicKey().Marshal()) {
-		t.Error("HostKey names another key")
+	srv := New(keys, &fakeSandboxes{}, func(string) {})
+
+	for _, signer := range []ssh.Signer{keys.Ed25519, keys.MLDSA} {
+		near, far := loopbackPair(t)
+		done := make(chan error, 1)
+		go func() {
+			done <- srv.Serve(t.Context(), far, Options{Sandbox: "web1", Explain: func(err error) string { return err.Error() }})
+		}()
+
+		algo := signer.PublicKey().Type()
+		conn, _, _, err := ssh.NewClientConn(near, "sandbox", &ssh.ClientConfig{User: "root", HostKeyCallback: ssh.FixedHostKey(signer.PublicKey()), HostKeyAlgorithms: []string{algo}, Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("connect with a pinned %s key: %v", algo, err)
+		}
+		if err := conn.Close(); err != nil && !gone(err) {
+			t.Errorf("close: %v", err)
+		}
+		<-done
 	}
 }
 
 func TestAHostKeyFileThatIsNoKeyIsRefusedNotReplaced(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, HostKeyFile)
-	if err := os.WriteFile(path, []byte("not a key"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	for _, file := range []string{HostKeyFile, MLDSAHostKeyFile} {
+		root := t.TempDir()
+		path := filepath.Join(root, file)
+		if err := os.WriteFile(path, []byte("not a key"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
-	if _, err := LoadHostKey(root); err == nil || !strings.Contains(err.Error(), "remove it") {
-		t.Fatalf("LoadHostKey = %v, want a refusal that says what to do", err)
-	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != "not a key" {
-		t.Errorf("the file reads %q, %v; it was replaced", got, err)
+		if _, err := LoadHostKeys(root); err == nil || !strings.Contains(err.Error(), "remove it") {
+			t.Fatalf("LoadHostKeys = %v, want a refusal that says what to do", err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != "not a key" {
+			t.Errorf("%s reads %q, %v; it was replaced", file, got, err)
+		}
 	}
 }

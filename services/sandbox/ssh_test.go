@@ -22,7 +22,7 @@ func TestAnSSHSessionWhoseExecProbeWedgesEndsWhenItsClientLeaves(t *testing.T) {
 	l.provider.statusGate = gate
 	t.Cleanup(func() { close(gate) })
 
-	signer, err := sshd.LoadHostKey(t.TempDir())
+	keys, err := sshd.LoadHostKeys(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,11 +39,11 @@ func TestAnSSHSessionWhoseExecProbeWedgesEndsWhenItsClientLeaves(t *testing.T) {
 			return
 		}
 		// What a session reports after its client left is not this test's subject, and a hung one would report after it ended.
-		srv := sshd.New(signer, svc, func(string) {})
+		srv := sshd.New(keys, svc, func(string) {})
 		served <- srv.Serve(t.Context(), conn, sshd.Options{Sandbox: "sandbox1", Explain: func(err error) string { return err.Error() }})
 	}()
 
-	config := &ssh.ClientConfig{User: "root", HostKeyCallback: ssh.FixedHostKey(signer.PublicKey()), Timeout: 5 * time.Second}
+	config := &ssh.ClientConfig{User: "root", HostKeyCallback: ssh.FixedHostKey(keys.Ed25519.PublicKey()), HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, Timeout: 5 * time.Second}
 	client, err := ssh.Dial("tcp4", lis.Addr().String(), config)
 	if err != nil {
 		t.Fatal(err)

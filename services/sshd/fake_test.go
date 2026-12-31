@@ -280,11 +280,11 @@ type served struct {
 
 func serve(t *testing.T, sandboxes Sandboxes, user string) *served {
 	t.Helper()
-	signer, err := LoadHostKey(t.TempDir())
+	keys, err := LoadHostKeys(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(signer, sandboxes, func(msg string) { t.Errorf("report: %s", msg) })
+	srv := New(keys, sandboxes, func(msg string) { t.Errorf("report: %s", msg) })
 
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -306,7 +306,7 @@ func serve(t *testing.T, sandboxes Sandboxes, user string) *served {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(signer.PublicKey()), Timeout: 5 * time.Second}
+	config := &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(keys.Ed25519.PublicKey()), HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, Timeout: 5 * time.Second}
 	sconn, chans, reqs, err := ssh.NewClientConn(conn, l.Addr().String(), config)
 	if err != nil {
 		t.Fatal(err)

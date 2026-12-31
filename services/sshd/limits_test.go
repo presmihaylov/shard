@@ -34,11 +34,11 @@ type host struct {
 
 func newHost(t *testing.T, sandboxes Sandboxes) *host {
 	t.Helper()
-	signer, err := LoadHostKey(t.TempDir())
+	keys, err := LoadHostKeys(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &host{srv: New(signer, sandboxes, func(string) {}), signer: signer}
+	h := &host{srv: New(keys, sandboxes, func(string) {}), signer: keys.Ed25519}
 	t.Cleanup(h.wg.Wait)
 
 	return h
@@ -65,7 +65,7 @@ func (h *host) connect(t *testing.T, token, sandboxID, user string) (*ssh.Client
 			h.left.Add(1)
 		}
 	})
-	config := &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(h.signer.PublicKey()), Timeout: 10 * time.Second}
+	config := &ssh.ClientConfig{User: user, HostKeyCallback: ssh.FixedHostKey(h.signer.PublicKey()), HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, Timeout: 10 * time.Second}
 	conn, chans, reqs, err := ssh.NewClientConn(near, "sandbox", config)
 	if err != nil {
 		return nil, errors.Join(err, near.Close())

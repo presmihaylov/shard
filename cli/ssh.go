@@ -37,7 +37,7 @@ type sshFlags struct {
 }
 
 // ssh runs the ssh client in place of shard, pointed at the sandbox through ssh-proxy, so -L, scp's flags and the exit code are ssh's own.
-func (a App) ssh(_ context.Context, args []string) error {
+func (a App) ssh(ctx context.Context, args []string) error {
 	opts, err := parseSSH(args)
 	if err != nil {
 		return err
@@ -48,7 +48,7 @@ func (a App) ssh(_ context.Context, args []string) error {
 		return fmt.Errorf("shard ssh runs the OpenSSH client, and found no ssh on PATH; install it, or use shard shell: %w", err)
 	}
 
-	options, err := a.sshOptions()
+	options, err := a.sshOptions(ctx)
 	if err != nil {
 		return err
 	}
@@ -134,7 +134,7 @@ func splitSSH(args []string) (options, command []string, err error) {
 }
 
 // sshConfig prints the ssh_config block that sends every SANDBOX.shard to its sandbox, for scp, rsync or an editor.
-func (a App) sshConfig(_ context.Context, args []string) error {
+func (a App) sshConfig(ctx context.Context, args []string) error {
 	rest, err := parseArgs("ssh-config", args)
 	if err != nil {
 		return err
@@ -143,7 +143,7 @@ func (a App) sshConfig(_ context.Context, args []string) error {
 		return fmt.Errorf("ssh-config takes no arguments, got %s", gotArgs(rest))
 	}
 
-	options, err := a.sshOptions()
+	options, err := a.sshOptions(ctx)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func (a App) sshConfig(_ context.Context, args []string) error {
 	return a.print(strings.Join(lines, "\n"))
 }
 
-// sshProxy is the ProxyCommand of a SANDBOX.shard host: it pins the daemon's host key, then carries ssh's bytes over the API.
+// sshProxy is the ProxyCommand of a SANDBOX.shard host: it pins the daemon's host keys, then carries ssh's bytes over the API.
 func (a App) sshProxy(ctx context.Context, args []string) error {
 	rest, err := parseArgs("ssh-proxy", args)
 	if err != nil {
@@ -175,12 +175,12 @@ func (a App) sshProxy(ctx context.Context, args []string) error {
 		return err
 	}
 
-	conn, key, err := c.SSH(ctx, strings.TrimSuffix(rest[0], sshDomain))
+	conn, keys, err := c.SSH(ctx, strings.TrimSuffix(rest[0], sshDomain))
 	if err != nil {
 		return err
 	}
 	// ssh checks the key against the pin once the daemon's first bytes arrive, so the pin is written before any of them.
-	if err := pin.Pin(key); err != nil {
+	if err := pin.Pin(keys); err != nil {
 		return errors.Join(err, conn.Close())
 	}
 
@@ -204,7 +204,7 @@ func (a App) sshPin() (string, client.SSHPin, error) {
 }
 
 // sshOptions is what points ssh at this invocation's daemon; ssh-config prints them and shard ssh passes them as -o, so the two agree.
-func (a App) sshOptions() ([]sshOption, error) {
+func (a App) sshOptions(ctx context.Context) ([]sshOption, error) {
 	remote, pin, err := a.sshPin()
 	if err != nil {
 		return nil, err
@@ -236,14 +236,30 @@ func (a App) sshOptions() ([]sshOption, error) {
 	}
 
 	// ssh expands % in both values, and %n is the host as typed, which ssh-proxy takes.
-	return []sshOption{
+	options := []sshOption{
 		{"ProxyCommand", strings.ReplaceAll(strings.Join(quoted, " "), "%", "%%") + " %n"},
 		{"UserKnownHostsFile", configQuote(strings.ReplaceAll(pin.KnownHosts, "%", "%%"))},
 		{"HostKeyAlias", pin.Alias},
 		{"StrictHostKeyChecking", "yes"},
 		// A shared master skips the ProxyCommand and the pin, so a session opened to another daemon would carry this command there.
 		{"ControlPath", "none"},
-	}, nil
+	}
+	if knowsMLDSA(ctx) {
+		// With both host keys pinned, ssh asks for Ed25519 unless told; ^ keeps the rest for a daemon that has no ML-DSA key.
+		options = append(options, sshOption{"HostKeyAlgorithms", "^" + client.MLDSAHostKeyType})
+	}
+
+	return options, nil
+}
+
+// knowsMLDSA asks the ssh on PATH, since an older one refuses a config that names a type it does not know.
+func knowsMLDSA(ctx context.Context) bool {
+	out, err := exec.CommandContext(ctx, "ssh", "-Q", "HostKeyAlgorithms").Output()
+	if err != nil {
+		return false
+	}
+
+	return slices.Contains(strings.Fields(string(out)), client.MLDSAHostKeyType)
 }
 
 // withoutUser drops a user and password from remote, which the client never sends, so no secret lands in an ssh config.

@@ -1583,7 +1583,7 @@ step "front the sandbox through the proxy"
 nft list table inet shard | grep -c "dnat ip to .*:30080" >/dev/null || fail "the host holds no dnat to the proxy for ${LINK}"
 say "the host turns the sandbox's 80 and 443 to the proxy"
 # The guest trusts the proxy CA beside the image's own roots, at the path the image already reads.
-CA_LINE=$(sed -n 2p "${SHARD_ROOT}/proxy/ca.crt")
+CA_LINE=$(sed -n 2p "${SHARD_ROOT}/proxy/ca-p384.crt")
 GUEST_BUNDLE=$(shard exec "${ID}" /bin/sh -c 'cat "$SSL_CERT_FILE"')
 grep -qF "${CA_LINE}" <<<"${GUEST_BUNDLE}" || fail "the guest's \$SSL_CERT_FILE does not hold the proxy CA"
 [ "$(echo "${GUEST_BUNDLE}" | grep -c 'BEGIN CERTIFICATE')" -gt 1 ] || fail "the guest's bundle holds the proxy CA alone"

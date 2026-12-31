@@ -16,9 +16,13 @@ import (
 // SSHHostKeyHeader carries the daemon's ssh host key on the 101, as the authorized_keys line a client pins.
 const SSHHostKeyHeader = "Shard-SSH-Host-Key"
 
+// SSHMLDSAHostKeyHeader carries the ML-DSA host key the same way, apart because a proxy may join two values of one header.
+const SSHMLDSAHostKeyHeader = "Shard-SSH-MLDSA-Host-Key"
+
 // SSHServer speaks ssh over the stream an upgrade hands it, into the one sandbox the route named.
 type SSHServer interface {
 	HostKey() string
+	MLDSAHostKey() string
 	// Admit claims one connection of token into sandbox until release, or refuses it past a limit.
 	Admit(token, sandbox string) (release func(), err error)
 	Serve(ctx context.Context, conn net.Conn, opts sshd.Options) error
@@ -30,7 +34,8 @@ func describeSSH(_ huma.Registry, op *huma.Operation) {
 	op.Responses["101"] = &huma.Response{
 		Description: "A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token already authorized the connection, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start.",
 		Headers: map[string]*huma.Header{
-			SSHHostKeyHeader: {Description: "The daemon's ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh.", Schema: text()},
+			SSHHostKeyHeader:      {Description: "The daemon's Ed25519 ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh.", Schema: text()},
+			SSHMLDSAHostKeyHeader: {Description: "The daemon's post-quantum host key, of type ssh-mldsa44-ed25519, in the same form. A client whose ssh knows the type pins it too.", Schema: text()},
 		},
 	}
 }
@@ -60,6 +65,7 @@ func (h *Handler) openSSH(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	w.Header().Set(SSHHostKeyHeader, h.ssh.HostKey())
+	w.Header().Set(SSHMLDSAHostKeyHeader, h.ssh.MLDSAHostKey())
 	conn, err := websocket.Accept(w, r, nil)
 	// The library answered the handshake with its own refusal, so the daemon's log is the one place left.
 	if err != nil {

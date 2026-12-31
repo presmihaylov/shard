@@ -39,7 +39,7 @@ func (s *Service) AttachPolicy(ctx context.Context, ref, name string) (models.Sa
 
 	// An attach on a sandbox that held neither policy nor secret is what fronts it, so the CA goes first.
 	if !egress.Fronted(sb) {
-		if err := s.trustProxy(id); err != nil {
+		if err := s.trustProxy(id, sb); err != nil {
 			return models.Sandbox{}, noCABundle(sb.Image, err)
 		}
 	}
@@ -97,8 +97,8 @@ func (s *Service) writePolicy(id, name string) error {
 }
 
 // trustProxy plants the proxy CA in the guest environment, as a grant does. Running it again changes nothing.
-func (s *Service) trustProxy(id string) error {
-	proxyCA, err := s.proxyCA()
+func (s *Service) trustProxy(id string, sb models.Sandbox) error {
+	proxyCA, err := s.proxyCA(sb.ProxyCA)
 	if err != nil {
 		return err
 	}

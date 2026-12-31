@@ -343,7 +343,7 @@ func (t apiTask) Run(ctx context.Context) error {
 	logger := log.New(cfg.Out, "", log.LstdFlags)
 	logger.Printf("api listening on %s, mode %04o, %s", filepath.Join(cfg.Root, api.SocketFile), mode, owner)
 
-	signer, err := sshd.LoadHostKey(cfg.Root)
+	keys, err := sshd.LoadHostKeys(cfg.Root)
 	// An open socket that nothing serves leaves every call to time out, where a closed one refuses it at once.
 	if err != nil {
 		return errors.Join(err, listener.Close())
@@ -352,7 +352,7 @@ func (t apiTask) Run(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, listener.Close())
 	}
-	ssh := sshd.New(signer, t.lifecycle, func(msg string) { logger.Print(msg) })
+	ssh := sshd.New(keys, t.lifecycle, func(msg string) { logger.Print(msg) })
 
 	handler := api.NewHandler(cfg.Version, t.process, repo, enforcer, t.lifecycle, stores, decisions, ssh, t.deps.redact, cfg.Out, api.WithFollowLimits(int(cfg.ExecLimits.FollowersPerSandbox), int(cfg.ExecLimits.Followers)), api.WithTokens(tokens))
 
@@ -1067,16 +1067,24 @@ func (t proxyTask) Run(ctx context.Context) error {
 		return err
 	}
 
-	ca, err := proxy.LoadCA(filepath.Join(cfg.Root, "proxy"))
+	cas, err := proxy.LoadCAs(filepath.Join(cfg.Root, "proxy"))
 	if err != nil {
 		return err
 	}
 
 	logger := log.New(cfg.Out, "", log.LstdFlags)
+	director := broker.New(repo, source, secrets, owned, decisions)
 	server, err := proxy.New(proxy.Config{
-		Address:  hostNet.Gateway(),
-		CA:       ca,
-		Director: broker.New(repo, source, secrets, owned, decisions),
+		Address: hostNet.Gateway(),
+		CA: func(source netip.Addr) (*proxy.CA, error) {
+			name, err := director.ProxyCA(source)
+			if err != nil {
+				return nil, err
+			}
+
+			return cas.Named(name)
+		},
+		Director: director,
 		Log:      logger,
 	})
 	if err != nil {

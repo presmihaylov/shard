@@ -70,6 +70,12 @@ linters:
               desc: "models/ is a leaf: domain structs only, no command wiring."
     errcheck:
       check-type-assertions: true
+    modernize:
+      disable:
+        # Style rules the first release that reads Go 1.27 brought along; each rewrites working code, so they come in on their own.
+        - errorsastype
+        - embedlit
+        - stringscut
     gosec:
       excludes:
         # We deliberately exec external binaries (runsc, firecracker) with paths

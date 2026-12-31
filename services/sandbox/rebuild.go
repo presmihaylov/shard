@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/egress"
 	"github.com/presmihaylov/shard/services/image"
@@ -90,7 +91,7 @@ func (s *Service) prepareRebuild(ctx context.Context, id string, sb models.Sandb
 		Users:       processUsers(sb),
 	}
 	if egress.Fronted(sb) {
-		if spec.ProxyCA, err = s.proxyCA(); err != nil {
+		if spec.ProxyCA, err = s.proxyCA(proxy.CurrentCA); err != nil {
 			return models.RebuildSpec{}, image.Image{}, err
 		}
 	}
@@ -175,6 +176,8 @@ func (s *Service) swapImage(ctx context.Context, id string, sb models.Sandbox, s
 	// The commit point: from here the old layer is garbage, and the journal holds the old image until it is gone.
 	err := s.cfg.Repo.Update(id, func(rec *models.Sandbox) error {
 		rec.Image, rec.Digest = ref, img.Digest
+		// The new layer trusts the current CA, and no process of the sandbox ran on it yet.
+		rec.ProxyCA = proxy.CurrentCA
 		// The snapshot's files went with the old layer, so nothing of it is left to name.
 		rec.Snapshot = ""
 		rec.StoppedByOperator = false

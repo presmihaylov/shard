@@ -34,8 +34,8 @@ func hostKey(t *testing.T) ssh.PublicKey {
 	return key
 }
 
-// echoSSH is a daemon's ssh route that sends header as the host key and echoes the stream.
-func echoSSH(t *testing.T, header string) http.HandlerFunc {
+// echoSSH is a daemon's ssh route that sends header and mldsa as its host keys, an empty mldsa as an older daemon, and echoes the stream.
+func echoSSH(t *testing.T, header, mldsa string) http.HandlerFunc {
 	t.Helper()
 
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +43,9 @@ func echoSSH(t *testing.T, header string) http.HandlerFunc {
 			t.Errorf("the client opened %s", r.URL.Path)
 		}
 		w.Header().Set(api.SSHHostKeyHeader, header)
+		if mldsa != "" {
+			w.Header().Set(api.SSHMLDSAHostKeyHeader, mldsa)
+		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			t.Errorf("accept: %v", err)
@@ -57,15 +60,15 @@ func echoSSH(t *testing.T, header string) http.HandlerFunc {
 }
 
 func TestSSHAnswersTheHostKeyAndCarriesTheBytes(t *testing.T) {
-	key := hostKey(t)
-	c := serve(t, shortRoot(t), echoSSH(t, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))))
+	key, second := hostKey(t), hostKey(t)
+	c := serve(t, shortRoot(t), echoSSH(t, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(second)))))
 
 	conn, got, err := c.SSH(t.Context(), "web1")
 	if err != nil {
 		t.Fatalf("SSH: %v", err)
 	}
-	if !bytes.Equal(got.Marshal(), key.Marshal()) {
-		t.Errorf("SSH answered the key %s, want the one the header carries", ssh.FingerprintSHA256(got))
+	if len(got) != 2 || !bytes.Equal(got[0].Marshal(), key.Marshal()) || !bytes.Equal(got[1].Marshal(), second.Marshal()) {
+		t.Errorf("SSH answered the keys %v, want the two the headers carry", got)
 	}
 
 	if _, err := io.WriteString(conn, "SSH-2.0-test\r\n"); err != nil {
@@ -83,10 +86,25 @@ func TestSSHAnswersTheHostKeyAndCarriesTheBytes(t *testing.T) {
 	}
 }
 
+func TestSSHTakesTheOneHostKeyOfAnOlderDaemon(t *testing.T) {
+	c := serve(t, shortRoot(t), echoSSH(t, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey(t)))), ""))
+
+	conn, got, err := c.SSH(t.Context(), "web1")
+	if err != nil {
+		t.Fatalf("SSH: %v", err)
+	}
+	if len(got) != 1 {
+		t.Errorf("SSH answered %d keys, want the one", len(got))
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
 // A 101 with no key shard can read would leave ssh nothing to check, so the connection never reaches it.
 func TestSSHRefusesAnUpgradeWithNoHostKey(t *testing.T) {
 	for _, header := range []string{"", "ssh-ed25519 not-base64"} {
-		c := serve(t, shortRoot(t), echoSSH(t, header))
+		c := serve(t, shortRoot(t), echoSSH(t, header, ""))
 
 		conn, _, err := c.SSH(t.Context(), "web1")
 		if err == nil || !strings.Contains(err.Error(), api.SSHHostKeyHeader) {
@@ -155,12 +173,12 @@ func TestPinForNamesOneFilePerDaemon(t *testing.T) {
 	}
 }
 
-// The pin is the one line ssh checks the daemon's key against, so a new key replaces the old one rather than joining it.
-func TestPinWritesTheOneKeyOfTheDaemon(t *testing.T) {
+// The pin is all ssh checks the daemon's keys against, so new keys replace the old ones rather than joining them.
+func TestPinWritesTheKeysOfTheDaemonAlone(t *testing.T) {
 	pin := client.SSHPin{KnownHosts: filepath.Join(t.TempDir(), "ssh", "known_hosts-local"), Alias: "shard-local"}
 
-	for _, key := range []ssh.PublicKey{hostKey(t), hostKey(t)} {
-		if err := pin.Pin(key); err != nil {
+	for _, keys := range [][]ssh.PublicKey{{hostKey(t)}, {hostKey(t), hostKey(t)}} {
+		if err := pin.Pin(keys); err != nil {
 			t.Fatalf("Pin: %v", err)
 		}
 
@@ -168,7 +186,11 @@ func TestPinWritesTheOneKeyOfTheDaemon(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the pin: %v", err)
 		}
-		if want := "shard-local " + string(ssh.MarshalAuthorizedKey(key)); string(data) != want {
+		want := ""
+		for _, key := range keys {
+			want += "shard-local " + string(ssh.MarshalAuthorizedKey(key))
+		}
+		if string(data) != want {
 			t.Errorf("the pin holds %q, want %q", data, want)
 		}
 	}

@@ -4898,7 +4898,13 @@
             "description": "A WebSocket whose binary messages carry one ssh connection, byte for byte. The ssh user is the Unix user commands run as; the token already authorized the connection, so ssh asks for no key or password. The connection ends when the sandbox is removed. On Sysbox a user added while the sandbox runs is known by name only after a stop and a start.",
             "headers": {
               "Shard-SSH-Host-Key": {
-                "description": "The daemon's ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh.",
+                "description": "The daemon's Ed25519 ssh host key as an authorized_keys line, the same for every sandbox, which the client pins before it speaks ssh.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Shard-SSH-MLDSA-Host-Key": {
+                "description": "The daemon's post-quantum host key, of type ssh-mldsa44-ed25519, in the same form. A client whose ssh knows the type pins it too.",
                 "schema": {
                   "type": "string"
                 }
