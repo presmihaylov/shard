@@ -12,8 +12,8 @@ import (
 // A guest asks for these on a session: each would let the server use something of the sandbox's.
 var refusedRequests = map[string]bool{"auth-agent-req@openssh.com": true, "x11-req": true}
 
-// relay passes a logged-in guest's channels on until either side ends.
-func relay(ctx context.Context, down *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, up *ssh.Client) {
+// relay passes a logged-in guest's channels on until either side ends. Each channel holds what take gave until free.
+func relay(ctx context.Context, down *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, up *ssh.Client, take func() bool, free func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -29,7 +29,15 @@ func relay(ctx context.Context, down *ssh.ServerConn, chans <-chan ssh.NewChanne
 	for ch := range chans {
 		switch ch.ChannelType() {
 		case "session", "direct-tcpip":
-			wg.Go(func() { channel(ch, up) })
+			if !take() {
+				_ = ch.Reject(ssh.ResourceShortage, "shard: too many ssh sessions and forwards are open") //nolint:errcheck // the guest is gone
+
+				continue
+			}
+			wg.Go(func() {
+				defer free()
+				channel(ch, up)
+			})
 		default:
 			_ = ch.Reject(ssh.Prohibited, "shard: this kind of channel is not allowed") //nolint:errcheck // the guest is gone
 		}

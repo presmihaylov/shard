@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/time/rate"
 
 	"github.com/presmihaylov/shard/pkg/lograte"
 )
@@ -21,6 +22,14 @@ const (
 	Port = 30022
 	// MaxSourceConns bounds the connections one source holds open, each of which holds a login on a server.
 	MaxSourceConns = 64
+	// MaxSourceChannels bounds the sessions and forwards one source holds open over all its connections: each may buffer
+	// 2 MiB each way in the daemon.
+	MaxSourceChannels = 64
+	// MaxChannels is that bound for all sources together.
+	MaxChannels = 512
+	// loginBurst and loginEvery bound how often one source makes the host log in to a server.
+	loginBurst = MaxSourceConns
+	loginEvery = time.Second
 
 	// handshakeTimeout bounds the guest's handshake and login, which waits on the login the proxy makes for it.
 	handshakeTimeout = 45 * time.Second
@@ -39,9 +48,11 @@ type Request struct {
 // Login is what the proxy signs in with in the guest's place.
 type Login struct {
 	// Key names the key, which is all a log line says of it.
-	Key     string
-	Host    string
-	User    string
+	Key  string
+	Host string
+	User string
+	// Also are the other names at the address the key is allowed on, as the policy may refuse one of them.
+	Also    []string
 	Address netip.AddrPort
 	Signer  ssh.Signer
 	// HostKey is the one key the server may present.
@@ -55,7 +66,8 @@ func (r *Refusal) Error() string { return r.Reason }
 
 // Director says who may log in where. Allowed judges a login already made, and records nothing.
 type Director interface {
-	Principals(source netip.Addr, destination netip.AddrPort) ([]string, error)
+	// Guest is the sandbox at source, and the names it may have dialed destination by.
+	Guest(source netip.Addr, destination netip.AddrPort) (id string, names []string, err error)
 	Authorize(ctx context.Context, req Request) (Login, error)
 	Allowed(ctx context.Context, source netip.Addr, login Login) (bool, error)
 }
@@ -73,8 +85,11 @@ type Server struct {
 	host ssh.Signer
 	log  *lograte.Log
 
-	mu    sync.Mutex
-	conns map[*conn]struct{}
+	mu       sync.Mutex
+	conns    map[*conn]struct{}
+	channels map[netip.Addr]int
+	open     int
+	logins   map[netip.Addr]*rate.Limiter
 }
 
 // conn is one guest connection; login is set once it is through.
@@ -95,7 +110,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("make the ssh proxy's host key: %w", err)
 	}
 
-	return &Server{cfg: cfg, host: host, log: lograte.New(cfg.Log, "ssh"), conns: map[*conn]struct{}{}}, nil
+	return &Server{
+		cfg: cfg, host: host, log: lograte.New(cfg.Log, "ssh"),
+		conns: map[*conn]struct{}{}, channels: map[netip.Addr]int{}, logins: map[netip.Addr]*rate.Limiter{},
+	}, nil
 }
 
 // Serve accepts until ctx ends, then closes every connection and waits for them.
@@ -181,7 +199,7 @@ func (s *Server) serve(ctx context.Context, guest net.Conn) {
 	if ok, err := s.cfg.Director.Allowed(ctx, source, *c.login); err != nil || !ok {
 		return
 	}
-	relay(ctx, down, chans, reqs, c.server)
+	relay(ctx, down, chans, reqs, c.server, func() bool { return s.takeChannel(source) }, func() { s.freeChannel(source) })
 }
 
 // handshake logs the guest in only once the proxy is logged in to the server, so a refusal reaches the guest as one.
@@ -192,28 +210,20 @@ func (s *Server) handshake(ctx context.Context, c *conn) (*ssh.ServerConn, <-cha
 		return nil, nil, nil, err
 	}
 
-	principals, err := s.cfg.Director.Principals(c.req.Source, c.req.Destination)
+	id, names, err := s.cfg.Director.Guest(c.req.Source, c.req.Destination)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	cert, err := s.cfg.CA.hostCertificate(s.host, principals)
+	ca, err := s.cfg.CA.Sandbox(id)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cert, err := ca.hostCertificate(s.host, names)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	// One login per connection: a client that offers five keys must not cost the server five tries.
-	var tried bool
-	var refused error
-	login := func(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
-		if tried && meta.User() == c.req.User {
-			return nil, refused
-		}
-		tried = true
-		c.req.User = meta.User()
-		refused = s.login(ctx, c)
-
-		return nil, refused
-	}
+	login := s.once(ctx, c)
 	cfg := &ssh.ServerConfig{
 		ServerVersion: serverVersion,
 		NoClientAuth:  true,
@@ -236,7 +246,33 @@ func (s *Server) handshake(ctx context.Context, c *conn) (*ssh.ServerConn, <-cha
 	return down, chans, reqs, nil
 }
 
+// once makes one login per connection: a client that offers five keys must not cost the server five tries, and one
+// that changes its user name must not leave the login before it open.
+func (s *Server) once(ctx context.Context, c *conn) func(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
+	var tried bool
+	var refused error
+
+	return func(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
+		if tried && meta.User() != c.req.User {
+			return nil, errors.New("one connection logs in as one user")
+		}
+		if tried {
+			return nil, refused
+		}
+		tried = true
+		c.req.User = meta.User()
+		refused = s.login(ctx, c)
+
+		return nil, refused
+	}
+}
+
 func (s *Server) login(ctx context.Context, c *conn) error {
+	if !s.mayLogin(c.req.Source) {
+		s.log.Printf(c.req.Source, "ssh: refused a login of %s: it logs in too often", c.req.Source)
+
+		return told("this sandbox logs in to servers too often: wait a minute", errors.New("too many logins"))
+	}
 	login, err := s.cfg.Director.Authorize(ctx, c.req)
 	if err != nil {
 		if refusal, ok := errors.AsType[*Refusal](err); ok {
@@ -280,6 +316,41 @@ func (s *Server) track(c *conn) bool {
 	s.conns[c] = struct{}{}
 
 	return true
+}
+
+// mayLogin counts one login of source. The addresses are the sandboxes' own range, so the map stays small.
+func (s *Server) mayLogin(source netip.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	limit, ok := s.logins[source]
+	if !ok {
+		limit = rate.NewLimiter(rate.Every(loginEvery), loginBurst)
+		s.logins[source] = limit
+	}
+
+	return limit.Allow()
+}
+
+func (s *Server) takeChannel(source netip.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.channels[source] >= MaxSourceChannels || s.open >= MaxChannels {
+		return false
+	}
+	s.channels[source]++
+	s.open++
+
+	return true
+}
+
+func (s *Server) freeChannel(source netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open--
+	s.channels[source]--
+	if s.channels[source] == 0 {
+		delete(s.channels, source)
+	}
 }
 
 func (s *Server) untrack(c *conn) {

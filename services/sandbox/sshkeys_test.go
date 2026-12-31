@@ -1,8 +1,11 @@
 package sandbox_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -15,7 +18,9 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/services/sandbox"
+	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/sshkey"
+	"github.com/presmihaylov/shard/services/supervisor"
 )
 
 // sshServer is a server on 127.0.0.1 that takes the logins accepts answers true for.
@@ -281,5 +286,104 @@ func TestAnUngrantTriesTheHostRulesAgainAfterTheyFailed(t *testing.T) {
 	l.repo.r.fail = nil
 	if got, err := svc.UngrantSSHKey(t.Context(), sb.ID, "web"); err != nil || got.SSHKeys != nil {
 		t.Errorf("ungrant = %v, %v, want no key", got.SSHKeys, err)
+	}
+}
+
+// countingReapplier counts the times the host rules and the open sessions were judged again.
+type countingReapplier struct{ calls *int }
+
+func (c countingReapplier) ReapplyAll(context.Context) error {
+	*c.calls++
+
+	return nil
+}
+
+func TestADisallowEndsSessionsThoughARecordCannotBeRead(t *testing.T) {
+	keys, err := sshkey.New(filepath.Join(t.TempDir(), "ssh-keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := models.SSHServer{User: "deploy", Host: "web.example.com", Port: 22, HostKey: "ssh-ed25519 AAAA"}
+	if _, err := keys.Create("web", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Allow("web", server, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	stores := sandbox.NewStores(sandbox.StoresConfig{
+		Repo:    &fakeRepo{r: &recorder{}, listErr: &sandboxstate.UnreadableError{ID: "broken", Err: errors.New("bad JSON")}},
+		SSHKeys: keys, Reach: loopback{},
+		Network: func() (sandbox.Reapplier, error) { return countingReapplier{&calls}, nil },
+	})
+
+	if _, err := stores.DisallowSSHServer(t.Context(), "web", loginTo(22)); err == nil {
+		t.Error("the disallow hid that a sandbox's record could not be read")
+	}
+	if calls != 1 {
+		t.Errorf("the open sessions were judged %d times, want once", calls)
+	}
+}
+
+// knownHostsGuest is a guest that holds one file, and gives it back as it was last written.
+func knownHostsGuest(t *testing.T, held *string) func(models.ExecSpec) (models.ExitStatus, error) {
+	return func(spec models.ExecSpec) (models.ExitStatus, error) {
+		in := bufio.NewReader(spec.Stdin)
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			return models.ExitStatus{}, err
+		}
+		var header supervisor.FileHeader
+		if err := json.Unmarshal(line, &header); err != nil {
+			return models.ExitStatus{}, err
+		}
+		if header.Op == supervisor.OpPut {
+			content := make([]byte, header.Size)
+			if _, err := io.ReadFull(in, content); err != nil {
+				return models.ExitStatus{}, err
+			}
+			*held = string(content)
+		}
+		stat := supervisor.FileReply{Stat: &models.FileStat{Type: models.FileRegular, Size: int64(len(*held))}}
+		if err := supervisor.WriteMessage(spec.Stdout, stat); err != nil {
+			return models.ExitStatus{}, err
+		}
+		if header.Op == supervisor.OpGet {
+			if _, err := io.WriteString(spec.Stdout, *held); err != nil {
+				t.Errorf("answer the file: %v", err)
+			}
+		}
+
+		return models.ExitStatus{}, nil
+	}
+}
+
+func TestAForkTrustsTheProxyByACAOfItsOwn(t *testing.T) {
+	source := forkSource()
+	source.SSHKeys = []string{"web"}
+	root, err := sshproxy.LoadCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	of := func(id string) string {
+		ca, err := root.Sandbox(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return ca.KnownHosts("mine ssh-ed25519 AAAA\n")
+	}
+	svc, l := newService(t, &recorder{}, source, func(cfg *sandbox.Config) {
+		cfg.SSHCA = func() (*sshproxy.CA, error) { return root, nil }
+	})
+	held := of(source.ID)
+	l.provider.serve = knownHostsGuest(t, &held)
+
+	fork, err := svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held != of(fork.ID) || held == of(source.ID) {
+		t.Errorf("the fork's known_hosts is %q, want its own CA in place of the source's", held)
 	}
 }

@@ -169,6 +169,8 @@ class Gate:
         self.host_fields = set(host_fields())
         self.minted: list[str] = []
         self.secret_value = f"gate-secret-{secrets.token_hex(8)}"
+        # A line of the ssh private key the gate stores, which no answer may hold.
+        self.private_key_line = ""
         self.swept: list[tuple[str, str, int]] = []
         self.capabilities: dict[str, Any] = {}
         self.opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=self.tls()))
@@ -464,6 +466,8 @@ class Gate:
             ("SHARD_SUITE_WILDCARD_KEY", self.wildcard),
             ("secret", self.secret_value),
         )
+        if self.private_key_line and self.private_key_line in raw:
+            found.append(f"{where} holds an ssh private key")
         for secret_name, value in values:
             if value in raw:
                 found.append(f"{where} holds the {secret_name} value")
@@ -588,6 +592,7 @@ class Gate:
         self.sweep_execs(box, sid)
         self.sweep_files(box)
         self.sweep_grants(box, sid)
+        self.sweep_ssh_keys(box)
         self.sweep_ports(box)
         self.sweep_tokens(sid)
         self.sweep_processes()
@@ -669,6 +674,37 @@ class Gate:
         self.sweep("DELETE", f"/v0/policies/{policy}")
         self.sweep("POST", f"{box}/start")
         self.sweep("POST", f"{box}/rebuild", {"image": self.image, "keep": ["/root"]})
+
+    def sweep_ssh_keys(self, box: str) -> None:
+        """Two keys, one made and one stored, and a real login to the server SHARD_GATE_SSH names, user@host:port."""
+        user, _, address = os.environ["SHARD_GATE_SSH"].partition("@")
+        host, _, port = address.partition(":")
+        server = {"host": host, "port": int(port or 22)}
+        made, stored = f"gate-made-{self.tag}", f"gate-stored-{self.tag}"
+        self.owned += [f"/v0/ssh-keys/{name}?force=true" for name in (made, stored)]
+        file = self.work / "ssh-key"
+        self.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(file)], self.work, "ssh-keygen")
+        private = file.read_text()
+        self.private_key_line = private.splitlines()[2]
+        self.sweep("PUT", f"/v0/ssh-keys/{stored}", {"private_key": private})
+        key = self.sweep("POST", "/v0/ssh-keys", {"name": made})
+        expect(key.status == 201, f"the create of an ssh key answered {key.status}")
+        with Path(os.environ["SHARD_GATE_SSH_AUTHORIZED_KEYS"]).open("a") as authorized:
+            authorized.write(f"{key.json()['public_key']}\n")
+        found = self.sweep("POST", "/v0/ssh-host-keys/scan", server)
+        expect(found.status == 200, f"the scan of {address} answered {found.status} {found.body[-200:]!r}")
+        login = {"user": user, **server}
+        self.sweep("PUT", f"/v0/ssh-keys/{made}/servers", {**login, "host_key": found.json()["host_key"]})
+        # The server does not know the stored key, so this login is refused.
+        refused = self.sweep("PUT", f"/v0/ssh-keys/{stored}/servers", {**login, "host_key": found.json()["host_key"]})
+        expect(refused.status == 422, f"a login the server refuses answered {refused.status}")
+        self.sweep("PUT", f"{box}/ssh-keys/{made}")
+        for path in ("/v0/ssh-keys", f"/v0/ssh-keys/{made}", box):
+            self.sweep("GET", path)
+        self.sweep("DELETE", f"{box}/ssh-keys/{made}")
+        self.sweep("DELETE", f"/v0/ssh-keys/{made}/servers", login)
+        for name in (made, stored):
+            self.sweep("DELETE", f"/v0/ssh-keys/{name}")
 
     def sweep_ports(self, box: str) -> None:
         """A private forward of the running sandbox, so its answer names the addresses the host listens on."""

@@ -68,6 +68,8 @@ Commands, terminals, `scp`, `sftp`, `rsync`, `git`, `-L` forwards and `-W` jumps
 
 A server you did not allow gets a direct connection, so the sandbox can still use a key of its own there.
 
+One sandbox can hold 64 connections, and 64 sessions and forwards over all of them. It can start 64 logins at once, then one a second. Past a limit, `ssh` fails and says so.
+
 ## Use it with a network policy
 
 A policy must allow the server too, on its ssh port:

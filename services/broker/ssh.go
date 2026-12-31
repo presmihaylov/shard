@@ -39,15 +39,15 @@ func NewSSH(b *Broker, keys SSHKeys, names Resolved) *SSH {
 	return &SSH{broker: b, keys: keys, names: names}
 }
 
-// Principals is what the guest may have called the server it dialed. The certificate is only ever shown on a
-// connection the host turned here, so * vouches for no other server, and covers a short name or an alias.
-func (s *SSH) Principals(source netip.Addr, destination netip.AddrPort) ([]string, error) {
+// Guest names the sandbox and what it may have called the server it dialed. Only that sandbox trusts the
+// certificate, so * lets no other be fooled, and covers a short name or an alias.
+func (s *SSH) Guest(source netip.Addr, destination netip.AddrPort) (string, []string, error) {
 	sb, err := s.broker.sandbox(source)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
-	return append(s.names.Names(sb.ID, destination.Addr()), destination.Addr().String(), "*"), nil
+	return sb.ID, append(s.names.Names(sb.ID, destination.Addr()), destination.Addr().String(), "*"), nil
 }
 
 // Authorize picks the key for one login and logs the decision; a login that cannot be logged is refused.
@@ -57,19 +57,48 @@ func (s *SSH) Authorize(_ context.Context, req sshproxy.Request) (sshproxy.Login
 		return sshproxy.Login{}, err
 	}
 	login, err := s.pick(sb, req)
+	if refusal, ok := errors.AsType[*sshproxy.Refusal](err); ok {
+		refused := egress.Decision{Action: models.ActionDeny, Reason: refusal.Reason}
+
+		return sshproxy.Login{}, errors.Join(err, s.record(sb, req, req.Destination.Addr().String(), refused))
+	}
 	if err != nil {
 		return sshproxy.Login{}, err
 	}
-	decision, err := s.broker.egress.Decide(sb, login.Host, int(req.Destination.Port()), req.Destination.Addr())
+	decision, err := s.decide(sb, login)
 	if err != nil {
 		return sshproxy.Login{}, err
+	}
+	if err := s.record(sb, req, login.Host, decision); err != nil {
+		return sshproxy.Login{}, err
+	}
+	if decision.Action != models.ActionAllow {
+		return sshproxy.Login{}, &sshproxy.Refusal{Reason: fmt.Sprintf("the network policy refuses %s on port %d: %s", login.Host, req.Destination.Port(), decision.Reason)}
 	}
 
+	return login, nil
+}
+
+// decide judges the server by every name it has here, as the policy may refuse one that is not the first.
+func (s *SSH) decide(sb models.Sandbox, login sshproxy.Login) (egress.Decision, error) {
+	var decision egress.Decision
+	for _, name := range append([]string{login.Host}, login.Also...) {
+		var err error
+		decision, err = s.broker.egress.Decide(sb, name, int(login.Address.Port()), login.Address.Addr())
+		if err != nil || decision.Action != models.ActionAllow {
+			return decision, err
+		}
+	}
+
+	return decision, nil
+}
+
+func (s *SSH) record(sb models.Sandbox, req sshproxy.Request, host string, decision egress.Decision) error {
 	record := egress.Record{
 		Time:    time.Now().UTC(),
 		Source:  egress.SourceSSH,
 		Verdict: string(decision.Action),
-		Host:    login.Host,
+		Host:    host,
 		Port:    int(req.Destination.Port()),
 		Address: req.Destination.Addr().String(),
 		Rule:    decision.ID,
@@ -79,13 +108,10 @@ func (s *SSH) Authorize(_ context.Context, req sshproxy.Request) (sshproxy.Login
 		record.RuleText = egress.FormatRule(decision.Rule.Rule)
 	}
 	if err := s.broker.log.Append(sb.ID, record); err != nil {
-		return sshproxy.Login{}, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
-	}
-	if decision.Action != models.ActionAllow {
-		return sshproxy.Login{}, &sshproxy.Refusal{Reason: fmt.Sprintf("the network policy refuses %s on port %d: %s", login.Host, req.Destination.Port(), decision.Reason)}
+		return fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
 	}
 
-	return login, nil
+	return nil
 }
 
 // pick is the one key allowed for the user on the server the guest dialed.
@@ -132,7 +158,12 @@ func (s *SSH) pick(sb models.Sandbox, req sshproxy.Request) (sshproxy.Login, err
 		}
 	}
 
-	return found[0], nil
+	login := found[0]
+	for _, other := range found[1:] {
+		login.Also = append(login.Also, other.Host)
+	}
+
+	return login, nil
 }
 
 // Allowed says whether an open connection may stay: the sandbox still holds the key, the key the server, and the policy the address.
@@ -160,7 +191,7 @@ func (s *SSH) Allowed(_ context.Context, source netip.Addr, login sshproxy.Login
 	if !held {
 		return false, nil
 	}
-	decision, err := s.broker.egress.Decide(sb, login.Host, int(login.Address.Port()), login.Address.Addr())
+	decision, err := s.decide(sb, login)
 
 	return err == nil && decision.Action == models.ActionAllow, err
 }

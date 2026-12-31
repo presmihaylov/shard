@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/services/bundle"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/sandboxstate"
@@ -1155,7 +1156,12 @@ func TestForkNamesItsSourceAndStartsItsOwnRun(t *testing.T) {
 
 func TestForkCarriesEveryPolicyField(t *testing.T) {
 	source := withEveryPolicy(forkSource())
-	svc, _ := newService(t, &recorder{}, source)
+	dir := t.TempDir()
+	svc, l := newService(t, &recorder{}, source, func(cfg *sandbox.Config) {
+		cfg.SSHCA = func() (*sshproxy.CA, error) { return sshproxy.LoadCA(dir) }
+	})
+	var known string
+	l.provider.serve = knownHostsGuest(t, &known)
 	sb, err := svc.Fork(t.Context(), "web", sandbox.CopyRequest{Name: "web-2"})
 	if err != nil {
 		t.Fatalf("fork: %v", err)

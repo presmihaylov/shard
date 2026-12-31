@@ -46,7 +46,11 @@ func TestAuthorizePicksTheKeyOfTheServerTheGuestDialed(t *testing.T) {
 	server := func(user, host string, port int, key string) models.SSHServer {
 		return models.SSHServer{User: user, Host: host, Port: port, HostKey: key}
 	}
-	names := fakeResolved{upstream: {"api.example.com"}}
+	names := fakeResolved{upstream: {"api.example.com", "alias.example.com"}}
+	denyName := []models.Rule{
+		{Action: models.ActionDeny, Protocol: "tcp", Ports: []int{22}, Destination: models.Destination{Kind: models.DestinationDomain, Value: "alias.example.com"}},
+		{Action: models.ActionAllow, Destination: models.Destination{Kind: models.DestinationCIDR, Value: "0.0.0.0/0"}},
+	}
 
 	for name, tc := range map[string]struct {
 		keys    fakeSSHKeys
@@ -56,15 +60,16 @@ func TestAuthorizePicksTheKeyOfTheServerTheGuestDialed(t *testing.T) {
 		want    string
 		refusal string
 	}{
-		"by name":       {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "deploy", 22, nil, "web", ""},
-		"by address":    {fakeSSHKeys{"web": {server("deploy", upstream.String(), 22, one)}}, "deploy", 22, nil, "web", ""},
-		"by user":       {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}, "db": {server("root", "api.example.com", 22, one)}}, "root", 22, nil, "db", ""},
-		"wrong user":    {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "root", 22, nil, "", "only for deploy"},
-		"wrong port":    {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "deploy", 2222, nil, "", "no ssh key for this server"},
-		"wrong name":    {fakeSSHKeys{"web": {server("deploy", "other.example.com", 22, one)}}, "deploy", 22, nil, "", "no ssh key for this server"},
-		"removed key":   {fakeSSHKeys{}, "deploy", 22, nil, "", "no ssh key for this server"},
-		"two host keys": {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one), server("deploy", upstream.String(), 22, two)}}, "deploy", 22, nil, "", "one address with different ssh keys"},
-		"policy denies": {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "deploy", 22, []models.Rule{{Action: models.ActionDeny, Destination: models.Destination{Kind: models.DestinationCIDR, Value: "0.0.0.0/0"}}}, "", "network policy refuses"},
+		"by name":                      {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "deploy", 22, nil, "web", ""},
+		"by address":                   {fakeSSHKeys{"web": {server("deploy", upstream.String(), 22, one)}}, "deploy", 22, nil, "web", ""},
+		"by user":                      {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}, "db": {server("root", "api.example.com", 22, one)}}, "root", 22, nil, "db", ""},
+		"wrong user":                   {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "root", 22, nil, "", "only for deploy"},
+		"wrong port":                   {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "deploy", 2222, nil, "", "no ssh key for this server"},
+		"wrong name":                   {fakeSSHKeys{"web": {server("deploy", "other.example.com", 22, one)}}, "deploy", 22, nil, "", "no ssh key for this server"},
+		"removed key":                  {fakeSSHKeys{}, "deploy", 22, nil, "", "no ssh key for this server"},
+		"two host keys":                {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one), server("deploy", upstream.String(), 22, two)}}, "deploy", 22, nil, "", "one address with different ssh keys"},
+		"policy denies its other name": {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one), server("deploy", "alias.example.com", 22, one)}}, "deploy", 22, denyName, "", "network policy refuses"},
+		"policy denies":                {fakeSSHKeys{"web": {server("deploy", "api.example.com", 22, one)}}, "deploy", 22, []models.Rule{{Action: models.ActionDeny, Destination: models.Destination{Kind: models.DestinationCIDR, Value: "0.0.0.0/0"}}}, "", "network policy refuses"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sb := models.Sandbox{ID: "sb", State: models.StateRunning, Address: netip.PrefixFrom(source, 16), SSHKeys: []string{"web", "db"}}
@@ -81,6 +86,9 @@ func TestAuthorizePicksTheKeyOfTheServerTheGuestDialed(t *testing.T) {
 				refusal, ok := errors.AsType[*sshproxy.Refusal](err)
 				if !ok || !strings.Contains(refusal.Reason, tc.refusal) {
 					t.Fatalf("Authorize = %v, want a refusal with %q", err, tc.refusal)
+				}
+				if len(log.records) != 1 || log.records[0].Verdict != string(models.ActionDeny) {
+					t.Errorf("the refusal logged %+v, want one deny", log.records)
 				}
 
 				return

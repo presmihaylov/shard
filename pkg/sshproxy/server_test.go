@@ -119,8 +119,8 @@ type director struct {
 	asked   int
 }
 
-func (d *director) Principals(netip.Addr, netip.AddrPort) ([]string, error) {
-	return []string{"web.test", "127.0.0.1", "[127.0.0.1]"}, nil
+func (d *director) Guest(netip.Addr, netip.AddrPort) (string, []string, error) {
+	return "sb", []string{"web.test", "127.0.0.1", "[127.0.0.1]"}, nil
 }
 
 func (d *director) Allowed(context.Context, netip.Addr, sshproxy.Login) (bool, error) {
@@ -142,11 +142,22 @@ func (d *director) Authorize(_ context.Context, req sshproxy.Request) (sshproxy.
 }
 
 type fixture struct {
-	ca       *sshproxy.CA
+	ca       *sshproxy.SandboxCA
+	other    *sshproxy.SandboxCA
 	director *director
 	server   *sshproxy.Server
 	address  string
 	log      *bytes.Buffer
+}
+
+func sandboxCA(t *testing.T, ca *sshproxy.CA, id string) *sshproxy.SandboxCA {
+	t.Helper()
+	one, err := ca.Sandbox(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return one
 }
 
 func newFixture(t *testing.T, login sshproxy.Login) *fixture {
@@ -155,7 +166,7 @@ func newFixture(t *testing.T, login sshproxy.Login) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{ca: ca, director: &director{login: login}, log: &bytes.Buffer{}}
+	f := &fixture{ca: sandboxCA(t, ca, "sb"), other: sandboxCA(t, ca, "other"), director: &director{login: login}, log: &bytes.Buffer{}}
 	f.server, err = sshproxy.New(sshproxy.Config{CA: ca, Director: f.director, Log: log.New(f.log, "", 0)})
 	if err != nil {
 		t.Fatal(err)
@@ -391,24 +402,29 @@ func TestDialTellsARefusedKeyFromAWrongServer(t *testing.T) {
 }
 
 func TestKnownHostsReplacesOnlyItsOwnLine(t *testing.T) {
-	ca, err := sshproxy.LoadCA(filepath.Join(t.TempDir(), "a"))
+	dir := t.TempDir()
+	root, err := sshproxy.LoadCA(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := sshproxy.LoadCA(filepath.Join(t.TempDir(), "b"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca, other := sandboxCA(t, root, "one"), sandboxCA(t, root, "two")
 	mine := "github.com ssh-ed25519 AAAA"
 	want := ca.KnownHosts(mine)
 	if !strings.HasPrefix(want, mine+"\n@cert-authority * ssh-ed25519 ") {
 		t.Errorf("KnownHosts = %q", want)
 	}
 	if got := ca.KnownHosts(other.KnownHosts(mine)); got != want {
-		t.Errorf("over another host's line: %q, want %q", got, want)
+		t.Errorf("over another sandbox's line: %q, want %q", got, want)
 	}
 	if got := ca.KnownHosts(want); got != want {
 		t.Errorf("a second write changed the file: %q", got)
+	}
+	again, err := sshproxy.LoadCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sandboxCA(t, again, "one").KnownHosts(mine); got != want {
+		t.Errorf("after a restart: %q, want %q", got, want)
 	}
 }
 
@@ -439,5 +455,60 @@ func TestTheOpenSSHClientTrustsTheProxyWithNoPrompt(t *testing.T) {
 		if !errors.As(err, &exit) || exit.ExitCode() != 7 || !strings.Contains(string(out), "hello") {
 			t.Errorf("ssh as %s = %v\n%s", name, err, out)
 		}
+	}
+
+	// Another sandbox, whose connection was carried here, must not take the proxy for the server it dialed.
+	if err := os.WriteFile(known, []byte(f.other.KnownHosts("")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bin, "-F", "none", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile="+known,
+		"-o", "UserKnownHostsFile=/dev/null", "-o", "HostKeyAlias=web.test", "-o", "IdentityAgent=none", "-p", port, "deploy@127.0.0.1", "cat")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Host key verification failed") {
+		t.Errorf("another sandbox's client took the proxy's certificate: %v\n%s", err, out)
+	}
+}
+
+func TestOneSourceHoldsABoundedNumberOfChannels(t *testing.T) {
+	f, _ := granted(t)
+	first, _, err := dial(t, f, "deploy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := dial(t, f, "deploy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held []ssh.Channel
+	for i := range sshproxy.MaxSourceChannels {
+		client := first
+		if i%2 == 1 {
+			client = second
+		}
+		ch, reqs, err := client.OpenChannel("session", nil)
+		if err != nil {
+			t.Fatalf("channel %d: %v", i, err)
+		}
+		go ssh.DiscardRequests(reqs)
+		held = append(held, ch)
+	}
+	_, _, err = second.OpenChannel("session", nil)
+	refused, ok := errors.AsType[*ssh.OpenChannelError](err)
+	if !ok || refused.Reason != ssh.ResourceShortage {
+		t.Fatalf("a channel over the limit = %v, want a resource shortage", err)
+	}
+
+	if err := held[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, _, err = first.OpenChannel("session", nil); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a closed channel gave no room back: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

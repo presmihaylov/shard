@@ -389,12 +389,16 @@ func (s *Stores) DisallowSSHServer(ctx context.Context, name string, req SSHLogi
 	if err != nil {
 		return SSHKeyView{}, err
 	}
-	view, err := s.keyView(s.cfg.SSHKeys.Disallow(name, server))
+	key, err := s.cfg.SSHKeys.Disallow(name, server)
 	if err != nil {
-		return SSHKeyView{}, err
+		return SSHKeyView{}, keyRefused(err)
+	}
+	// Before the holders are read: a record that can't be must not leave the sessions of the others open.
+	if err := s.reapplyAll(ctx); err != nil {
+		return SSHKeyView{}, &CauseError{Text: "ssh key " + name + " no longer signs for the server, but the host rules are as they were", Err: err}
 	}
 
-	return view, s.enforce(ctx, view, "no longer signs for the server, but the host rules are as they were")
+	return s.keyView(key, nil)
 }
 
 // RemoveSSHKey refuses while a sandbox holds the key, unless force, which ends every connection made with it.
@@ -599,7 +603,11 @@ func (s *Service) vouchSSH(ctx context.Context, id string) error {
 }
 
 func (s *Service) writeKnownHosts(ctx context.Context, id string) error {
-	ca, err := s.cfg.SSHCA()
+	root, err := s.cfg.SSHCA()
+	if err != nil {
+		return err
+	}
+	ca, err := root.Sandbox(id)
 	if err != nil {
 		return err
 	}
