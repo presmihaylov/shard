@@ -17,7 +17,6 @@ class VPNRequest:
     type_: VPNRequestType
     auth_key: str | Unset = UNSET
     config: str | Unset = UNSET
-    control_url: str | Unset = UNSET
     hostname: str | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -26,8 +25,6 @@ class VPNRequest:
         auth_key = self.auth_key
 
         config = self.config
-
-        control_url = self.control_url
 
         hostname = self.hostname
 
@@ -42,8 +39,6 @@ class VPNRequest:
             field_dict["auth_key"] = auth_key
         if config is not UNSET:
             field_dict["config"] = config
-        if control_url is not UNSET:
-            field_dict["control_url"] = control_url
         if hostname is not UNSET:
             field_dict["hostname"] = hostname
 
@@ -58,15 +53,12 @@ class VPNRequest:
 
         config = d.pop("config", UNSET)
 
-        control_url = d.pop("control_url", UNSET)
-
         hostname = d.pop("hostname", UNSET)
 
         vpn_request = cls(
             type_=type_,
             auth_key=auth_key,
             config=config,
-            control_url=control_url,
             hostname=hostname,
         )
 

@@ -75,10 +75,9 @@ func (e *UnreadableError) Public() string {
 
 // Secret is what a VPN signs in with: a WireGuard config whole, or a Tailscale auth key.
 type Secret struct {
-	Config     string `json:"config,omitempty"`
-	AuthKey    string `json:"auth_key,omitempty"`
-	Hostname   string `json:"hostname,omitempty"`
-	ControlURL string `json:"control_url,omitempty"`
+	Config   string `json:"config,omitempty"`
+	AuthKey  string `json:"auth_key,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
 }
 
 // record is the file on disk. It is the only place the secret is written.
@@ -94,7 +93,9 @@ type record struct {
 type Service struct {
 	dir    string
 	subnet netip.Prefix
-	log    *log.Logger
+	// reserved says an address is one the host keeps from every VPN, such as its own.
+	reserved func(netip.Addr) (bool, error)
+	log      *log.Logger
 
 	// naming holds one lock a name, for the whole of a set or a remove: a join takes seconds and must hold up no other VPN.
 	naming sync.Map
@@ -107,8 +108,8 @@ type Service struct {
 	changed func()
 }
 
-// New prepares the store directory, which is <root>/vpns on the box. The sandboxes' own subnet is never behind a VPN.
-func New(dir string, subnet netip.Prefix, logger *log.Logger) (*Service, error) {
+// New prepares the store directory, which is <root>/vpns on the box. The sandboxes' own subnet is never behind a VPN, and no VPN's server is there or at a reserved address.
+func New(dir string, subnet netip.Prefix, reserved func(netip.Addr) (bool, error), logger *log.Logger) (*Service, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("the vpn store needs an absolute path, got %q", dir)
 	}
@@ -120,7 +121,7 @@ func New(dir string, subnet netip.Prefix, logger *log.Logger) (*Service, error) 
 		return nil, fmt.Errorf("chmod %s: %w", dir, err)
 	}
 
-	return &Service{dir: dir, subnet: subnet, log: logger, live: map[string]tunnel.Tunnel{}, broken: map[string]error{}}, nil
+	return &Service{dir: dir, subnet: subnet, reserved: reserved, log: logger, live: map[string]tunnel.Tunnel{}, broken: map[string]error{}}, nil
 }
 
 // Start opens the tunnel of every stored VPN; one that does not open is reported by its status and holds up no other.
@@ -205,17 +206,11 @@ func (s *Service) Tunnel(name string) tunnel.Tunnel {
 	return s.live[name]
 }
 
-// Routes are the private ranges behind a VPN, less what no tunnel may take. One that did not open may lead anywhere
-// private, so it keeps all of it from leaving another way.
+// Routes are the private ranges behind a VPN, less what no tunnel may take. One without a tunnel, as it did not open or
+// was removed while a sandbox holds it, may lead anywhere private, so it keeps all of it from leaving another way.
 func (s *Service) Routes(name string) []netip.Prefix {
-	s.mu.Lock()
-	t, broken := s.live[name], s.broken[name]
-	s.mu.Unlock()
-	var routes []netip.Prefix
-	if broken != nil {
-		routes = slices.Clone(network.Private)
-	}
-	if t != nil {
+	routes := slices.Clone(network.Private)
+	if t := s.Tunnel(name); t != nil {
 		routes = t.Routes()
 	}
 
@@ -253,14 +248,60 @@ func (s *Service) carries(p netip.Prefix) error {
 	return nil
 }
 
-// Domains are the names a VPN's own nameserver answers.
-func (s *Service) Domains(name string) []string {
-	t := s.Tunnel(name)
-	if t == nil {
-		return nil
+// reach refuses a VPN server at an address the daemon may send a customer's packets to on no account: it sends them from the host itself.
+func (s *Service) reach(addr netip.Addr) error {
+	addr = addr.Unmap()
+	own, err := s.reserved(addr)
+	if err != nil {
+		return err
+	}
+	if own || s.subnet.Contains(addr) {
+		return errors.New("it leads to this server itself, its sandboxes or its cloud's metadata")
 	}
 
-	return t.Domains()
+	return nil
+}
+
+// Domains are the names a VPN's own nameserver answers. Without a tunnel they are the last ones known, so that none of them is asked anywhere else.
+func (s *Service) Domains(name string) []string {
+	if t := s.Tunnel(name); t != nil {
+		return t.Domains()
+	}
+	blob, err := os.ReadFile(s.domainsPath(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	var domains []string
+	if err == nil {
+		err = json.Unmarshal(blob, &domains)
+	}
+	if err != nil {
+		s.log.Printf("vpn %s: read its last names: %v", name, err)
+	}
+
+	return domains
+}
+
+// changedBehind keeps the names now behind a VPN before the sandboxes that hold it are told.
+func (s *Service) changedBehind(name string) {
+	if t := s.Tunnel(name); t != nil {
+		if err := s.keepDomains(name, t.Domains()); err != nil {
+			s.log.Printf("vpn %s: %v", name, err)
+		}
+	}
+	s.notify()
+}
+
+func (s *Service) keepDomains(name string, domains []string) error {
+	blob, err := json.Marshal(domains)
+	if err != nil {
+		return fmt.Errorf("encode the names behind vpn %s: %w", name, err)
+	}
+	if err := store.WriteFile(s.domainsPath(name), blob, filePerm); err != nil {
+		return fmt.Errorf("keep the names behind vpn %s: %w", name, err)
+	}
+
+	return nil
 }
 
 // Status is how the tunnel does now.
@@ -347,6 +388,10 @@ func (s *Service) commit(name string, rec record, t tunnel.Tunnel, check func(ro
 	if err := check(private(t.Routes()), t.Domains()); err != nil {
 		return nil, err
 	}
+	// First, so a VPN is never stored without the names that must not leave another way.
+	if err := s.keepDomains(name, t.Domains()); err != nil {
+		return nil, err
+	}
 	if err := s.save(name, rec); err != nil {
 		return nil, err
 	}
@@ -409,6 +454,17 @@ func (s *Service) valid(name string, rec record) error {
 			}
 		}
 
+		for _, host := range cfg.Hosts() {
+			// A name is looked up, and judged, each time the tunnel needs its address.
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
+				continue
+			}
+			if err := s.reach(addr); err != nil {
+				return &InvalidError{Err: fmt.Errorf("the Endpoint: %w", err)}
+			}
+		}
+
 		return s.unshared(name, cfg)
 	case models.VPNTailscale:
 		if strings.TrimSpace(rec.AuthKey) == "" {
@@ -464,14 +520,14 @@ func (s *Service) open(name string, rec record) (tunnel.Tunnel, error) {
 			return nil, err
 		}
 
-		return wireguard.Open(cfg, s.log)
+		return wireguard.Open(cfg, s.reach, s.log)
 	case models.VPNTailscale:
 		dir := filepath.Join(s.dir, rec.Device)
 		if err := os.MkdirAll(dir, dirPerm); err != nil {
 			return nil, fmt.Errorf("create %s: %w", dir, err)
 		}
 
-		return tailscale.Open(tailscale.Config{Dir: dir, Hostname: rec.hostname(name), AuthKey: strings.TrimSpace(rec.AuthKey), ControlURL: rec.ControlURL, Changed: s.notify, Log: s.log})
+		return tailscale.Open(tailscale.Config{Dir: dir, Hostname: rec.hostname(name), AuthKey: strings.TrimSpace(rec.AuthKey), Changed: func() { s.changedBehind(name) }, Log: s.log})
 	}
 
 	return nil, fmt.Errorf("vpn %s has the unknown type %q", name, rec.Type)
@@ -624,6 +680,9 @@ func (s *Service) save(name string, rec record) error {
 }
 
 func (s *Service) path(name string) string { return filepath.Join(s.dir, name+".json") }
+
+// domainsPath stays after a remove, since a sandbox may still hold the VPN, until a VPN of the name is set again.
+func (s *Service) domainsPath(name string) string { return filepath.Join(s.dir, name+".domains") }
 
 // hostnameShape is one label of a DNS name.
 var hostnameShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

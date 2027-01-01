@@ -95,7 +95,6 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 | --- | --- | --- | --- |
 | `auth_key` | string | no | A Tailscale auth key. It is used once to join and is not kept. Only for tailscale. |
 | `config` | string | no | The WireGuard config file whole, as wg-quick takes it. Only for wireguard. |
-| `control_url` | string | no | A control server other than Tailscale's own, such as Headscale. Only for tailscale. |
 | `hostname` | string | no | The name of the device in the tailnet; shard-\<name\> by default. Only for tailscale. |
 | `type` | string | yes | How the VPN connects. One of `wireguard`, `tailscale`. |
 

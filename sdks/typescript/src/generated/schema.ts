@@ -1518,8 +1518,6 @@ export interface components {
             auth_key?: string;
             /** @description The WireGuard config file whole, as wg-quick takes it. Only for wireguard. */
             config?: string;
-            /** @description A control server other than Tailscale's own, such as Headscale. Only for tailscale. */
-            control_url?: string;
             /** @description The name of the device in the tailnet; shard-<name> by default. Only for tailscale. */
             hostname?: string;
             /** @description How the VPN connects. @enum {string} */

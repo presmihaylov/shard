@@ -892,7 +892,6 @@ var helps = map[string]verbHelp{
 		flags: []flagHelp{
 			{"--type <type>", "wireguard or tailscale; required", ""},
 			{"--hostname <name>", "device name in the tailnet; tailscale only", "shard-NAME"},
-			{"--control-url <url>", "control server to use instead of Tailscale's; tailscale only", ""},
 		},
 		notes: []note{
 			para("Reads a WireGuard config or a Tailscale auth key from input."),

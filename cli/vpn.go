@@ -20,7 +20,6 @@ func (a App) vpnSet(ctx context.Context, args []string) error {
 	flags := newFlags("vpn set")
 	kind := flags.String("type", "", "")
 	host := flags.String("hostname", "", "")
-	control := flags.String("control-url", "", "")
 	if err := parseVerb(flags, args); err != nil {
 		return err
 	}
@@ -31,7 +30,7 @@ func (a App) vpnSet(ctx context.Context, args []string) error {
 	if err := sandbox.ValidVPNName(name); err != nil {
 		return err
 	}
-	req := sandbox.VPNRequest{Type: models.VPNType(*kind), Hostname: *host, ControlURL: *control}
+	req := sandbox.VPNRequest{Type: models.VPNType(*kind), Hostname: *host}
 	what := ""
 	switch req.Type {
 	case models.VPNWireGuard:

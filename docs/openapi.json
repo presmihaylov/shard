@@ -2351,10 +2351,6 @@
             "description": "The WireGuard config file whole, as wg-quick takes it. Only for wireguard.",
             "type": "string"
           },
-          "control_url": {
-            "description": "A control server other than Tailscale's own, such as Headscale. Only for tailscale.",
-            "type": "string"
-          },
           "hostname": {
             "description": "The name of the device in the tailnet; shard-\u003cname\u003e by default. Only for tailscale.",
             "type": "string"

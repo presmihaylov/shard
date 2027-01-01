@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,8 +8,10 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"syscall"
 	"time"
 
+	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/pkg/tunnel"
 	"github.com/presmihaylov/shard/services/broker"
@@ -28,12 +29,6 @@ type vpnTask struct {
 func (vpnTask) Name() string { return "vpn" }
 
 func (t vpnTask) Run(ctx context.Context) (err error) {
-	if err := t.deps.vpnPortError(); err != nil {
-		// A sandbox that starts has no VPN to wait for.
-		t.up.open()
-
-		return err
-	}
 	repo, err := t.deps.repo()
 	if err != nil {
 		return err
@@ -65,12 +60,21 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 	names := t.deps.vpnNames(vpns)
 	// It never judges a web request, so it is given no secret to redeem.
 	server := tunnel.NewForwarder(broker.NewVPN(broker.New(repo, source, nil, nil, decisions), names), logger)
-	ln, err := t.deps.vpnFront()
+	ln, port, err := t.deps.vpnFront()
 	if err != nil {
+		// What the sandboxes send to a VPN is dropped meanwhile, so none has to wait to start.
+		t.up.open()
+
 		return fmt.Errorf("listen for vpn connections: %w", err)
 	}
+	if rules, ok := hostNet.(vpnRules); ok {
+		defer func() { err = errors.Join(err, turn(context.WithoutCancel(ctx), rules, 0)) }()
+		if err := turn(ctx, rules, port); err != nil {
+			return errors.Join(err, ln.Close())
+		}
+	}
 
-	logger.Printf("vpn forwarder listening on %s, port %d", hostNet.Gateway(), cmp.Or(t.deps.vpnPort, tunnel.Port))
+	logger.Printf("vpn forwarder listening on %s, port %d", hostNet.Gateway(), port)
 	t.up.open()
 	t.deps.serveProxy(t.Name(), func(ctx context.Context) {
 		server.Recheck(ctx)
@@ -97,6 +101,26 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 	}()
 
 	return server.Serve(ctx, ln)
+}
+
+// vpnRules is a host whose own rules turn a sandbox's connections to the forwarder; a VM host has none.
+type vpnRules interface {
+	OpenVPNPort(port uint16)
+	ReapplyAll(ctx context.Context) error
+}
+
+const turnWait = 10 * time.Second
+
+// turn sends what goes to a VPN to the port, which already listens, or drops it for port zero.
+func turn(ctx context.Context, rules vpnRules, port uint16) error {
+	ctx, cancel := context.WithTimeout(ctx, turnWait)
+	defer cancel()
+	rules.OpenVPNPort(port)
+	if err := rules.ReapplyAll(ctx); err != nil {
+		return fmt.Errorf("write the host rules for the vpn port: %w", err)
+	}
+
+	return nil
 }
 
 // watched is the changes from before the first round on: a route learned while that round runs asks for one more.
@@ -138,13 +162,6 @@ func follow(ctx context.Context, changes <-chan struct{}, first time.Duration, a
 	}
 }
 
-func (d *deps) vpnPortError() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	return d.vpnClosed
-}
-
 // forget drops the names of sandboxes that are gone.
 func (t vpnTask) forget(names *broker.VPNs) {
 	repo, err := t.deps.repo()
@@ -164,27 +181,66 @@ func (t vpnTask) forget(names *broker.VPNs) {
 }
 
 // vpnFront is where the turned connections land, each saying where the guest dialed.
-func (d *deps) vpnFront() (net.Listener, error) {
+func (d *deps) vpnFront() (net.Listener, uint16, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.providerName() == vzvm.Name {
 		stack, err := d.stackLocked()
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
-		return stack.Captured(tunnel.Port), nil
+		return stack.Captured(tunnel.Port), tunnel.Port, nil
 	}
 	front, err := d.frontLocked()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	ln, err := front.ListenTCP(cmp.Or(d.vpnPort, tunnel.Port))
+	repo, err := d.repoLocked()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	sandboxes, err := repo.List()
+	if err != nil {
+		// A record that does not read is reported by the reconcile; the ports of the others still count.
+		d.logger().Printf("pick the vpn port: %v", err)
+	}
+	ln, port, err := listenVPN(front.ListenTCP, sandboxes)
+	if err != nil {
+		return nil, 0, err
 	}
 
-	return sshproxy.Redirected(ln), nil
+	return sshproxy.Redirected(ln), port, nil
+}
+
+// vpnPortTries is how many ports after the usual one are looked at.
+const vpnPortTries = 1000
+
+// listenVPN takes the first port from the usual one on that the daemon does not need, no sandbox published and nothing on
+// the host holds: a forward a sandbox had before there were VPNs keeps its port.
+func listenVPN(listen func(port uint16) (net.Listener, error), sandboxes []models.Sandbox) (net.Listener, uint16, error) {
+	taken := map[uint16]bool{}
+	for _, port := range fixedPorts {
+		taken[port] = true
+	}
+	for _, sb := range sandboxes {
+		for _, port := range sb.Ports {
+			taken[port.HostPort] = true
+		}
+	}
+	for port := uint16(tunnel.Port); port < tunnel.Port+vpnPortTries; port++ {
+		if taken[port] {
+			continue
+		}
+		ln, err := listen(port)
+		if errors.Is(err, syscall.EADDRINUSE) {
+			continue
+		}
+
+		return ln, port, err
+	}
+
+	return nil, 0, fmt.Errorf("no TCP port from %d to %d is free, so no vpn works until one is", tunnel.Port, tunnel.Port+vpnPortTries-1)
 }
 
 // vpnNames is the one table the resolver writes and the forwarder reads.
@@ -209,7 +265,7 @@ func (d *deps) vpnsLocked() (*vpn.Service, error) {
 	if d.vpnSvc != nil {
 		return d.vpnSvc, nil
 	}
-	vpns, err := vpn.New(filepath.Join(d.cfg.Root, "vpns"), netip.MustParsePrefix(network.DefaultSubnet), d.logger())
+	vpns, err := vpn.New(filepath.Join(d.cfg.Root, "vpns"), netip.MustParsePrefix(network.DefaultSubnet), network.Reserved, d.logger())
 	if err != nil {
 		return nil, err
 	}

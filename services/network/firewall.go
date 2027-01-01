@@ -10,6 +10,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/hostfw"
 	"github.com/presmihaylov/shard/pkg/proxy"
+	"github.com/presmihaylov/shard/pkg/sshproxy"
 )
 
 // HostFirewall lets the bridge through a firewall the host runs of its own, such as ufw or firewalld.
@@ -25,7 +26,7 @@ const (
 	FirewallMarker = "managed-by-shard"
 )
 
-// OpenFirewall lets the resolver, the proxy and routed traffic past the host's firewall, as Docker does for its bridge.
+// OpenFirewall lets the resolver, the proxy, the VPN forwarder and routed traffic past the host's firewall, as Docker does for its bridge.
 func (s *Service) OpenFirewall(ctx context.Context) error {
 	if s.cfg.Firewall == nil {
 		return nil
@@ -55,7 +56,7 @@ func (s *Service) hole() hostfw.Hole {
 	gateway := netip.PrefixFrom(s.gateway, s.gateway.BitLen()).String()
 	port := strconv.Itoa(dns.Port)
 
-	return hostfw.Hole{
+	hole := hostfw.Hole{
 		Name:      FirewallName,
 		Marker:    FirewallMarker,
 		Interface: bridge,
@@ -63,11 +64,16 @@ func (s *Service) hole() hostfw.Hole {
 		Rules: []hostfw.Rule{
 			{Chain: "INPUT", Match: []string{"-d", gateway, "-i", bridge, "-p", "udp", "-m", "udp", "--dport", port}},
 			{Chain: "INPUT", Match: []string{"-d", gateway, "-i", bridge, "-p", "tcp", "-m", "tcp", "--dport", port}},
-			{Chain: "INPUT", Match: []string{"-d", gateway, "-i", bridge, "-p", "tcp", "-m", "multiport", "--dports", fmt.Sprintf("%d,%d", proxy.PlainPort, proxy.TLSPort)}},
+			{Chain: "INPUT", Match: []string{"-d", gateway, "-i", bridge, "-p", "tcp", "-m", "multiport", "--dports", fmt.Sprintf("%d,%d,%d", proxy.PlainPort, proxy.TLSPort, sshproxy.Port)}},
 			{Chain: "FORWARD", Match: []string{"-i", bridge}},
 			{Chain: "FORWARD", Match: []string{"-o", bridge, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED"}},
 		},
 	}
+	if vpnPort := s.vpnPort.Load(); vpnPort != 0 {
+		hole.Rules = append(hole.Rules, hostfw.Rule{Chain: "INPUT", Match: []string{"-d", gateway, "-i", bridge, "-p", "tcp", "-m", "tcp", "--dport", strconv.Itoa(int(vpnPort))}})
+	}
+
+	return hole
 }
 
 // tableFamilies are the families of shard's two tables, which every load replaces in one transaction.

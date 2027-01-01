@@ -30,11 +30,16 @@ import (
 
 var subnet = netip.MustParsePrefix("10.87.0.0/16")
 
+// metadata is the one reserved address here, since the companies of these tests are on loopback.
+var metadata = netip.MustParseAddr("169.254.169.254")
+
+func reserved(addr netip.Addr) (bool, error) { return addr == metadata, nil }
+
 func anyRoutes([]netip.Prefix, []string) error { return nil }
 
 func newService(t *testing.T, dir string) *vpn.Service {
 	t.Helper()
-	s, err := vpn.New(dir, subnet, log.New(io.Discard, "", 0))
+	s, err := vpn.New(dir, subnet, reserved, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,12 +173,14 @@ func TestAStoredVPNIsPrivateAndOpensAgainAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	files, err := os.ReadDir(dir)
-	if err != nil || len(files) != 1 {
+	if err != nil || len(files) != 2 {
 		t.Fatalf("the store holds %v, %v", files, err)
 	}
-	info, err := files[0].Info()
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("the file is %v, %v", info.Mode(), err)
+	for _, file := range files {
+		info, err := file.Info()
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s is %v, %v", file.Name(), info.Mode(), err)
+		}
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -227,6 +234,9 @@ func TestAVPNCarriesPrivateRangesAlone(t *testing.T) {
 		if (err == nil) != (want != "") {
 			t.Errorf("%s: %v", allowed, err)
 		}
+		if want == "" {
+			continue
+		}
 		var got []string
 		for _, route := range s.Routes("office") {
 			got = append(got, route.String())
@@ -251,5 +261,64 @@ func TestARefusedReplacementLeavesTheVPNRunning(t *testing.T) {
 	}
 	if got, err := whoAnswers(t, s.Tunnel("one"), 15*time.Second); err != nil || got != "one" {
 		t.Errorf("after a refused replacement it led to %q, %v", got, err)
+	}
+}
+
+func TestAVPNRemovedWhileHeldKeepsItsRangesAndNamesFromLeavingAnotherWay(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vpns")
+	s := newService(t, dir)
+	config, _ := company(t, "one")
+	config = strings.Replace(config, "[Peer]", "DNS = 10.50.0.1, corp.internal\n[Peer]", 1)
+	if err := set(t, s, "one", config); err != nil {
+		t.Fatal(err)
+	}
+	names := s.Domains("one")
+	if !slices.Contains(names, "corp.internal") {
+		t.Fatalf("the vpn answers for %v", names)
+	}
+	if err := s.Remove("one", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// The daemon that starts later has only what is on disk.
+	for when, s := range map[string]*vpn.Service{"at once": s, "after a restart": newService(t, dir)} {
+		if got := s.Domains("one"); !slices.Equal(got, names) {
+			t.Errorf("%s: it answers for %v, want %v", when, got, names)
+		}
+		for _, addr := range []string{"10.50.0.1", "192.168.1.1", "100.64.0.1"} {
+			if !slices.ContainsFunc(s.Routes("one"), func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr(addr)) }) {
+				t.Errorf("%s: %s may leave another way", when, addr)
+			}
+		}
+	}
+}
+
+func TestAnEndpointNeverLeadsToTheHostItself(t *testing.T) {
+	s := newService(t, filepath.Join(t.TempDir(), "vpns"))
+	for _, host := range []string{"169.254.169.254", "[::ffff:169.254.169.254]", "10.87.0.5"} {
+		config := strings.Replace(configOf(newKey(t), newKey(t), 9, "10.50.0.0/24"), "127.0.0.1", host, 1)
+		var invalid *vpn.InvalidError
+		if err := set(t, s, "office", config); !errors.As(err, &invalid) {
+			t.Errorf("an endpoint at %s got %v", host, err)
+		}
+	}
+	// A name is judged by the address it has when the tunnel opens.
+	named, err := vpn.New(filepath.Join(t.TempDir(), "vpns"), subnet, func(addr netip.Addr) (bool, error) { return addr.IsLoopback(), nil }, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := named.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	config, _ := company(t, "here")
+	if err := set(t, named, "office", strings.Replace(config, "127.0.0.1", "localhost", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := whoAnswers(t, named.Tunnel("office"), 3*time.Second); err == nil {
+		t.Errorf("a name that leads to the host opened %q", got)
+	}
+	if status := named.Status("office"); !strings.Contains(status.Reason, "this server itself") {
+		t.Errorf("the status is %+v", status)
 	}
 }

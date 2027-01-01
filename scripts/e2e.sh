@@ -1108,7 +1108,7 @@ if [ "${SKIP_INSTALL:-0}" = "1" ]; then
 else
 	# Build outside the tree: this runs as root, and root-owned files in a checkout are a trap.
 	BUILD=$(mktemp -d)
-	go build -o "${BUILD}/shard" ./cmd/shard
+	go build -tags ts_omit_debug -o "${BUILD}/shard" ./cmd/shard
 	# The supervisor is PID 1 in the guest, so it is static: the image may be musl or have no libc.
 	CGO_ENABLED=0 go build -o "${BUILD}/shard-init" ./cmd/shard-init
 	install -m0755 "${BUILD}/shard" "${PREFIX}/shard"

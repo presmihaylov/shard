@@ -32,11 +32,10 @@ type VPNStore interface {
 
 // VPNRequest is the body of a vpn PUT. What the VPN signs in with crosses the socket here and nowhere else.
 type VPNRequest struct {
-	Type       models.VPNType `json:"type" enum:"wireguard,tailscale" doc:"How the VPN connects."`
-	Config     string         `json:"config,omitempty" doc:"The WireGuard config file whole, as wg-quick takes it. Only for wireguard."`
-	AuthKey    string         `json:"auth_key,omitempty" doc:"A Tailscale auth key. It is used once to join and is not kept. Only for tailscale."`
-	Hostname   string         `json:"hostname,omitempty" doc:"The name of the device in the tailnet; shard-<name> by default. Only for tailscale."`
-	ControlURL string         `json:"control_url,omitempty" doc:"A control server other than Tailscale's own, such as Headscale. Only for tailscale."`
+	Type     models.VPNType `json:"type" enum:"wireguard,tailscale" doc:"How the VPN connects."`
+	Config   string         `json:"config,omitempty" doc:"The WireGuard config file whole, as wg-quick takes it. Only for wireguard."`
+	AuthKey  string         `json:"auth_key,omitempty" doc:"A Tailscale auth key. It is used once to join and is not kept. Only for tailscale."`
+	Hostname string         `json:"hostname,omitempty" doc:"The name of the device in the tailnet; shard-<name> by default. Only for tailscale."`
 }
 
 // VPNView is a VPN, how its tunnel does now, and the sandboxes that hold it.
@@ -142,7 +141,7 @@ func (s *Stores) SetVPN(ctx context.Context, name string, req VPNRequest) (VPNVi
 	if err != nil && !errors.Is(err, vpn.ErrNotFound) {
 		return VPNView{}, vpnRefused(err)
 	}
-	secret := vpn.Secret{Config: req.Config, AuthKey: req.AuthKey, Hostname: req.Hostname, ControlURL: req.ControlURL}
+	secret := vpn.Secret{Config: req.Config, AuthKey: req.AuthKey, Hostname: req.Hostname}
 	view, err := s.vpnView(s.cfg.VPNs.Set(ctx, name, req.Type, secret, func(routes []netip.Prefix, domains []string) error {
 		if !exists {
 			return s.vpnNameFree(name)

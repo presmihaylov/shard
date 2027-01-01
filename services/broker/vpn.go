@@ -3,7 +3,6 @@ package broker
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -22,6 +21,7 @@ import (
 type Tunnels interface {
 	Tunnel(name string) tunnel.Tunnel
 	Routes(name string) []netip.Prefix
+	Domains(name string) []string
 }
 
 // VPNs is the live VPNs, and the names each one's own nameserver gave each sandbox.
@@ -128,13 +128,9 @@ func (b *Broker) nameBehind(sb models.Sandbox, name string) (*behindVPN, egress.
 	var best *behindVPN
 	domain := ""
 	for _, vpn := range sb.VPNs {
-		t := b.vpns.tunnels.Tunnel(vpn)
-		if t == nil {
-			continue
-		}
 		// A grant refuses two VPNs with one domain, and a tailnet that gains one later leaves the first in charge.
-		if under := tunnel.Match(name, t.Domains()); len(under) > len(domain) {
-			best, domain = &behindVPN{tunnel: t, vpn: vpn, name: name}, under
+		if under := tunnel.Match(name, b.vpns.tunnels.Domains(vpn)); len(under) > len(domain) {
+			best, domain = &behindVPN{tunnel: b.vpns.tunnels.Tunnel(vpn), vpn: vpn, name: name}, under
 		}
 	}
 	if best == nil {
@@ -169,7 +165,7 @@ func (v *VPN) Route(_ context.Context, source netip.Addr, destination netip.Addr
 		return tunnel.Route{}, err
 	}
 	route := tunnel.Route{Source: source, Destination: destination, Owner: sb.ID}
-	own, err := protected(destination.Addr())
+	own, err := network.Reserved(destination.Addr())
 	if err != nil {
 		return tunnel.Route{}, err
 	}
@@ -205,36 +201,25 @@ func (v *VPN) Route(_ context.Context, source netip.Addr, destination netip.Addr
 	return route, v.record(route, decision)
 }
 
-// metadata is where one cloud answers its servers inside the range every tailnet uses; the others are in no range a VPN may carry.
-var metadata = netip.MustParseAddr("100.100.100.200")
-
-// protected says addr stays closed though a VPN carries it, so a network that offers the host's own address gets nothing meant for the host.
-func protected(addr netip.Addr) (bool, error) {
-	if addr == metadata {
-		return true, nil
-	}
-	held, err := net.InterfaceAddrs()
-	if err != nil {
-		return false, fmt.Errorf("read the addresses of the host: %w", err)
-	}
-
-	return slices.ContainsFunc(held, func(a net.Addr) bool {
-		prefix, err := netip.ParsePrefix(a.String())
-
-		return err == nil && prefix.Addr().Unmap() == addr
-	}), nil
-}
-
-// carriers is every VPN of the sandbox with the address behind it.
+// carriers is every VPN of the sandbox with the address behind it. One without a tunnel holds every private range, so it counts only where no live one does.
 func (v *VPN) carriers(sb models.Sandbox, addr netip.Addr) []string {
-	var names []string
+	var live, gone []string
 	for _, name := range sb.VPNs {
-		if slices.ContainsFunc(v.vpns.tunnels.Routes(name), func(p netip.Prefix) bool { return p.Contains(addr) }) {
-			names = append(names, name)
+		if !slices.ContainsFunc(v.vpns.tunnels.Routes(name), func(p netip.Prefix) bool { return p.Contains(addr) }) {
+			continue
 		}
+		if v.vpns.tunnels.Tunnel(name) == nil {
+			gone = append(gone, name)
+
+			continue
+		}
+		live = append(live, name)
+	}
+	if len(live) == 0 {
+		return gone
 	}
 
-	return names
+	return live
 }
 
 func (v *VPN) refuse(route tunnel.Route, decision egress.Decision) error {

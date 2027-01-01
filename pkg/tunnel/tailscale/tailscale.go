@@ -19,6 +19,7 @@ import (
 
 	"tailscale.com/client/local"
 	"tailscale.com/envknob"
+	"tailscale.com/feature/buildfeatures"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
@@ -50,14 +51,12 @@ type Config struct {
 	Hostname string
 	// AuthKey joins the tailnet the first time, and is not needed once Dir holds an identity.
 	AuthKey string
-	// ControlURL is a control server other than Tailscale's own, such as Headscale; empty is Tailscale's.
-	ControlURL string
 	// Changed runs when the routes or the names of the tailnet change, and when the device joins it.
 	Changed func()
 	Log     *log.Logger
 }
 
-// network is what the tailnet says it carries.
+// network is what the tailnet says it carries, and every route it ever did.
 type network struct {
 	Routes []netip.Prefix `json:"routes"`
 	// Domains maps each name the tailnet resolves to its nameservers; none is the tailnet's own names, answered in this process.
@@ -85,6 +84,10 @@ var quiet sync.Once
 
 // Open starts the device and returns at once; a tailnet that does not take it shows in Status.
 func Open(cfg Config) (*Tunnel, error) {
+	// The device would serve this process's environment, arguments and stacks to whoever its tailnet lets ask.
+	if buildfeatures.HasDebug {
+		return nil, errors.New("this shard is built without -tags ts_omit_debug, and opens no Tailscale VPN: build it with make")
+	}
 	// Without it every device sends its log to Tailscale.
 	quiet.Do(envknob.SetNoLogsNoSupport)
 	held, err := load(cfg.Dir)
@@ -92,7 +95,7 @@ func Open(cfg Config) (*Tunnel, error) {
 		return nil, err
 	}
 	discard := func(string, ...any) {}
-	server := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, AuthKey: cfg.AuthKey, ControlURL: cfg.ControlURL, Logf: discard, UserLogf: discard}
+	server := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, AuthKey: cfg.AuthKey, Logf: discard, UserLogf: discard}
 	client, err := server.LocalClient()
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("start the Tailscale device: %w", err), server.Close())
@@ -142,15 +145,12 @@ func (t *Tunnel) check(ctx context.Context) bool {
 	}
 	config, err := t.client.DNSConfig(ctx)
 	if err != nil {
-		t.cfg.Log.Printf("vpn: read the nameservers of the tailnet: %v", err)
+		t.cfg.Log.Printf("vpn: read the nameservers of the tailnet, and keep the ones before: %v", err)
 		config = nil
-	}
-	next := network{Routes: routesOf(state), Domains: domainsOf(state, config), Self: selfOf(state)}
-	if state.CurrentTailnet != nil && state.CurrentTailnet.MagicDNSEnabled {
-		next.Suffix = clean(state.CurrentTailnet.MagicDNSSuffix)
 	}
 
 	t.mu.Lock()
+	next := t.net.after(state, config)
 	changed := !next.same(t.net)
 	came := !t.status.Up()
 	t.net = next
@@ -163,6 +163,32 @@ func (t *Tunnel) check(ctx context.Context) bool {
 	}
 
 	return changed || came
+}
+
+// after is what the tailnet carries now. A route it withdrew stays, so nothing meant for it leaves another way, and
+// names that could not be read are the ones before.
+func (n network) after(state *ipnstate.Status, config *tailcfg.DNSConfig) network {
+	next := network{Routes: routesOf(state), Domains: domainsOf(state, config), Self: selfOf(state)}
+	for _, route := range n.Routes {
+		if !slices.Contains(next.Routes, route) {
+			next.Routes = append(next.Routes, route)
+		}
+	}
+	slices.SortFunc(next.Routes, func(a, b netip.Prefix) int { return a.Compare(b) })
+	if state.CurrentTailnet != nil && state.CurrentTailnet.MagicDNSEnabled {
+		next.Suffix = clean(state.CurrentTailnet.MagicDNSSuffix)
+	}
+	if config != nil && state.CurrentTailnet != nil {
+		return next
+	}
+	for name, servers := range n.Domains {
+		if _, found := next.Domains[name]; !found {
+			next.Domains[name] = servers
+		}
+	}
+	next.Suffix = withDefault(next.Suffix, n.Suffix)
+
+	return next
 }
 
 func (t *Tunnel) set(status tunnel.Status) {
@@ -225,7 +251,6 @@ func routesOf(state *ipnstate.Status) []netip.Prefix {
 			}
 		}
 	}
-	slices.SortFunc(routes, func(a, b netip.Prefix) int { return a.Compare(b) })
 
 	return routes
 }

@@ -63,6 +63,15 @@ func TestTheVPNRoutesReachTheirVerbsAndAnswerNoSecret(t *testing.T) {
 	}
 }
 
+// The daemon would send requests from the host's own network to whatever a control server's address names.
+func TestAVPNTakesNoControlServer(t *testing.T) {
+	s := seed(t)
+	status, got := sendTo(t, s, http.MethodPut, "/v0/vpns/office", `{"type":"tailscale","auth_key":"x","control_url":"http://10.0.0.1"}`)
+	if status != http.StatusBadRequest || s.stores.name != "" {
+		t.Errorf("a control_url answered %d %s", status, got)
+	}
+}
+
 func TestACreateWithAVPNNeedsTheSecretScope(t *testing.T) {
 	s := seed(t)
 	body := `{"image":"alpine:3.20","vpns":["office"]}`

@@ -40,6 +40,16 @@ type peer struct {
 	keepalive int
 }
 
+// Hosts are where the peers' endpoints are, each an address or a name.
+func (c Config) Hosts() []string {
+	hosts := make([]string, 0, len(c.peers))
+	for _, p := range c.peers {
+		hosts = append(hosts, p.host)
+	}
+
+	return hosts
+}
+
 // Routes are the IPv4 ranges the peers carry. A sandbox has IPv4 only, so the IPv6 ones are left out.
 func (c Config) Routes() []netip.Prefix {
 	var routes []netip.Prefix

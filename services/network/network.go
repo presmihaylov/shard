@@ -13,11 +13,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/conntrack"
 	"github.com/presmihaylov/shard/pkg/netns"
-	"github.com/presmihaylov/shard/pkg/tunnel"
 )
 
 // The defaults are what a host with no configuration gets.
@@ -76,10 +76,6 @@ type Config struct {
 	Report func(format string, v ...any)
 	// Firewall lets the bridge through the host's own firewall. Nil leaves that firewall alone.
 	Firewall HostFirewall
-	// VPNPort is the gateway port of the VPN forwarder, tunnel.Port by default; the daemon picks another when a sandbox published that one.
-	VPNPort uint16
-	// VPNClosed says the daemon has no such port: what a sandbox sends to a VPN is dropped, so whoever holds the port never gets it.
-	VPNClosed bool
 }
 
 // rulesHost is where the ruleset is loaded and read back, and the bridge it judges: the netns manager, or a test's fake.
@@ -98,6 +94,8 @@ type Service struct {
 	rules   rulesHost
 	pool    *pool
 	gateway netip.Addr
+	// vpnPort is the gateway port the VPN forwarder listens on, and zero while it listens on none.
+	vpnPort atomic.Uint32
 
 	// ensure serializes the whole-host render: the daemon owns the ruleset, so one process is all of it.
 	ensure sync.Mutex
@@ -148,9 +146,6 @@ func normalise(cfg Config) (Config, netip.Addr, error) {
 	}
 	if !cfg.Subnet.IsValid() {
 		cfg.Subnet = netip.MustParsePrefix(DefaultSubnet)
-	}
-	if cfg.VPNPort == 0 {
-		cfg.VPNPort = tunnel.Port
 	}
 	if len(cfg.Nameservers) == 0 {
 		cfg.Nameservers = DefaultNameservers
@@ -600,6 +595,10 @@ func (s *Service) Reapply(ctx context.Context, id string) error {
 func (s *Service) ReapplyAll(ctx context.Context) error {
 	return heldReported(s.Ensure(ctx), s.cfg.Report)
 }
+
+// OpenVPNPort takes the port the VPN forwarder listens on, for the next rules written. Zero, as at first, drops what a
+// sandbox sends to a VPN, so nothing else that holds a port of the gateway ever gets it.
+func (s *Service) OpenVPNPort(port uint16) { s.vpnPort.Store(uint32(port)) }
 
 // Release drops the namespace, the link and the lease. It is idempotent, and delete is what calls it:
 // the lease must outlive a stop, because a stopped sandbox that starts again keeps its address.

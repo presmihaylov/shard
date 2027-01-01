@@ -1,6 +1,7 @@
 package network
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -163,11 +164,12 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 	fmt.Fprintf(&b, "\tchain postrouting {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
 	fmt.Fprintf(&b, "\t\tip saddr %s oifname != %q masquerade\n\t}\n\n", s.cfg.Subnet, s.cfg.Bridge)
 
+	vpnPort := s.vpnPort.Load()
 	// A fronted sandbox's web ports land on the proxy, which is the one thing on the host a sandbox may reach.
 	fmt.Fprintf(&b, "\tchain prerouting {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
 	for _, chain := range chains {
 		if len(chain.VPN) != 0 {
-			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s ip daddr != %s ip daddr { %s } meta l4proto tcp dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.cfg.Subnet, prefixList(chain.VPN), s.gateway, s.cfg.VPNPort)
+			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s ip daddr != %s ip daddr { %s } meta l4proto tcp dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.cfg.Subnet, prefixList(chain.VPN), s.gateway, cmp.Or(vpnPort, tunnel.Port))
 		}
 		s.writeSSHRedirects(&b, chain)
 		if chain.web() {
@@ -192,8 +194,9 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 		if len(chain.SSH) != 0 {
 			s.writeProxied(&b, chain, strconv.Itoa(sshproxy.Port), sshproxy.MaxSourceConns)
 		}
-		if len(chain.VPN) != 0 && !s.cfg.VPNClosed {
-			s.writeProxied(&b, chain, strconv.Itoa(int(s.cfg.VPNPort)), tunnel.MaxSourceConns)
+		// Without it the turned connections are dropped, which is right while nothing listens for them.
+		if len(chain.VPN) != 0 && vpnPort != 0 {
+			s.writeProxied(&b, chain, strconv.Itoa(int(vpnPort)), tunnel.MaxSourceConns)
 		}
 	}
 	// Every sandbox may ask the resolver, so one whose policy was detached keeps resolving; the resolver judges by source.

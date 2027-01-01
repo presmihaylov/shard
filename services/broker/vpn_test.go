@@ -15,6 +15,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/tunnel"
 	"github.com/presmihaylov/shard/services/egress"
+	"github.com/presmihaylov/shard/services/network"
 )
 
 // fakeTunnel is a company network that keeps the names it was asked.
@@ -58,13 +59,16 @@ func (f fakeTunnels) Tunnel(name string) tunnel.Tunnel {
 	return nil
 }
 
+// Routes and Domains of a VPN without a tunnel are what the store keeps for it.
 func (f fakeTunnels) Routes(name string) []netip.Prefix {
 	if t := f[name]; t != nil {
 		return t.routes
 	}
 
-	return nil
+	return network.Private
 }
+
+func (f fakeTunnels) Domains(string) []string { return []string{"corp.internal"} }
 
 var (
 	sourceB = netip.MustParseAddr("10.87.0.77")
@@ -213,6 +217,12 @@ func TestAVPNsNameserverSeesOnlyTheNamesOfSandboxesThatHoldIt(t *testing.T) {
 	if ask(t, b, source, "secret.example.com") {
 		t.Error("with its VPN gone, a spelled name went to the public nameservers")
 	}
+	if ask(t, b, source, "web.corp.internal") {
+		t.Error("with its VPN gone, a name of the VPN went to the public nameservers")
+	}
+	if !ask(t, b, source, "api.example.com") {
+		t.Error("with its VPN gone, the sandbox resolves nothing else")
+	}
 }
 
 func TestANameOpensOnlyAPrivateAddressBehindItsOwnVPN(t *testing.T) {
@@ -249,4 +259,16 @@ func (r refusesNames) Resolved(context.Context, string, string, []dns.Answer) er
 	r.t.Error("the answer of a VPN's nameserver opened the host's own network")
 
 	return nil
+}
+
+func TestAVPNThatIsGoneReachesNothingAndStopsNoOther(t *testing.T) {
+	_, vpn, tunnels, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one", "two"}}, models.Sandbox{}, "vpn:one", "vpn:two")
+	tunnels["one"] = nil
+	if route, err := vpn.Route(t.Context(), source, web); err != nil || route.VPN != "two" {
+		t.Errorf("the live vpn's address went to %q, %v", route.VPN, err)
+	}
+	var refused *tunnel.Refusal
+	if route, err := vpn.Route(t.Context(), source, netip.MustParseAddrPort("10.99.0.1:443")); !errors.As(err, &refused) {
+		t.Errorf("an address only the gone vpn may have went to %q, %v", route.VPN, err)
+	}
 }

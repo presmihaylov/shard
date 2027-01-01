@@ -38,6 +38,8 @@ type Tunnel struct {
 	cfg    Config
 	device *device.Device
 	net    *netstack.Net
+	// reach refuses an endpoint's address once its name is looked up.
+	reach  func(netip.Addr) error
 	log    *log.Logger
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -47,14 +49,14 @@ type Tunnel struct {
 }
 
 // Open starts the tunnel and returns at once; a peer that does not answer shows in Status.
-func Open(cfg Config, logger *log.Logger) (*Tunnel, error) {
+func Open(cfg Config, reach func(netip.Addr) error, logger *log.Logger) (*Tunnel, error) {
 	tun, stack, err := netstack.CreateNetTUN(cfg.addresses, nil, cfg.mtu)
 	if err != nil {
 		return nil, fmt.Errorf("make the WireGuard stack: %w", err)
 	}
 	dev := device.NewDevice(tun, conn.NewDefaultBind(), &device.Logger{Verbosef: device.DiscardLogf, Errorf: logger.Printf})
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &Tunnel{cfg: cfg, device: dev, net: stack, log: logger, cancel: cancel, done: make(chan struct{}), status: tunnel.Status{State: tunnel.Connecting, Reason: "waiting for the WireGuard server to answer"}}
+	t := &Tunnel{cfg: cfg, device: dev, net: stack, reach: reach, log: logger, cancel: cancel, done: make(chan struct{}), status: tunnel.Status{State: tunnel.Connecting, Reason: "waiting for the WireGuard server to answer"}}
 	if err := dev.IpcSet(cfg.uapi()); err != nil {
 		cancel()
 		dev.Close()
@@ -94,6 +96,7 @@ func (t *Tunnel) watch(ctx context.Context) {
 	defer close(t.done)
 	resolved := make([]time.Time, len(t.cfg.peers))
 	endpoints := make([]netip.AddrPort, len(t.cfg.peers))
+	problems := make([]error, len(t.cfg.peers))
 	patience := time.Now().Add(firstWait)
 	for {
 		last, err := t.handshakes()
@@ -108,9 +111,10 @@ func (t *Tunnel) watch(ctx context.Context) {
 			reason := "no answer from " + net.JoinHostPort(p.host, strconv.Itoa(int(p.port)))
 			if time.Since(resolved[i]) >= resolveEvery {
 				resolved[i] = time.Now()
-				if err := t.point(ctx, p, &endpoints[i]); err != nil {
-					reason += ": " + err.Error()
-				}
+				problems[i] = t.point(ctx, p, &endpoints[i])
+			}
+			if problems[i] != nil {
+				reason += ": " + problems[i].Error()
 			}
 			silent = append(silent, reason)
 		}
@@ -151,6 +155,9 @@ func (t *Tunnel) point(ctx context.Context, p peer, held *netip.AddrPort) error 
 	to := netip.AddrPortFrom(addrs[0].Unmap(), p.port)
 	if to == *held {
 		return nil
+	}
+	if err := t.reach(to.Addr()); err != nil {
+		return err
 	}
 	if err := t.device.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\npersistent_keepalive_interval=%d\n", p.public, to, p.keepalive)); err != nil {
 		return errors.New("WireGuard refused the endpoint")

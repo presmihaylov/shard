@@ -122,11 +122,11 @@ rm -rf "$SHARD_ROOT"
 ip link add vpnown type dummy
 ip addr add 10.50.0.200/32 dev vpnown
 ip link set vpnown up
-echo "==== $PROVIDER on $(uname -r) $(uname -m)"
+echo "==== $PROVIDER on $(uname -r) $(uname -m), ufw $(ufw status 2>/dev/null | sed -n 's/^Status: //p' | grep . || echo absent)"
 
 if [ -n "$OLD_SHARD" ]; then
   start "$OLD_SHARD"
-  "$OLD_SHARD" --root "$SHARD_ROOT" policy create --allow any --allow dns before >/dev/null
+  "$OLD_SHARD" --root "$SHARD_ROOT" policy create --allow example.com before >/dev/null
   "$OLD_SHARD" --root "$SHARD_ROOT" create --name old --policy before "$IMAGE" >/dev/null 2>&1
   # The port the VPN forwarder would take.
   "$OLD_SHARD" --root "$SHARD_ROOT" port add --public old 30023:80 >/dev/null
@@ -137,7 +137,15 @@ start "$SHARD"
 if [ -n "$OLD_SHARD" ]; then
   check "a sandbox of $("$OLD_SHARD" version 2>/dev/null | sed -n 1p) still runs, not restarted" "$before" "$(s exec old cat /proc/sys/kernel/random/boot_id)"
   check "its public forward on 30023 still listens" "0.0.0.0:30023" "$(ss -Hltn 'sport = :30023')"
-  check "and still has the internet" "Example Domain" "$(get old http://example.com)"
+  check "and its policy still opens what it did" "Example Domain" "$(get old http://example.com)"
+  check "and still blocks the rest" "!<title>" "$(get old http://example.org 5)"
+  check "the old sandbox takes a VPN without a restart" PRIVATE-one "$(
+    s vpn set --type wireguard one <"$LAB/one.conf" >/dev/null
+    s policy create --allow example.com --allow vpn:one before >/dev/null
+    s vpn grant old one >/dev/null
+    up one >/dev/null
+    get old http://10.50.0.1:8080/
+  )"
 fi
 
 s vpn set --type wireguard one <"$LAB/one.conf" >/dev/null
