@@ -49,6 +49,16 @@ func (c *Client) SetVPN(ctx context.Context, name string, req sandbox.VPNRequest
 	return out, nil
 }
 
+// SetVPNOwner groups the VPN with the others of its owner; an empty one takes it out.
+func (c *Client) SetVPNOwner(ctx context.Context, name, owner string) (VPN, error) {
+	var out VPN
+	if err := c.call(ctx, http.MethodPut, "/v0/vpns/"+url.PathEscape(name)+"/owner", sandbox.VPNOwnerRequest{Owner: owner}, &out, c.Timeout); err != nil {
+		return VPN{}, err
+	}
+
+	return out, nil
+}
+
 func (c *Client) RemoveVPN(ctx context.Context, name string, force bool) error {
 	path := "/v0/vpns/" + url.PathEscape(name)
 	if force {

@@ -22,7 +22,9 @@ IMAGE=${IMAGE:-postgres:16-alpine}
 export LAB=${LAB:-/var/lib/shard-vpn-lab}
 SELF=$(cd "$(dirname "$0")" && pwd)
 LOG=/var/log/shard-e2e-vpn-$PROVIDER.log
-BOXES="old a b c n"
+# Twelve sandboxes, three a VPN: one may hold 12 lookups, and the host 128.
+DEAD="d1-1 d1-2 d1-3 d2-1 d2-2 d2-3 d3-1 d3-2 d3-3 d4-1 d4-2 d4-3"
+BOXES="old a b c n $DEAD"
 FAILED=0
 RAN=$(mktemp)
 DAEMON=""
@@ -71,7 +73,7 @@ forget_fstab() {
 cleanup() {
   local code=$?
   for box in $BOXES; do s remove --force "$box" >/dev/null 2>&1 || true; done
-  for vpn in one two ts-a ts-b; do s vpn remove --force "$vpn" >/dev/null 2>&1 || true; done
+  for vpn in one two ts-a ts-b dead-1 dead-2 dead-3 dead-4; do s vpn remove --force "$vpn" >/dev/null 2>&1 || true; done
   stop
   decoy_down
   ip link del vpnown 2>/dev/null || true
@@ -141,6 +143,34 @@ up() {
   check "connected: vpn $1" "connected " "$(status "$1") $(s vpn show --format json "$1" | jq -r .reason)"
 }
 
+# born is the host's process that holds a sandbox and when it started, which a restart changes on every provider.
+born() {
+  local pid
+  pid=$(jq -s --arg name "$1" '.[] | select(.name == $name) | .pid' "$SHARD_ROOT"/sandboxes/*/sandbox.json)
+  [ "${pid:-0}" -gt 0 ] && echo "pid $pid, started $(sed 's/.*) //' "/proc/$pid/stat" | cut -d' ' -f20)"
+}
+
+# flood asks the silent nameservers from every sandbox that has one, until the marker file in it goes.
+flood() {
+  local box
+  for box in $DEAD; do
+    # shellcheck disable=SC2016 # the sandbox expands it
+    s exec "$box" sh -c 'touch /tmp/flood; for i in $(seq 14); do
+      (while [ -e /tmp/flood ]; do nslookup -type=a "n$i.corp.internal"; done) >/dev/null 2>&1 </dev/null &
+    done'
+  done
+  sleep 6
+}
+calm() {
+  local box
+  for box in $DEAD; do s exec "$box" rm -f /tmp/flood; done
+  sleep 6
+}
+answered() { # how many of 20 lookups of B's own network are answered
+  # shellcheck disable=SC2016
+  s exec b sh -c 'n=0; for i in $(seq 20); do nslookup -type=a web.corp.internal 2>/dev/null | grep -q 10.50.0.1 && n=$((n + 1)); done; echo "$n of 20"'
+}
+
 [ "$(id -u)" = 0 ] || { echo "run it as root" >&2; exit 2; }
 if pgrep -f 'shard .*daemon' >/dev/null; then
   echo "a shard daemon runs on this host already" >&2
@@ -160,15 +190,25 @@ if [ -n "$OLD_SHARD" ]; then
   start "$OLD_SHARD"
   "$OLD_SHARD" --root "$SHARD_ROOT" policy create --allow example.com before >/dev/null
   "$OLD_SHARD" --root "$SHARD_ROOT" create --name old --policy before "$IMAGE" >/dev/null 2>&1
-  # The port the VPN forwarder would take.
-  "$OLD_SHARD" --root "$SHARD_ROOT" port add --public old 30023:80 >/dev/null
-  before=$("$OLD_SHARD" --root "$SHARD_ROOT" exec old cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+  # The port the VPN forwarder would take, unless the old release has VPNs and took it.
+  forward=30023
+  [ -z "$(ss -Hltn 'sport = :30023')" ] || forward=30123
+  "$OLD_SHARD" --root "$SHARD_ROOT" port add --public old "$forward:80" >/dev/null
+  before=$(born old)
+  old_vpn=no
+  ! "$OLD_SHARD" --root "$SHARD_ROOT" vpn set --type wireguard one <"$LAB/one.conf" >/dev/null 2>&1 || old_vpn=yes
   stop
 fi
 start "$SHARD"
 if [ -n "$OLD_SHARD" ]; then
-  check "a sandbox of $("$OLD_SHARD" version 2>/dev/null | sed -n 1p) still runs, not restarted" "$before" "$(s exec old cat /proc/sys/kernel/random/boot_id)"
-  check "its public forward on 30023 still listens" "0.0.0.0:30023" "$(ss -Hltn 'sport = :30023')"
+  check "a sandbox of $("$OLD_SHARD" version 2>/dev/null | sed -n 1p) still runs, not restarted" "$before" "$(born old)"
+  check "its public forward still listens" "0.0.0.0:$forward" "$(ss -Hltn "sport = :$forward")"
+  if [ "$old_vpn" = yes ]; then
+    up one
+    check "a VPN the old release stored has no owner" null "$(s vpn show --format json one | jq .owner)"
+  else
+    lacks "a VPN the old release stored has no owner" "it has no VPNs"
+  fi
   check "and its policy still opens what it did" "Example Domain" "$(get old http://example.com)"
   check "and still blocks the rest" "!<title>" "$(get old http://example.org 5)"
   check "the old sandbox takes a VPN without a restart" PRIVATE-one "$(
@@ -234,6 +274,28 @@ check "A's nameserver saw A's name" asked-by-a "$(cat "$LAB/one.dns.log")"
 check "A's nameserver saw no name of B or C" "!asked-by-[bc]" "$(sed 's/asked-by-[bc]/asked-by-[bc]/' "$LAB/one.dns.log")"
 check "B's nameserver saw no name of A or C" "!asked-by-[ac]" "$(sed 's/asked-by-[ac]/asked-by-[ac]/' "$LAB/two.dns.log")"
 
+# One customer's four VPNs, whose nameservers never answer, against the one healthy VPN of another.
+for n in 1 2 3 4; do
+  s vpn set --type wireguard "dead-$n" <"$LAB/dead-$n.conf" >/dev/null
+  s policy create --allow "vpn:dead-$n" "pd$n" >/dev/null
+  for m in 1 2 3; do s create --name "d$n-$m" --vpn "dead-$n" --policy "pd$n" "$IMAGE" >/dev/null 2>&1; done
+  settle "dead-$n"
+done
+check "with nothing else going on, B's lookups are answered" "20 of 20" "$(answered)"
+flood
+check "without owners, four silent VPNs take B's lookups" "!20 of 20" "$(answered)"
+for n in 1 2 3 4; do s vpn owner "dead-$n" acme >/dev/null; done
+s vpn owner two globex >/dev/null
+sleep 6
+check "with owners, B's lookups are all answered" "20 of 20" "$(answered)"
+check "and A, whose VPN has no owner, still opens its network by name" PRIVATE-one "$(get a http://web.corp.internal:8080/)"
+calm
+s vpn set --type wireguard two <"$LAB/two.conf" >/dev/null
+settle two
+check "a replaced VPN keeps its owner" globex "$(s vpn show --format json two | jq -r .owner)"
+for box in $DEAD; do s remove --force "$box" >/dev/null; done
+for n in 1 2 3 4; do s vpn remove "dead-$n" >/dev/null; done
+
 if [ -n "$TS_KEYS" ]; then
   up ts-a
   up ts-b
@@ -276,6 +338,7 @@ esac
 stop
 start "$SHARD"
 up one
+check "a VPN keeps its owner through a daemon restart" globex "$(s vpn show --format json two | jq -r .owner)"
 check "after a daemon restart" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
 if [ -n "$TS_KEYS" ]; then
   up ts-a

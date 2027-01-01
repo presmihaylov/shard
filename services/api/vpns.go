@@ -23,6 +23,11 @@ type putVPNInput struct {
 	Body sandbox.VPNRequest
 }
 
+type putVPNOwnerInput struct {
+	Name string `path:"name" doc:"The vpn name."`
+	Body sandbox.VPNOwnerRequest
+}
+
 type removeVPNInput struct {
 	Name  string `path:"name" doc:"The vpn name."`
 	Force bool   `query:"force" doc:"Remove the vpn even when a sandbox still holds it, and end the connections open through it."`
@@ -74,6 +79,10 @@ func (h *Handler) getVPN(_ context.Context, in *vpnPath) (*reply[sandbox.VPNView
 
 func (h *Handler) putVPN(ctx context.Context, in *putVPNInput) (*reply[sandbox.VPNView], error) {
 	return vpnReply(h.stores.SetVPN(ctx, in.Name, in.Body))
+}
+
+func (h *Handler) putVPNOwner(_ context.Context, in *putVPNOwnerInput) (*reply[sandbox.VPNView], error) {
+	return vpnReply(h.stores.SetVPNOwner(in.Name, in.Body.Owner))
 }
 
 func (h *Handler) removeVPN(ctx context.Context, in *removeVPNInput) (*struct{}, error) {

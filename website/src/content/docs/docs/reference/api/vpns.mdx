@@ -62,6 +62,26 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 | --- | --- |
 | 200 | [VPNView](#vpnview) as `application/json` |
 
+## Say whose VPN it is, without reconnecting it
+
+`PUT /v0/vpns/{name}/owner` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The vpn name. |
+
+**Request body**
+
+[VPNOwnerRequest](#vpnownerrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [VPNView](#vpnview) as `application/json` |
+
 ## Disconnect and remove a VPN
 
 `DELETE /v0/vpns/{name}` · scope `secret:*`
@@ -89,6 +109,12 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 | `device_name` | string | no | The name in the tailnet. Only for tailscale. |
 | `tags` | array of string | no | The tags of the device. Only for tailscale. |
 
+### VPNOwnerRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | yes | Whose VPN it is: up to 64 letters, digits, '.', '\_' and '-', starting with a letter or a digit. All VPNs of one owner share 32 lookups at once. Replacing the VPN keeps it. Empty takes the owner off, and the VPN counts alone. |
+
 ### VPNRequest
 
 | Field | Type | Required | Description |
@@ -105,6 +131,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 | `domains` | array of string | yes |  |
 | `identity` | [VPNIdentity](#vpnidentity) | yes |  |
 | `name` | string | yes |  |
+| `owner` | string | no | Whose VPN it is, as the caller named it. All VPNs of one owner share one limit of lookups at once. |
 | `reason` | string | no | Why the VPN is not connected, or what it warns of. |
 | `routes` | array of string | yes |  |
 | `sandboxes` | array of string | yes |  |

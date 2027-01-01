@@ -350,6 +350,7 @@ func (h *Handler) routeTable() []routeEntry {
 		public("GET", "/v0/vpns", Secret, operation("vpns", "list-vpns", "List VPNs, never what they sign in with", 0), typed(h.listVPNs)),
 		public("GET", "/v0/vpns/{name}", Secret, operation("vpns", "get-vpn", "Read a VPN, what is behind it and the sandboxes that hold it", 0), typed(h.getVPN)),
 		public("PUT", "/v0/vpns/{name}", Secret, operation("vpns", "put-vpn", "Store or replace a VPN and connect it", 0), typed(h.putVPN)),
+		public("PUT", "/v0/vpns/{name}/owner", Secret, operation("vpns", "put-vpn-owner", "Say whose VPN it is, without reconnecting it", 0), typed(h.putVPNOwner)),
 		public("DELETE", "/v0/vpns/{name}", Secret, operation("vpns", "remove-vpn", "Disconnect and remove a VPN", 0), typed(h.removeVPN)),
 		public("PUT", "/v0/sandboxes/{id}/vpns/{name}", Secret, operation("sandboxes", "grant-vpn", "Let a sandbox use a VPN", 0), typed(h.grantVPN)),
 		public("DELETE", "/v0/sandboxes/{id}/vpns/{name}", Secret, operation("sandboxes", "ungrant-vpn", "Take a VPN off a sandbox", 0), typed(h.ungrantVPN)),

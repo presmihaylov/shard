@@ -906,6 +906,21 @@ var helps = map[string]verbHelp{
 			"shard vpn set --type tailscale tailnet < auth-key",
 		},
 	},
+	"vpn owner": {
+		usage:   []string{"vpn owner NAME OWNER", "vpn owner --clear NAME"},
+		summary: "say whose vpn it is",
+		args:    []row{vpnArg, {"OWNER", "any id of yours; up to 64 letters, digits, '.', '_' and '-'"}},
+		flags:   []flagHelp{{"--clear", "take the owner off", ""}},
+		notes: []note{
+			para(
+				"Use it when one host serves several customers.",
+				"All vpns of one owner share 32 lookups at once, so one customer's dead nameservers leave room for the others.",
+				"A vpn without an owner has 32 of its own.",
+			),
+			para("Takes effect at once and ends no connection. The vpn keeps its owner when you replace it."),
+		},
+		examples: []string{"shard vpn owner office acme", "shard vpn owner --clear office"},
+	},
 	"vpn list": {
 		usage:    []string{"vpn list [OPTIONS]"},
 		summary:  "list vpns",
