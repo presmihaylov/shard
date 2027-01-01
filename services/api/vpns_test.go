@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/tunnel"
 	"github.com/presmihaylov/shard/services/sandbox"
 	"github.com/presmihaylov/shard/services/vpn"
 )
@@ -88,6 +89,8 @@ func TestAVPNRefusalAnswersItsOwnCode(t *testing.T) {
 		{&vpn.KeyInUseError{}, http.StatusConflict, models.CodeVPNKeyInUse},
 		{&vpn.JoinError{Reason: "invalid key"}, http.StatusUnprocessableEntity, models.CodeVPNJoinFailed},
 		{&sandbox.VPNOverlapError{Err: errors.New("overlap")}, http.StatusConflict, models.CodeVPNOverlap},
+		{&vpn.LimitError{Err: tunnel.TooMany("peers", tunnel.MaxPeers)}, http.StatusUnprocessableEntity, models.CodeVPNLimit},
+		{&vpn.HostFullError{}, http.StatusConflict, models.CodeVPNHostFull},
 		{vpn.ErrNotFound, http.StatusNotFound, models.CodeNotFound},
 	} {
 		s := seed(t)

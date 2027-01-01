@@ -8,6 +8,7 @@
 set -euo pipefail
 export PATH="${PATH}:/usr/sbin:/sbin"
 LAB=${LAB:-/var/lib/shard-vpn-lab}
+MARK=made-by-e2e-vpn-lab
 SELF=$(cd "$(dirname "$0")" && pwd)
 
 company() { # NAME, public address, number
@@ -58,7 +59,8 @@ postgres() {
 }
 
 down() {
-  [ -d "$LAB" ] || return 0
+  [ -e "$LAB" ] || return 0
+  [ -f "$LAB/$MARK" ] || { echo "$LAB is on this host, and this script did not make it: name another LAB" >&2; exit 2; }
   if [ -d "$LAB/pg/data" ]; then
     runuser -u postgres -- "$(ls -d /usr/lib/postgresql/*/bin | tail -1)/pg_ctl" -D "$LAB/pg/data" -m immediate stop >/dev/null || true
   fi
@@ -72,6 +74,7 @@ case "${1:-}" in
 up)
   down
   install -d -m 0711 "$LAB"
+  : >"$LAB/$MARK"
   umask 077
   company one 2 1
   company two 6 2

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/presmihaylov/shard/pkg/tunnel"
 )
 
 const (
@@ -29,6 +31,8 @@ type Config struct {
 	domains   []string
 	mtu       int
 	peers     []peer
+	// routes counts the ranges of all peers.
+	routes int
 }
 
 type peer struct {
@@ -90,6 +94,9 @@ func Parse(text string) (Config, error) {
 			if section != "[interface]" && section != "[peer]" {
 				return Config{}, fmt.Errorf("line %d: a section is [Interface] or [Peer]", n)
 			}
+			if section == "[peer]" && len(c.peers) == tunnel.MaxPeers {
+				return Config{}, tunnel.TooMany("peers", tunnel.MaxPeers)
+			}
 			if section == "[peer]" {
 				c.peers = append(c.peers, peer{keepalive: defaultKeepalive})
 			}
@@ -103,6 +110,9 @@ func Parse(text string) (Config, error) {
 		if err := c.set(section, strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value)); err != nil {
 			return Config{}, fmt.Errorf("line %d: %w", n, err)
 		}
+		if over := c.over(); over != nil {
+			return Config{}, over
+		}
 	}
 	if err := lines.Err(); err != nil {
 		return Config{}, errors.New("a line of the WireGuard config is too long")
@@ -111,9 +121,29 @@ func Parse(text string) (Config, error) {
 	return c, c.check()
 }
 
+// over is asked after every line, so nothing is compared or looked up for a file past a limit.
+func (c *Config) over() error {
+	if c.routes > tunnel.MaxRoutes {
+		return tunnel.TooMany("IPv4 ranges in AllowedIPs", tunnel.MaxRoutes)
+	}
+	if len(c.domains) > tunnel.MaxDomains {
+		return tunnel.TooMany("search domains in DNS", tunnel.MaxDomains)
+	}
+	if len(c.servers) > tunnel.MaxServers {
+		return tunnel.TooMany("nameservers in DNS", tunnel.MaxServers)
+	}
+
+	return nil
+}
+
 func (c *Config) set(section, key, value string) error {
 	if section == "[peer]" {
-		return c.peers[len(c.peers)-1].set(key, value)
+		p := &c.peers[len(c.peers)-1]
+		before := len(p.allowed)
+		err := p.set(key, value)
+		c.routes += len(p.allowed) - before
+
+		return err
 	}
 	switch key {
 	case "privatekey":

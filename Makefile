@@ -19,8 +19,8 @@ DEVBOX_PREFIX ?= /usr/local/bin
 # PROVIDER is the substrate the e2e daemon runs on: gvisor or sysbox.
 PROVIDER ?= gvisor
 
-# Without it the Tailscale device serves debug pages of the daemon to its tailnet, so every build and test has it.
-TAGS := ts_omit_debug
+# Without them the Tailscale device serves its tailnet debug pages of the daemon and the nameserver of the host, so every build and test has them.
+TAGS := ts_omit_debug,ts_omit_peerapiserver
 export GOFLAGS += -tags=$(TAGS)
 
 # Which packages `make itest` runs on the box. Narrow it while you work on one ticket.

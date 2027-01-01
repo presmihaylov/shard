@@ -6,6 +6,7 @@ run:
   build-tags:
     - integration
     - ts_omit_debug
+    - ts_omit_peerapiserver
 
 linters:
   # Enable explicitly rather than curating a default set, so the list here is the

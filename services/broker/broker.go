@@ -199,6 +199,7 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) 
 	}
 
 	if decision.Action == models.ActionAllow && behind != nil {
+		behind.vpns, behind.owner = b.vpns, sb.ID
 		behind.still = func() bool { return b.stillBehind(q.Source, sb.ID, behind) }
 
 		return dns.Ruling{Allowed: true, Asker: sb.ID, Upstream: behind}, nil

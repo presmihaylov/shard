@@ -60,6 +60,8 @@ type Status struct {
 	Reason string
 	// Opening is a tunnel that opened less than FirstWait ago and was not up yet, the one kind worth a short wait.
 	Opening bool
+	// Limit is set on a network that is larger than a VPN may be.
+	Limit *LimitError
 }
 
 // Up says the tunnel carries connections now.

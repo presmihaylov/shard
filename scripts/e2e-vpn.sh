@@ -26,6 +26,9 @@ BOXES="old a b c n"
 FAILED=0
 RAN=$(mktemp)
 DAEMON=""
+# Firecracker keeps its root on a disk of its own, in this file beside it.
+IMAGE_FILE=$SHARD_ROOT.xfs
+MARKER=$SHARD_ROOT.e2e-owned
 
 s() { "$SHARD" --root "$SHARD_ROOT" "$@"; }
 
@@ -63,12 +66,26 @@ cleanup() {
   decoy_down
   ip link del vpnown 2>/dev/null || true
   "$SELF/e2e-vpn-lab.sh" down || true
-  # Firecracker keeps its root on a disk of its own.
-  umount "$SHARD_ROOT" 2>/dev/null || true
-  rm -rf "$SHARD_ROOT" "$SHARD_ROOT".xfs* "$RAN"
+  # Only after own_root: everything below is what this script made.
+  if mountpoint -q "$SHARD_ROOT"; then umount "$SHARD_ROOT" || code=1; fi
+  sed -i "\\|^$IMAGE_FILE $SHARD_ROOT xfs loop,nofail 0 0\$|d" /etc/fstab
+  rm -rf --one-file-system "$SHARD_ROOT"
+  rm -f "$IMAGE_FILE" "$IMAGE_FILE.part" "$IMAGE_FILE.lock" "$RAN" "$MARKER"
   exit "$code"
 }
-trap cleanup EXIT
+
+# own_root refuses a root or a disk image that is here already, unless this script's own mark says an earlier run of it made them.
+own_root() {
+  local path
+  [ ! -f "$MARKER" ] || return 0
+  for path in "$SHARD_ROOT" "$IMAGE_FILE" "$IMAGE_FILE.part" "$IMAGE_FILE.lock" "$SHARD_ROOT.decoy"; do
+    if [ -e "$path" ]; then
+      echo "$path is on this host, and this script did not make it: name another SHARD_ROOT" >&2
+      exit 2
+    fi
+  done
+  : >"$MARKER"
+}
 
 check() { # what, want (a pattern; ! first for none of it), got
   local ok=1
@@ -117,10 +134,10 @@ up() {
 [ "$(id -u)" = 0 ] || { echo "run it as root" >&2; exit 2; }
 if pgrep -f 'shard .*daemon' >/dev/null; then
   echo "a shard daemon runs on this host already" >&2
-  trap - EXIT
   exit 2
 fi
-rm -rf "$SHARD_ROOT"
+own_root
+trap cleanup EXIT
 : >"$LOG"
 "$SELF/e2e-vpn-lab.sh" up
 # An address of the host's own inside the range the VPNs carry, with a server on it.

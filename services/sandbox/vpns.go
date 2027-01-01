@@ -180,7 +180,8 @@ func (s *Stores) vpnFits(name string, routes []netip.Prefix, domains []string) e
 			continue
 		}
 		for _, other := range sb.VPNs {
-			if other == name {
+			// A VPN removed with --force leaves its name behind, as in GrantVPN.
+			if _, err := s.cfg.VPNs.Get(other); other == name || errors.Is(err, vpn.ErrNotFound) {
 				continue
 			}
 			if err := apart(nameOf(sb.ID, sb), behind{name, routes, domains}, behind{other, s.cfg.VPNs.Routes(other), s.cfg.VPNs.Domains(other)}); err != nil {

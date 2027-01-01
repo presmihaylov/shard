@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,7 +28,10 @@ type fakeTunnel struct {
 	down   bool
 	// opens is when it comes up, and zero for a tunnel that is up already.
 	opens time.Time
-	asked []string
+	// silent never answers a lookup.
+	silent bool
+	mu     sync.Mutex
+	asked  []string
 }
 
 func (f *fakeTunnel) Dial(context.Context, string, string) (net.Conn, error) {
@@ -36,7 +41,14 @@ func (f *fakeTunnel) Routes() []netip.Prefix { return f.routes }
 func (f *fakeTunnel) Domains() []string      { return []string{"corp.internal"} }
 func (f *fakeTunnel) Search() string         { return "corp.internal" }
 
-func (f *fakeTunnel) Exchange(_ context.Context, _, name string, msg []byte) ([]byte, error) {
+func (f *fakeTunnel) Exchange(ctx context.Context, _, name string, msg []byte) ([]byte, error) {
+	if f.silent {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.asked = append(f.asked, name)
 
 	return msg, nil
@@ -314,5 +326,101 @@ func TestALookupWaitsOnlyForATunnelThatJustOpenedAndOnlyWhileItIsAllowed(t *test
 				}
 			})
 		})
+	}
+}
+
+// The DNS server answers a bounded number of one sandbox's questions at once, and its internet names share that bound.
+func TestLookupsThatWaitLeaveRoomForTheOthers(t *testing.T) {
+	broker, _, tunnels, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one"}}, models.Sandbox{}, "vpn:one")
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		tunnels["one"].opens = began.Add(time.Hour)
+		var waiting, refused atomic.Int32
+		for range maxSourceWaits + 12 {
+			go func() {
+				ruling, err := broker.Resolve(t.Context(), dns.Question{Source: source, Name: "web.corp.internal"})
+				if err != nil || ruling.Upstream == nil {
+					t.Errorf("the name is not asked behind the VPN: %+v, %v", ruling, err)
+
+					return
+				}
+				waiting.Add(1)
+				if _, err := ruling.Upstream.Exchange(t.Context(), "udp", question(t, "web.corp.internal")); err != nil {
+					refused.Add(1)
+					waiting.Add(-1)
+				}
+			}()
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if waiting.Load() != maxSourceWaits || refused.Load() != 12 {
+			t.Errorf("%d lookups wait and %d were refused at once", waiting.Load(), refused.Load())
+		}
+		time.Sleep(lookupWait)
+		synctest.Wait()
+		if broker.vpns.waits.all != 0 || broker.vpns.lookups.all != 0 {
+			t.Errorf("%d lookups still count as waiting", broker.vpns.waits.all)
+		}
+	})
+}
+
+func TestAStoppedSandboxKeepsNoConnection(t *testing.T) {
+	broker, vpn, _, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one"}}, models.Sandbox{}, "vpn:one")
+	route, err := vpn.Route(t.Context(), source, web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := broker.sandbox(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for state, want := range map[models.State]bool{models.StateRunning: true, models.StatePaused: true, models.StateStopped: false} {
+		sb.State = state
+		broker.byAddr[source] = sb
+		if allowed, err := vpn.Allowed(t.Context(), route); err != nil || allowed != want {
+			t.Errorf("%s: allowed %v, %v", state, allowed, err)
+		}
+	}
+}
+
+// A customer's nameserver that never answers may hold neither a guest nor the host's other lookups.
+func TestLookupsBehindASilentNameserverEndAndAreBounded(t *testing.T) {
+	broker, _, tunnels, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one"}}, models.Sandbox{}, "vpn:one")
+	tunnels["one"].silent = true
+	ruling, err := broker.Resolve(t.Context(), dns.Question{Source: source, Name: "web.corp.internal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := question(t, "web.corp.internal")
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		var ended atomic.Int32
+		for range tunnel.MaxSourceLookups + 1 {
+			go func() {
+				if _, err := ruling.Upstream.Exchange(t.Context(), "udp", msg); err == nil {
+					t.Error("it answered")
+				}
+				ended.Add(1)
+			}()
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if ended.Load() != 1 {
+			t.Errorf("%d were refused at once, want the one past the bound", ended.Load())
+		}
+		for ended.Load() <= tunnel.MaxSourceLookups {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if took := time.Since(began); took > tunnel.LookupTimeout+time.Second {
+			t.Errorf("a lookup took %s", took)
+		}
+	})
+	all := &share{most: 2, each: 1, of: map[string]int{}}
+	if !all.take("a") || all.take("a") || !all.take("b") || all.take("c") {
+		t.Error("a share is not bounded by sandbox and by all")
+	}
+	all.give("a")
+	if !all.take("c") {
+		t.Error("a share given back is not free")
 	}
 }

@@ -2,12 +2,14 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net"
 	"net/netip"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -97,11 +99,17 @@ func waiting(t *testing.T, o *opening) (*Forwarder, *gate, <-chan string) {
 			t.Error(err)
 		}
 	})
+	read := make(chan string, 1)
 	guest, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ln.Addr().String())
+	// A refusal can be faster than the end of the dial, and is then its error.
+	if errors.Is(err, syscall.ECONNRESET) {
+		read <- ""
+
+		return f, g, read
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := make(chan string, 1)
 	go func() {
 		// A reset is the answer of a refusal, so what was read before it is all that counts.
 		got, err := io.ReadAll(guest)
@@ -151,7 +159,6 @@ func TestAnUngrantEndsTheWaitAndNothingIsDialed(t *testing.T) {
 	untilWaiting(t, f)
 	began := time.Now()
 	g.shut.Store(true)
-	f.Recheck(t.Context())
 	// The tunnel comes up as the grant goes, and still opens nothing.
 	o.up.Store(true)
 	if got := <-read; got != "" {

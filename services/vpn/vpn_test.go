@@ -25,6 +25,7 @@ import (
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/tunnel"
+	"github.com/presmihaylov/shard/pkg/tunnel/wireguard"
 	"github.com/presmihaylov/shard/services/vpn"
 )
 
@@ -320,5 +321,102 @@ func TestAnEndpointNeverLeadsToTheHostItself(t *testing.T) {
 	}
 	if status := named.Status("office"); !strings.Contains(status.Reason, "this server itself") {
 		t.Errorf("the status is %+v", status)
+	}
+}
+
+// Every change of any sandbox's rules goes through all the routes, so a long list would hold up the whole host.
+func TestAConfigWithTooManyRangesIsRefusedBeforeTheyAreCompared(t *testing.T) {
+	s := newService(t, t.TempDir())
+	ranges := func(n int) string {
+		list := make([]string, n)
+		for i := range list {
+			list[i] = fmt.Sprintf("10.%d.%d.%d/32", i>>16, i>>8&255, i&255)
+		}
+
+		return strings.Join(list, "\nAllowedIPs = ")
+	}
+	client, server := newKey(t), newKey(t)
+	began := time.Now()
+	err := set(t, s, "one", configOf(client, server, 51820, ranges(60000)))
+	if _, limit := errors.AsType[*vpn.LimitError](err); !limit || !strings.Contains(err.Error(), "more than 1000") {
+		t.Errorf("60000 ranges: %v", err)
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("the refusal took %s", took)
+	}
+	cfg := configOf(client, server, 51820, ranges(600))
+	two := cfg + cfg[strings.Index(cfg, "[Peer]"):]
+	if _, err := wireguard.Parse(two); err == nil || !strings.Contains(err.Error(), "more than 1000") {
+		t.Errorf("two peers with 600 ranges each: %v", err)
+	}
+	if _, err := wireguard.Parse(configOf(client, server, 51820, ranges(tunnel.MaxRoutes))); err != nil {
+		t.Errorf("%d ranges: %v", tunnel.MaxRoutes, err)
+	}
+}
+
+func TestAConfigPastALimitIsRefusedAndOneAtItIsNot(t *testing.T) {
+	head := configOf(newKey(t), newKey(t), 51820, "10.0.0.0/24")
+	dns := func(list []string) string {
+		return strings.Replace(head, "[Peer]", "DNS = "+strings.Join(list, ", ")+"\n[Peer]", 1)
+	}
+	build := map[string]struct {
+		most int
+		file func(n int) string
+	}{
+		"peers": {tunnel.MaxPeers, func(n int) string {
+			file := head
+			for i := range n - 1 {
+				key := base64.StdEncoding.EncodeToString(newKey(t).PublicKey().Bytes())
+				file += fmt.Sprintf("[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:1\nAllowedIPs = 10.0.%d.0/24\n", key, i+1)
+			}
+
+			return file
+		}},
+		"search domains in DNS": {tunnel.MaxDomains, func(n int) string {
+			list := make([]string, n)
+			for i := range list {
+				list[i] = fmt.Sprintf("d%d.corp", i)
+			}
+
+			return dns(list)
+		}},
+		"nameservers in DNS": {tunnel.MaxServers, func(n int) string {
+			list := make([]string, n)
+			for i := range list {
+				list[i] = fmt.Sprintf("10.0.0.%d", i+1)
+			}
+
+			return dns(list)
+		}},
+	}
+	for what, tc := range build {
+		if _, err := wireguard.Parse(tc.file(tc.most)); err != nil {
+			t.Errorf("%d %s: %v", tc.most, what, err)
+		}
+		_, err := wireguard.Parse(tc.file(tc.most + 1))
+		if _, limit := errors.AsType[*tunnel.LimitError](err); !limit || !strings.Contains(err.Error(), what) {
+			t.Errorf("%d %s: %v", tc.most+1, what, err)
+		}
+	}
+}
+
+func TestAHostHoldsABoundedNumberOfVPNs(t *testing.T) {
+	dir := t.TempDir()
+	s := newService(t, dir)
+	for i := range tunnel.MaxVPNs - 1 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("v%d.json", i)), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := configOf(newKey(t), newKey(t), 51820, "10.0.0.0/24")
+	if err := set(t, s, "last", last); err != nil {
+		t.Fatalf("the last one: %v", err)
+	}
+	err := set(t, s, "more", configOf(newKey(t), newKey(t), 51820, "10.0.0.0/24"))
+	if _, full := errors.AsType[*vpn.HostFullError](err); !full {
+		t.Errorf("one more: %v", err)
+	}
+	if err := set(t, s, "last", last); err != nil {
+		t.Errorf("replace one on a full host: %v", err)
 	}
 }

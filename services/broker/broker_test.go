@@ -153,6 +153,7 @@ var (
 
 // fakeLog keeps what the broker decided, so a test can read the line instead of a file.
 type fakeLog struct {
+	mu      sync.Mutex
 	ids     []string
 	records []egress.Record
 	err     error
@@ -163,6 +164,8 @@ func (f *fakeLog) Append(id string, record egress.Record) error {
 		return f.err
 	}
 
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.ids = append(f.ids, id)
 	f.records = append(f.records, record)
 

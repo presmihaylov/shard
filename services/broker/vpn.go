@@ -2,10 +2,12 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -17,8 +19,44 @@ import (
 	"github.com/presmihaylov/shard/services/network"
 )
 
-// lookupWait is how long a lookup waits for a VPN that just opened; a guest gives up on one after 5 seconds.
-const lookupWait = 2 * time.Second
+const (
+	// lookupWait is how much of a lookup's time a VPN that just opened may take.
+	lookupWait = 2 * time.Second
+	// maxWaits and maxSourceWaits are of the lookups that wait for one, which hold a slot for longer than most.
+	maxWaits       = 64
+	maxSourceWaits = 4
+)
+
+// share counts what is at work, for everyone and for each sandbox.
+type share struct {
+	most, each int
+
+	mu  sync.Mutex
+	all int
+	of  map[string]int
+}
+
+func (s *share) take(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.all >= s.most || s.of[id] >= s.each {
+		return false
+	}
+	s.all++
+	s.of[id]++
+
+	return true
+}
+
+func (s *share) give(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.all--
+	s.of[id]--
+	if s.of[id] == 0 {
+		delete(s.of, id)
+	}
+}
 
 // Tunnels is the part of the VPN service the broker reads, once per connection and lookup.
 type Tunnels interface {
@@ -31,9 +69,35 @@ type Tunnels interface {
 type VPNs struct {
 	tunnels Tunnels
 	names   *network.Names
+	lookups *share
+	waits   *share
 }
 
-func NewVPNs(tunnels Tunnels) *VPNs { return &VPNs{tunnels: tunnels, names: &network.Names{}} }
+func NewVPNs(tunnels Tunnels) *VPNs {
+	return &VPNs{
+		tunnels: tunnels,
+		names:   &network.Names{},
+		lookups: &share{most: tunnel.MaxLookups, each: tunnel.MaxSourceLookups, of: map[string]int{}},
+		waits:   &share{most: maxWaits, each: maxSourceWaits, of: map[string]int{}},
+	}
+}
+
+// ready gives a VPN that just opened a moment before a lookup asks it.
+func (v *VPNs) ready(ctx context.Context, id string, b *behindVPN, still func() bool) error {
+	if !b.tunnel.Status().Opening {
+		return nil
+	}
+	if !v.waits.take(id) {
+		return errors.New("it is still connecting, and enough lookups wait for it already")
+	}
+	defer v.waits.give(id)
+	tunnel.Ready(ctx, b.tunnel, lookupWait, still)
+	if !still() {
+		return errors.New("the sandbox may not ask it anymore")
+	}
+
+	return nil
+}
 
 // everywhere keeps private answers, since a VPN's own nameserver is the one source whose word on them counts.
 var everywhere = network.Floor{Opened: network.Private}
@@ -59,8 +123,10 @@ type behindVPN struct {
 	vpn, name string
 	// spelled is a name a vpn rule names, which opens nothing outside the VPN.
 	spelled bool
-	// still says whether the sandbox may ask this yet, for a lookup that waited.
+	// owner is the sandbox that asks, and still says whether it may yet.
+	owner string
 	still func() bool
+	vpns  *VPNs
 }
 
 // Exchange fails for a VPN that is down, so its names are asked nowhere else.
@@ -68,11 +134,14 @@ func (b *behindVPN) Exchange(ctx context.Context, proto string, msg []byte) ([]b
 	if b.tunnel == nil {
 		return nil, fmt.Errorf("vpn %s did not start", b.vpn)
 	}
-	if b.tunnel.Status().Opening {
-		tunnel.Ready(ctx, b.tunnel, lookupWait, b.still)
-		if !b.still() {
-			return nil, fmt.Errorf("vpn %s: the sandbox may not ask it anymore", b.vpn)
-		}
+	if !b.vpns.lookups.take(b.owner) {
+		return nil, fmt.Errorf("vpn %s: too many lookups at once", b.vpn)
+	}
+	defer b.vpns.lookups.give(b.owner)
+	ctx, cancel := context.WithTimeout(ctx, tunnel.LookupTimeout)
+	defer cancel()
+	if err := b.vpns.ready(ctx, b.owner, b, b.still); err != nil {
+		return nil, fmt.Errorf("vpn %s: %w", b.vpn, err)
 	}
 	full := b.name
 	if search := b.tunnel.Search(); search != "" && !strings.Contains(b.name, ".") {
@@ -163,7 +232,7 @@ func (b *Broker) nameBehind(sb models.Sandbox, name string) (*behindVPN, egress.
 // stillBehind judges a lookup again by what it was allowed as: the same sandbox, VPN and tunnel.
 func (b *Broker) stillBehind(source netip.Addr, owner string, was *behindVPN) bool {
 	sb, err := b.sandbox(source)
-	if err != nil || sb.ID != owner {
+	if err != nil || sb.ID != owner || sb.State == models.StateStopped {
 		return false
 	}
 	now, decision, err := b.nameBehind(sb, was.name)
@@ -288,7 +357,7 @@ func (v *VPN) Allowed(_ context.Context, route tunnel.Route) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if sb.ID != route.Owner || v.vpns.tunnels.Tunnel(route.VPN) != route.Tunnel || !slices.Equal(v.carriers(sb, route.Destination.Addr()), []string{route.VPN}) {
+	if sb.ID != route.Owner || sb.State == models.StateStopped || v.vpns.tunnels.Tunnel(route.VPN) != route.Tunnel || !slices.Equal(v.carriers(sb, route.Destination.Addr()), []string{route.VPN}) {
 		return false, nil
 	}
 	decision, err := v.broker.egress.DecideVPN(sb, route.VPN, route.Names, route.Destination)

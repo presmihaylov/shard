@@ -43,6 +43,24 @@ func (e *InvalidError) Error() string { return e.Err.Error() }
 
 func (e *InvalidError) Unwrap() error { return e.Err }
 
+// LimitError is a VPN larger than one may be.
+type LimitError struct{ Err *tunnel.LimitError }
+
+func (e *LimitError) Error() string { return e.Err.Error() }
+
+func (e *LimitError) Unwrap() error { return e.Err }
+
+func (e *LimitError) Public() string { return e.Error() }
+
+// HostFullError is a new VPN on a host that holds as many as it may.
+type HostFullError struct{}
+
+func (*HostFullError) Error() string {
+	return fmt.Sprintf("this server holds %d vpns, the most one may: remove one first", tunnel.MaxVPNs)
+}
+
+func (e *HostFullError) Public() string { return e.Error() }
+
 // KeyInUseError is a WireGuard private key another VPN has. It names no other VPN, which may be another customer's.
 type KeyInUseError struct{}
 
@@ -106,6 +124,8 @@ type Service struct {
 	live    map[string]tunnel.Tunnel
 	broken  map[string]error
 	changed func()
+	// coming counts the new VPNs that are not stored yet.
+	coming int
 }
 
 // New prepares the store directory, which is <root>/vpns on the box. The sandboxes' own subnet is never behind a VPN, and no VPN's server is there or at a reserved address.
@@ -345,6 +365,13 @@ func (s *Service) Set(ctx context.Context, name string, kind models.VPNType, sec
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return models.VPN{}, err
 	}
+	if old.Type == "" {
+		release, err := s.room()
+		if err != nil {
+			return models.VPN{}, err
+		}
+		defer release()
+	}
 	rec := record{Type: kind, Secret: secret, UpdatedAt: time.Now().UTC()}
 	if kind == models.VPNTailscale {
 		rec.Device = fmt.Sprintf("%s.%d", name, rec.UpdatedAt.UnixNano())
@@ -401,6 +428,26 @@ func (s *Service) commit(name string, rec record, t tunnel.Tunnel, check func(ro
 	return before, nil
 }
 
+// room counts one more VPN before its tunnel opens, with those that are opening now, and answers what ends that count.
+func (s *Service) room() (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names, err := s.names()
+	if err != nil {
+		return nil, err
+	}
+	if len(names)+s.coming >= tunnel.MaxVPNs {
+		return nil, &HostFullError{}
+	}
+	s.coming++
+
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.coming--
+	}, nil
+}
+
 // hold takes the lock of one name and answers what gives it back.
 func (s *Service) hold(name string) func() {
 	lock, _ := s.naming.LoadOrStore(name, &sync.Mutex{})
@@ -425,6 +472,9 @@ func joined(ctx context.Context, t tunnel.Tunnel) error {
 		if status.Up() {
 			return nil
 		}
+		if status.Limit != nil {
+			return &LimitError{Err: status.Limit}
+		}
 		if strings.Contains(status.Reason, refusedKey) {
 			return &JoinError{Reason: status.Reason}
 		}
@@ -441,6 +491,9 @@ func (s *Service) valid(name string, rec record) error {
 	switch rec.Type {
 	case models.VPNWireGuard:
 		cfg, err := wireguard.Parse(rec.Config)
+		if over, ok := errors.AsType[*tunnel.LimitError](err); ok {
+			return &LimitError{Err: over}
+		}
 		if err != nil {
 			return &InvalidError{Err: err}
 		}

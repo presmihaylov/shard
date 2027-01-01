@@ -152,7 +152,7 @@ func (f *Forwarder) carry(ctx context.Context, guest net.Conn) {
 	f.ignore(far.Close())
 }
 
-// ready waits a little for a tunnel that just opened. Recheck ends the wait as it ends an open connection, and the rules are asked again after it.
+// ready waits a little for a tunnel that just opened. The rules are asked again all along and once more after it, as a sandbox that stops tells no one.
 func (f *Forwarder) ready(ctx context.Context, c *carried) error {
 	status := c.route.Tunnel.Status()
 	if status.Opening {
@@ -160,7 +160,7 @@ func (f *Forwarder) ready(ctx context.Context, c *carried) error {
 			return errors.New("too many connections of this sandbox wait for the VPN already")
 		}
 		defer f.unqueue(c.route.Owner)
-		status = Ready(ctx, c.route.Tunnel, openingWait, func() bool { return ctx.Err() == nil })
+		status = Ready(ctx, c.route.Tunnel, openingWait, func() bool { return f.stays(ctx, c) })
 		if !f.stays(ctx, c) {
 			return errors.New("the sandbox may not use the VPN anymore")
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -67,6 +68,8 @@ type network struct {
 	Suffix string `json:"suffix,omitempty"`
 	// Self is who the tailnet takes this device for.
 	Self tunnel.Identity `json:"self"`
+	// Over says what the tailnet had more of than a VPN may. It lasts until the VPN is set again, as what it had is not kept.
+	Over string `json:"over,omitempty"`
 }
 
 // Tunnel is one device.
@@ -87,9 +90,9 @@ var quiet sync.Once
 
 // Open starts the device and returns at once; a tailnet that does not take it shows in Status.
 func Open(cfg Config) (*Tunnel, error) {
-	// The device would serve this process's environment, arguments and stacks to whoever its tailnet lets ask.
-	if buildfeatures.HasDebug {
-		return nil, errors.New("this shard is built without -tags ts_omit_debug, and opens no Tailscale VPN: build it with make")
+	// The device would serve this process's environment, arguments and stacks, and the nameserver of the host, to whoever its tailnet lets ask.
+	if buildfeatures.HasDebug || buildfeatures.HasPeerAPIServer {
+		return nil, errors.New("this shard is built without -tags ts_omit_debug,ts_omit_peerapiserver, and opens no Tailscale VPN: build it with make")
 	}
 	// Without it every device sends its log to Tailscale.
 	quiet.Do(envknob.SetNoLogsNoSupport)
@@ -158,8 +161,11 @@ func (t *Tunnel) check(ctx context.Context) bool {
 
 	t.mu.Lock()
 	next := t.net.after(state, config)
+	if next.Over != "" {
+		status = tunnel.Status{State: tunnel.Failed, Reason: next.Over + ": give it less, then set the VPN again", Limit: &tunnel.LimitError{Reason: next.Over}}
+	}
 	changed := !next.same(t.net)
-	came := !t.status.Up()
+	came := status.Up() && !t.status.Up()
 	t.net = next
 	t.status = status
 	t.mu.Unlock()
@@ -175,25 +181,31 @@ func (t *Tunnel) check(ctx context.Context) bool {
 // after is what the tailnet carries now. A route it withdrew stays, so nothing meant for it leaves another way, and
 // names that could not be read are the ones before.
 func (n network) after(state *ipnstate.Status, config *tailcfg.DNSConfig) network {
-	next := network{Routes: routesOf(state), Domains: domainsOf(state, config), Self: selfOf(state)}
-	for _, route := range n.Routes {
-		if !slices.Contains(next.Routes, route) {
-			next.Routes = append(next.Routes, route)
-		}
+	next := network{Domains: domainsOf(state, config), Self: selfOf(state)}
+	routes, over := routesOf(state, n.Routes)
+	next.Routes = routes
+	if over {
+		next.Over = tunnel.TooMany("routes", tunnel.MaxRoutes).Reason
 	}
-	slices.SortFunc(next.Routes, func(a, b netip.Prefix) int { return a.Compare(b) })
 	if state.CurrentTailnet != nil && state.CurrentTailnet.MagicDNSEnabled {
 		next.Suffix = clean(state.CurrentTailnet.MagicDNSSuffix)
 	}
-	if config != nil && state.CurrentTailnet != nil {
-		return next
-	}
-	for name, servers := range n.Domains {
-		if _, found := next.Domains[name]; !found {
-			next.Domains[name] = servers
+	if config == nil || state.CurrentTailnet == nil {
+		for name, servers := range n.Domains {
+			if _, found := next.Domains[name]; !found {
+				next.Domains[name] = servers
+			}
 		}
+		next.Suffix = withDefault(next.Suffix, n.Suffix)
 	}
-	next.Suffix = withDefault(next.Suffix, n.Suffix)
+	if len(next.Domains) > tunnel.MaxDomains {
+		next.Over = tunnel.TooMany("names its nameservers answer for", tunnel.MaxDomains).Reason
+	}
+	next.Over = withDefault(n.Over, next.Over)
+	if next.Over != "" {
+		// What it had before stays closed, as it may be what its sandboxes ask for.
+		next.Routes, next.Domains = n.Routes, n.Domains
+	}
 
 	return next
 }
@@ -246,21 +258,27 @@ func withDefault(text, fallback string) string {
 	return text
 }
 
-// routesOf is every device, and each private subnet a router of the tailnet offers; an exit node's 0.0.0.0/0 is left out.
-func routesOf(state *ipnstate.Status) []netip.Prefix {
-	routes := []netip.Prefix{devices}
+// routesOf is every device, each subnet held before, and each a router of the tailnet offers; an exit node's 0.0.0.0/0 is left out. Over is that they are too many.
+func routesOf(state *ipnstate.Status, held []netip.Prefix) (routes []netip.Prefix, over bool) {
+	known := map[netip.Prefix]bool{devices: true}
+	for _, route := range held {
+		known[route] = true
+	}
 	for _, peer := range state.Peer {
 		if peer.PrimaryRoutes == nil {
 			continue
 		}
 		for _, route := range peer.PrimaryRoutes.All() {
-			if route.Addr().Is4() && route.Bits() != 0 && !slices.Contains(routes, route) {
-				routes = append(routes, route)
+			if route.Addr().Is4() && route.Bits() != 0 {
+				known[route] = true
+			}
+			if len(known) > tunnel.MaxRoutes {
+				return nil, true
 			}
 		}
 	}
 
-	return routes
+	return slices.SortedFunc(maps.Keys(known), netip.Prefix.Compare), false
 }
 
 // domainsOf is the tailnet's own names, and the ones it sends to a nameserver inside it.
@@ -284,6 +302,10 @@ func domainsOf(state *ipnstate.Status, config *tailcfg.DNSConfig) map[string][]n
 		}
 		var servers []netip.AddrPort
 		for _, resolver := range resolvers {
+			// The first ones are the ones a resolver reads.
+			if len(servers) == tunnel.MaxServers {
+				break
+			}
 			addr, ok := resolver.IPPort()
 			if ok && addr.Addr().Is4() && addr.Addr().IsPrivate() || devices.Contains(addr.Addr()) {
 				servers = append(servers, addr)
@@ -300,7 +322,7 @@ func domainsOf(state *ipnstate.Status, config *tailcfg.DNSConfig) map[string][]n
 func clean(name string) string { return strings.ToLower(strings.Trim(name, ".")) }
 
 func (n network) same(other network) bool {
-	if !slices.Equal(n.Routes, other.Routes) || n.Suffix != other.Suffix || len(n.Domains) != len(other.Domains) {
+	if n.Over != other.Over || !slices.Equal(n.Routes, other.Routes) || n.Suffix != other.Suffix || len(n.Domains) != len(other.Domains) {
 		return false
 	}
 	if n.Self.Name != other.Self.Name || !slices.Equal(n.Self.Tags, other.Self.Tags) || !slices.Equal(n.Self.Addresses, other.Self.Addresses) {
@@ -333,6 +355,11 @@ func (t *Tunnel) Dial(ctx context.Context, proto, address string) (net.Conn, err
 func (t *Tunnel) Routes() []netip.Prefix {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	// It may lead anywhere then, so it takes all of it, and being down carries none.
+	if t.net.Over != "" {
+		return []netip.Prefix{netip.PrefixFrom(netip.IPv4Unspecified(), 0)}
+	}
 
 	return slices.Clone(t.net.Routes)
 }
