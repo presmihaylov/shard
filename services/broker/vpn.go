@@ -293,14 +293,14 @@ func (v *VPN) Route(_ context.Context, source netip.Addr, destination netip.Addr
 	return route, v.record(route, decision)
 }
 
-// carriers is every VPN of the sandbox with the address behind it. One without a tunnel holds every private range, so it counts only where no live one does.
+// carriers is every VPN of the sandbox with the address behind it. One without a tunnel, or past a limit, holds every private range, so it counts only where no other does.
 func (v *VPN) carriers(sb models.Sandbox, addr netip.Addr) []string {
 	var live, gone []string
 	for _, name := range sb.VPNs {
 		if !slices.ContainsFunc(v.vpns.tunnels.Routes(name), func(p netip.Prefix) bool { return p.Contains(addr) }) {
 			continue
 		}
-		if v.vpns.tunnels.Tunnel(name) == nil {
+		if t := v.vpns.tunnels.Tunnel(name); t == nil || t.Status().Limit != nil {
 			gone = append(gone, name)
 
 			continue

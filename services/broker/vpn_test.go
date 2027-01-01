@@ -28,6 +28,8 @@ type fakeTunnel struct {
 	down   bool
 	// opens is when it comes up, and zero for a tunnel that is up already.
 	opens time.Time
+	// limit is a tunnel that is down as its network is too large.
+	limit *tunnel.LimitError
 	// silent never answers a lookup.
 	silent bool
 	mu     sync.Mutex
@@ -56,7 +58,7 @@ func (f *fakeTunnel) Exchange(ctx context.Context, _, name string, msg []byte) (
 
 func (f *fakeTunnel) Status() tunnel.Status {
 	if f.down {
-		return tunnel.Status{State: tunnel.Failed, Reason: "no answer"}
+		return tunnel.Status{State: tunnel.Failed, Reason: "no answer", Limit: f.limit}
 	}
 
 	if time.Now().Before(f.opens) {
@@ -422,5 +424,25 @@ func TestLookupsBehindASilentNameserverEndAndAreBounded(t *testing.T) {
 	all.give("a")
 	if !all.take("c") {
 		t.Error("a share given back is not free")
+	}
+}
+
+// A tailnet that grew past a limit is closed whole, which is no reason to cut the sandbox's other VPN.
+func TestAVPNPastALimitTakesNothingFromAHealthyOne(t *testing.T) {
+	_, vpn, tunnels, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one", "two"}}, models.Sandbox{}, "vpn:one", "vpn:two")
+	tunnels["two"].routes = []netip.Prefix{netip.MustParsePrefix("10.60.0.0/24")}
+	open, err := vpn.Route(t.Context(), source, web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnels["two"].routes, tunnels["two"].down, tunnels["two"].limit = network.Private, true, tunnel.TooMany("routes", tunnel.MaxRoutes)
+	if stays, err := vpn.Allowed(t.Context(), open); err != nil || !stays {
+		t.Errorf("the open connection of the healthy VPN is cut: %v", err)
+	}
+	if route, err := vpn.Route(t.Context(), source, web); err != nil || route.VPN != "one" {
+		t.Errorf("a new connection goes to %q, %v", route.VPN, err)
+	}
+	if route, err := vpn.Route(t.Context(), source, netip.MustParseAddrPort("10.60.0.1:443")); err == nil {
+		t.Errorf("what no live VPN carries went to %q", route.VPN)
 	}
 }

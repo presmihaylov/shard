@@ -58,6 +58,16 @@ decoy_down() {
   ip netns del vpndecoy 2>/dev/null || true
 }
 
+# forget_fstab drops the one line that is exactly the daemon's for this root, and keeps the file as it is without one.
+forget_fstab() {
+  local line="$IMAGE_FILE $SHARD_ROOT xfs loop,nofail 0 0" kept
+  grep -qxF -- "$line" /etc/fstab || return 0
+  kept=$(mktemp /etc/fstab.e2e-vpn.XXXXXX)
+  cp -p /etc/fstab "$kept"
+  grep -vxF -- "$line" /etc/fstab >"$kept" || [ $? = 1 ]
+  mv "$kept" /etc/fstab
+}
+
 cleanup() {
   local code=$?
   for box in $BOXES; do s remove --force "$box" >/dev/null 2>&1 || true; done
@@ -68,7 +78,7 @@ cleanup() {
   "$SELF/e2e-vpn-lab.sh" down || true
   # Only after own_root: everything below is what this script made.
   if mountpoint -q "$SHARD_ROOT"; then umount "$SHARD_ROOT" || code=1; fi
-  sed -i "\\|^$IMAGE_FILE $SHARD_ROOT xfs loop,nofail 0 0\$|d" /etc/fstab
+  forget_fstab
   rm -rf --one-file-system "$SHARD_ROOT"
   rm -f "$IMAGE_FILE" "$IMAGE_FILE.part" "$IMAGE_FILE.lock" "$RAN" "$MARKER"
   exit "$code"
