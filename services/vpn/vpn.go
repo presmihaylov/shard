@@ -103,7 +103,9 @@ type record struct {
 	Type models.VPNType `json:"type"`
 	Secret
 	// Device names the directory of a Tailscale device's identity, a new one for each set.
-	Device    string    `json:"device,omitempty"`
+	Device string `json:"device,omitempty"`
+	// Owner groups the VPNs of one customer. A record from before there were owners has none.
+	Owner     string    `json:"owner,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -122,6 +124,7 @@ type Service struct {
 
 	mu      sync.Mutex
 	live    map[string]tunnel.Tunnel
+	owners  map[string]string
 	broken  map[string]error
 	changed func()
 	// coming counts the new VPNs that are not stored yet.
@@ -141,7 +144,7 @@ func New(dir string, subnet netip.Prefix, reserved func(netip.Addr) (bool, error
 		return nil, fmt.Errorf("chmod %s: %w", dir, err)
 	}
 
-	return &Service{dir: dir, subnet: subnet, reserved: reserved, log: logger, live: map[string]tunnel.Tunnel{}, broken: map[string]error{}}, nil
+	return &Service{dir: dir, subnet: subnet, reserved: reserved, log: logger, live: map[string]tunnel.Tunnel{}, owners: map[string]string{}, broken: map[string]error{}}, nil
 }
 
 // Start opens the tunnel of every stored VPN; one that does not open is reported by its status and holds up no other.
@@ -166,7 +169,7 @@ func (s *Service) start(name string) {
 	if err == nil {
 		var t tunnel.Tunnel
 		if t, err = s.open(name, rec); err == nil {
-			s.put(name, t)
+			s.put(name, rec.Owner, t)
 
 			return
 		}
@@ -211,10 +214,11 @@ func (s *Service) Close() error {
 	return errs
 }
 
-func (s *Service) put(name string, t tunnel.Tunnel) {
+func (s *Service) put(name, owner string, t tunnel.Tunnel) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.live[name] = t
+	s.owners[name] = owner
 	delete(s.broken, name)
 }
 
@@ -224,6 +228,43 @@ func (s *Service) Tunnel(name string) tunnel.Tunnel {
 	defer s.mu.Unlock()
 
 	return s.live[name]
+}
+
+// Owner is whose VPN it is, or empty when nobody said. Every lookup asks, so it reads no file.
+func (s *Service) Owner(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.owners[name]
+}
+
+// SetOwner changes whose VPN it is and nothing else: the tunnel stays up, and the time of its last set stays.
+func (s *Service) SetOwner(name, owner string) (models.VPN, error) {
+	if err := ValidName(name); err != nil {
+		return models.VPN{}, &InvalidError{Err: err}
+	}
+	if owner != "" && !ownerShape.MatchString(owner) {
+		return models.VPN{}, &InvalidError{Err: errors.New("the owner is not letters, digits, '.', '_' and '-', at most 64 of them, starting with a letter or a digit")}
+	}
+	// A set that is under way stores the owner it read at its start.
+	defer s.hold(name)()
+	s.write.Lock()
+	defer s.write.Unlock()
+	rec, err := s.read(name)
+	if err != nil {
+		return models.VPN{}, err
+	}
+	if rec.Owner != owner {
+		rec.Owner = owner
+		if err := s.save(name, rec); err != nil {
+			return models.VPN{}, err
+		}
+	}
+	s.mu.Lock()
+	s.owners[name] = owner
+	s.mu.Unlock()
+
+	return rec.public(name), nil
 }
 
 // Routes are the private ranges behind a VPN, less what no tunnel may take. One without a tunnel, as it did not open or
@@ -355,7 +396,7 @@ func (s *Service) Freeze(fn func() error) error {
 	return fn()
 }
 
-// Set stores a VPN and brings its tunnel up, or replaces the one of that name; check runs with what is behind the new one before anything changes.
+// Set stores a VPN and brings its tunnel up, or replaces the one of that name and keeps its owner; check runs with what is behind the new one before anything changes.
 func (s *Service) Set(ctx context.Context, name string, kind models.VPNType, secret Secret, check func(routes []netip.Prefix, domains []string) error) (models.VPN, error) {
 	if err := ValidName(name); err != nil {
 		return models.VPN{}, &InvalidError{Err: err}
@@ -372,7 +413,7 @@ func (s *Service) Set(ctx context.Context, name string, kind models.VPNType, sec
 		}
 		defer release()
 	}
-	rec := record{Type: kind, Secret: secret, UpdatedAt: time.Now().UTC()}
+	rec := record{Type: kind, Secret: secret, Owner: old.Owner, UpdatedAt: time.Now().UTC()}
 	if kind == models.VPNTailscale {
 		rec.Device = fmt.Sprintf("%s.%d", name, rec.UpdatedAt.UnixNano())
 	}
@@ -423,7 +464,7 @@ func (s *Service) commit(name string, rec record, t tunnel.Tunnel, check func(ro
 		return nil, err
 	}
 	before := s.Tunnel(name)
-	s.put(name, t)
+	s.put(name, rec.Owner, t)
 
 	return before, nil
 }
@@ -677,6 +718,7 @@ func (s *Service) drop(name string, check func() error) (record, tunnel.Tunnel, 
 	s.mu.Lock()
 	t := s.live[name]
 	delete(s.live, name)
+	delete(s.owners, name)
 	delete(s.broken, name)
 	s.mu.Unlock()
 
@@ -737,6 +779,9 @@ func (s *Service) path(name string) string { return filepath.Join(s.dir, name+".
 // domainsPath stays after a remove, since a sandbox may still hold the VPN, until a VPN of the name is set again.
 func (s *Service) domainsPath(name string) string { return filepath.Join(s.dir, name+".domains") }
 
+// ownerShape fits an id of whatever calls the API, in either case.
+var ownerShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 // hostnameShape is one label of a DNS name.
 var hostnameShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -752,7 +797,7 @@ func (r record) hostname(name string) string {
 }
 
 func (r record) public(name string) models.VPN {
-	return models.VPN{Name: name, Type: r.Type, UpdatedAt: r.UpdatedAt}
+	return models.VPN{Name: name, Type: r.Type, UpdatedAt: r.UpdatedAt, Owner: r.Owner}
 }
 
 // ValidName refuses a VPN name that is not one plain lowercase word.

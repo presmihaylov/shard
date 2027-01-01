@@ -47,6 +47,14 @@ CONF
   echo $! >>"$LAB/pids"
 }
 
+# silent is a client config whose tunnel works and whose nameserver is an address nobody has, so no lookup is ever answered.
+silent() { # NAME, last number of its address
+  wg genkey >"$LAB/$1.client"
+  ip netns exec vpnlab-one wg set wg0 peer "$(wg pubkey <"$LAB/$1.client")" allowed-ips "10.50.0.$2/32"
+  sed -e "s|^PrivateKey = .*|PrivateKey = $(cat "$LAB/$1.client")|" -e "s|^Address = .*|Address = 10.50.0.$2/32|" \
+    -e 's|^DNS = .*|DNS = 10.50.0.99, corp.internal|' "$LAB/one.conf" >"$LAB/$1.conf"
+}
+
 postgres() {
   local bin
   bin=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1) || return 0
@@ -78,6 +86,7 @@ up)
   umask 077
   company one 2 1
   company two 6 2
+  for n in 1 2 3 4; do silent "dead-$n" "1$n"; done
   umask 022
   postgres
   for name in one two; do

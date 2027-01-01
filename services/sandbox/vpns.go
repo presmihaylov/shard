@@ -27,6 +27,7 @@ type VPNStore interface {
 	Status(name string) tunnel.Status
 	Identity(name string) tunnel.Identity
 	Set(ctx context.Context, name string, kind models.VPNType, secret vpn.Secret, check func(routes []netip.Prefix, domains []string) error) (models.VPN, error)
+	SetOwner(name, owner string) (models.VPN, error)
 	Remove(name string, check func() error) error
 }
 
@@ -36,6 +37,11 @@ type VPNRequest struct {
 	Config   string         `json:"config,omitempty" doc:"The WireGuard config file whole, as wg-quick takes it. Only for wireguard."`
 	AuthKey  string         `json:"auth_key,omitempty" doc:"A Tailscale auth key. It is used once to join and is not kept. Only for tailscale."`
 	Hostname string         `json:"hostname,omitempty" doc:"The name of the device in the tailnet; shard-<name> by default. Only for tailscale."`
+}
+
+// VPNOwnerRequest is the body of a vpn owner PUT.
+type VPNOwnerRequest struct {
+	Owner string `json:"owner" doc:"Whose VPN it is: up to 64 letters, digits, '.', '_' and '-', starting with a letter or a digit. All VPNs of one owner share 32 lookups at once. Replacing the VPN keeps it. Empty takes the owner off, and the VPN counts alone."`
 }
 
 // VPNView is a VPN, how its tunnel does now, and the sandboxes that hold it.
@@ -154,6 +160,11 @@ func (s *Stores) SetVPN(ctx context.Context, name string, req VPNRequest) (VPNVi
 	}
 
 	return view, s.enforceVPN(ctx, view, "is stored, but its sandboxes cannot use it yet")
+}
+
+// SetVPNOwner says whose VPN it is. It reconnects nothing, and a later SetVPN keeps it.
+func (s *Stores) SetVPNOwner(name, owner string) (VPNView, error) {
+	return s.vpnView(s.cfg.VPNs.SetOwner(name, owner))
 }
 
 // vpnNameFree refuses to reuse the name of a VPN removed with --force while a sandbox still holds it, which would get the new one unasked.

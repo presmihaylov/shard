@@ -310,6 +310,7 @@ func commands() []command {
 		}},
 		{name: "vpn", subs: []command{
 			{name: "set", run: App.vpnSet},
+			{name: "owner", run: App.vpnOwner},
 			{name: "list", aliases: []string{"ls"}, run: App.vpnList},
 			{name: "show", run: App.vpnShow},
 			{name: "remove", aliases: []string{"rm"}, run: App.vpnRemove},

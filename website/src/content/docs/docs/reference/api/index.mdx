@@ -167,6 +167,7 @@ The routes that follow a stream, such as an exec attach or a `logs` follow, upgr
 | `GET` | `/v0/vpns` | `secret:*` | [List VPNs, never what they sign in with](/docs/reference/api/vpns/#list-vpns-never-what-they-sign-in-with) |
 | `GET` | `/v0/vpns/{name}` | `secret:*` | [Read a VPN, what is behind it and the sandboxes that hold it](/docs/reference/api/vpns/#read-a-vpn-what-is-behind-it-and-the-sandboxes-that-hold-it) |
 | `PUT` | `/v0/vpns/{name}` | `secret:*` | [Store or replace a VPN and connect it](/docs/reference/api/vpns/#store-or-replace-a-vpn-and-connect-it) |
+| `PUT` | `/v0/vpns/{name}/owner` | `secret:*` | [Say whose VPN it is, without reconnecting it](/docs/reference/api/vpns/#say-whose-vpn-it-is-without-reconnecting-it) |
 | `DELETE` | `/v0/vpns/{name}` | `secret:*` | [Disconnect and remove a VPN](/docs/reference/api/vpns/#disconnect-and-remove-a-vpn) |
 
 **Meta**

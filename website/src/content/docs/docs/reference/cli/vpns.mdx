@@ -28,6 +28,7 @@ shard create --name agent --vpn office --policy office-only alpine
 | Command | Description |
 | --- | --- |
 | [`shard vpn set`](#shard-vpn-set) | store or replace a vpn |
+| [`shard vpn owner`](#shard-vpn-owner) | say whose vpn it is |
 | [`shard vpn list`](#shard-vpn-list) | list vpns |
 | [`shard vpn show`](#shard-vpn-show) | show a vpn's status, identity, routes and sandboxes |
 | [`shard vpn remove`](#shard-vpn-remove) | delete a vpn |
@@ -71,6 +72,39 @@ Reads a WireGuard config or a Tailscale auth key from input.
 Make a WireGuard key for this host alone. Two connections with one key cut each other off. Use a tagged Tailscale auth key. shard deletes the key once the device has joined.
 
 Sandboxes that hold the vpn keep it when you replace it. Their open connections through it end.
+
+### shard vpn owner
+
+Say whose vpn it is.
+
+```text
+shard vpn owner NAME OWNER
+shard vpn owner --clear NAME
+```
+
+**Examples**
+
+```sh
+shard vpn owner office acme
+shard vpn owner --clear office
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | vpn name |
+| `OWNER` | any id of yours; up to 64 letters, digits, `.`, `_` and `-` |
+
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `--clear` | take the owner off |
+
+Use it when one host serves several customers. All vpns of one owner share 32 lookups at once, so one customer's dead nameservers leave room for the others. A vpn without an owner has 32 of its own.
+
+Takes effect at once and ends no connection. The vpn keeps its owner when you replace it.
 
 ### shard vpn list
 

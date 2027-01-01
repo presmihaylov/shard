@@ -717,6 +717,7 @@ class Gate:
         private, public = (base64.b64encode(os.urandom(32)).decode() for _ in range(2))
         config = f"[Interface]\nPrivateKey = {private}\nAddress = 10.50.0.2/32\n[Peer]\nPublicKey = {public}\nAllowedIPs = 10.50.0.0/24\nEndpoint = 192.0.2.1:51820\n"
         self.sweep("PUT", f"/v0/vpns/{name}", {"type": "wireguard", "config": config})
+        self.sweep("PUT", f"/v0/vpns/{name}/owner", {"owner": "gate"})
         self.sweep("PUT", f"{box}/vpns/{name}")
         for path in ("/v0/vpns", f"/v0/vpns/{name}", box):
             self.sweep("GET", path)

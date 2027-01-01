@@ -2340,6 +2340,19 @@
         ],
         "type": "object"
       },
+      "VPNOwnerRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "owner": {
+            "description": "Whose VPN it is: up to 64 letters, digits, '.', '_' and '-', starting with a letter or a digit. All VPNs of one owner share 32 lookups at once. Replacing the VPN keeps it. Empty takes the owner off, and the VPN counts alone.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "type": "object"
+      },
       "VPNRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2382,6 +2395,10 @@
             "$ref": "#/components/schemas/VPNIdentity"
           },
           "name": {
+            "type": "string"
+          },
+          "owner": {
+            "description": "Whose VPN it is, as the caller named it. All VPNs of one owner share one limit of lookups at once.",
             "type": "string"
           },
           "reason": {
@@ -6491,6 +6508,61 @@
           }
         },
         "summary": "Store or replace a VPN and connect it",
+        "tags": [
+          "vpns"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      }
+    },
+    "/v0/vpns/{name}/owner": {
+      "put": {
+        "operationId": "put-vpn-owner",
+        "parameters": [
+          {
+            "description": "The vpn name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The vpn name.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VPNOwnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VPNView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Say whose VPN it is, without reconnecting it",
         "tags": [
           "vpns"
         ],

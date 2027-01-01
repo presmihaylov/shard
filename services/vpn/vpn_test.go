@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -202,6 +203,65 @@ func TestAStoredVPNIsPrivateAndOpensAgainAfterARestart(t *testing.T) {
 	// What its file said is unknown, so no private address leaves another way.
 	if !slices.ContainsFunc(again.Routes("broken"), func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr("10.50.0.1")) }) {
 		t.Errorf("the vpn whose file does not read carries %v", again.Routes("broken"))
+	}
+}
+
+func TestAnOwnerStaysThroughAReplacementAndARestart(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vpns")
+	s := newService(t, dir)
+	config, _ := company(t, "one")
+	if err := set(t, s, "one", config); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Get("one")
+	if err != nil || before.Owner != "" {
+		t.Fatalf("a new vpn is %+v, %v", before, err)
+	}
+	up := s.Tunnel("one")
+	// The time stays: it tells a caller that the VPN signs in with something new.
+	after, err := s.SetOwner("one", "org_01ACME")
+	if err != nil || after.Owner != "org_01ACME" || !after.UpdatedAt.Equal(before.UpdatedAt) || s.Tunnel("one") != up {
+		t.Errorf("with an owner it is %+v, %v, was %+v", after, err, before)
+	}
+	var invalid *vpn.InvalidError
+	for _, owner := range []string{"two words", "-x", "a/b", "line\n", strings.Repeat("a", 65)} {
+		if _, err := s.SetOwner("one", owner); !errors.As(err, &invalid) {
+			t.Errorf("the owner %q got %v", owner, err)
+		}
+	}
+	if _, err := s.SetOwner("two", "org_01ACME"); !errors.Is(err, vpn.ErrNotFound) {
+		t.Errorf("an owner of no vpn got %v", err)
+	}
+	if err := set(t, s, "one", config); err != nil || s.Owner("one") != "org_01ACME" {
+		t.Errorf("replaced, its owner is %q, %v", s.Owner("one"), err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again := newService(t, dir)
+	if err := again.Start(); err != nil || again.Owner("one") != "org_01ACME" {
+		t.Errorf("after a restart its owner is %q, %v", again.Owner("one"), err)
+	}
+	if _, err := again.SetOwner("one", ""); err != nil || again.Owner("one") != "" {
+		t.Errorf("without one its owner is %q, %v", again.Owner("one"), err)
+	}
+}
+
+// v0.1.36 wrote this shape.
+func TestARecordFromBeforeOwnersOpens(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vpns")
+	s := newService(t, dir)
+	config, _ := company(t, "one")
+	quoted, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := `{"type":"wireguard","config":` + string(quoted) + `,"updated_at":"2027-01-01T13:29:21.5Z"}`
+	if err := os.WriteFile(filepath.Join(dir, "one.json"), []byte(blob), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil || s.Tunnel("one") == nil || s.Owner("one") != "" {
+		t.Errorf("the old record opened as %v with the owner %q, %v", s.Tunnel("one"), s.Owner("one"), err)
 	}
 }
 

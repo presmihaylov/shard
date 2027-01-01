@@ -27,7 +27,7 @@ const (
 	maxSourceWaits = 4
 )
 
-// share counts what is at work, for everyone and for each sandbox or VPN.
+// share counts what is at work, for everyone and for each sandbox, VPN or owner.
 type share struct {
 	most, each int
 
@@ -63,6 +63,7 @@ type Tunnels interface {
 	Tunnel(name string) tunnel.Tunnel
 	Routes(name string) []netip.Prefix
 	Domains(name string) []string
+	Owner(name string) string
 }
 
 // VPNs is the live VPNs, and the names each one's own nameserver gave each sandbox.
@@ -70,8 +71,9 @@ type VPNs struct {
 	tunnels Tunnels
 	names   *network.Names
 	lookups *share
-	// behind is the same lookups by VPN.
+	// behind and owned are the same lookups by VPN and by owner.
 	behind *share
+	owned  *share
 	waits  *share
 }
 
@@ -81,6 +83,7 @@ func NewVPNs(tunnels Tunnels) *VPNs {
 		names:   &network.Names{},
 		lookups: &share{most: tunnel.MaxLookups, each: tunnel.MaxSourceLookups, of: map[string]int{}},
 		behind:  &share{most: tunnel.MaxLookups, each: tunnel.MaxVPNLookups, of: map[string]int{}},
+		owned:   &share{most: tunnel.MaxLookups, each: tunnel.MaxOwnerLookups, of: map[string]int{}},
 		waits:   &share{most: maxWaits, each: maxSourceWaits, of: map[string]int{}},
 	}
 }
@@ -145,6 +148,13 @@ func (b *behindVPN) Exchange(ctx context.Context, proto string, msg []byte) ([]b
 		return nil, fmt.Errorf("vpn %s: too many lookups at once from all its sandboxes", b.vpn)
 	}
 	defer b.vpns.behind.give(b.vpn)
+	// One name for both ends of the count, as the owner can change meanwhile.
+	if customer := b.vpns.tunnels.Owner(b.vpn); customer != "" {
+		if !b.vpns.owned.take(customer) {
+			return nil, fmt.Errorf("vpn %s: too many lookups at once from all the vpns of its owner", b.vpn)
+		}
+		defer b.vpns.owned.give(customer)
+	}
 	ctx, cancel := context.WithTimeout(ctx, tunnel.LookupTimeout)
 	defer cancel()
 	if err := b.vpns.ready(ctx, b.owner, b, b.still); err != nil {
