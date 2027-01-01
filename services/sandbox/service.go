@@ -117,6 +117,7 @@ type Config struct {
 	SSHKeys SSHKeys
 	// SSHCA is what a sandbox with an ssh key trusts the ssh proxy by.
 	SSHCA func() (*sshproxy.CA, error)
+	VPNs  VPNs
 	// PullTimeout bounds one pull; zero is no bound.
 	PullTimeout time.Duration
 	// SnapshotBudget bounds the host bytes all snapshots take together; zero takes DefaultSnapshotBudget.
@@ -217,6 +218,8 @@ type CreateRequest struct {
 	SecretEnv map[string]string `json:"secret_env,omitempty" doc:"The variable a secret's placeholder goes in, by secret name, when it is not the secret's name. Each key is in secrets, and no two secrets share a variable."`
 	// SandboxSecrets are secrets the sandbox owns: their values are set here, never in the host store, and go with the sandbox.
 	SandboxSecrets []SandboxSecretSpec `json:"sandbox_secrets,omitempty" maxItems:"256" doc:"Secrets the sandbox owns, each with its value, destinations, placeholder and variable. Another sandbox may use the same name and placeholder. A snapshot holds none, and a fork gets a copy."`
+	// VPNs are the stored VPNs the sandbox may use.
+	VPNs []string `json:"vpns,omitempty" doc:"The names of stored VPNs the sandbox may use. Its policy must still allow each address behind them."`
 	// SSHKeys are the stored keys the ssh proxy signs with for the sandbox.
 	SSHKeys []string `json:"ssh_keys,omitempty" doc:"The names of stored ssh keys the sandbox logs in with. The sandbox never gets the private key."`
 	// Policy is what the host enforces for the sandbox.
@@ -642,6 +645,9 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 	if err := s.checkSSHKeys(cmp.Or(req.Name, "the new one"), req.SSHKeys); err != nil {
 		return models.Sandbox{}, err
 	}
+	if err := s.checkVPNs(cmp.Or(req.Name, "the new one"), req.VPNs); err != nil {
+		return models.Sandbox{}, err
+	}
 	if req.Policy != "" {
 		if _, err := s.cfg.Policies.Get(req.Policy); err != nil {
 			return models.Sandbox{}, policyRefused(req.Policy, err)
@@ -699,6 +705,7 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 			// The values go in at Complete, which holds the request; the record names the secrets only.
 			SandboxSecrets: ownedNames(req.SandboxSecrets),
 			SSHKeys:        req.SSHKeys,
+			VPNs:           req.VPNs,
 			ProxyCA:        trusts,
 			Policy:         req.Policy,
 			Ports:          byHostPort(req.Ports),
@@ -710,7 +717,10 @@ func (s *Service) Prepare(ctx context.Context, req CreateRequest) (models.Sandbo
 
 		return err
 	}
-	err = s.frozenFor(req.Secrets, func() error { return s.frozenSSHKeys(cmp.Or(req.Name, "the new one"), req.SSHKeys, record) })
+	named := cmp.Or(req.Name, "the new one")
+	err = s.frozenFor(req.Secrets, func() error {
+		return s.frozenSSHKeys(named, req.SSHKeys, func() error { return s.frozenVPNs(named, req.VPNs, record) })
+	})
 	if err != nil {
 		// The record or the name failed after the admission, so nothing will ever write that disk.
 		if reserved != "" {

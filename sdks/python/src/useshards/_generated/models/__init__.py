@@ -99,6 +99,13 @@ from .ssh_server_request import SSHServerRequest
 from .stop_request import StopRequest
 from .terminal_size import TerminalSize
 from .version_response import VersionResponse
+from .vpn_identity import VPNIdentity
+from .vpn_request import VPNRequest
+from .vpn_request_type import VPNRequestType
+from .vpn_view import VPNView
+from .vpn_view_status import VPNViewStatus
+from .vpn_view_type import VPNViewType
+from .vpns_response import VpnsResponse
 
 __all__ = (
     "Capabilities",
@@ -200,4 +207,11 @@ __all__ = (
     "StopRequest",
     "TerminalSize",
     "VersionResponse",
+    "VPNIdentity",
+    "VPNRequest",
+    "VPNRequestType",
+    "VpnsResponse",
+    "VPNView",
+    "VPNViewStatus",
+    "VPNViewType",
 )

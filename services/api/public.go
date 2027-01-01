@@ -30,6 +30,7 @@ type Sandbox struct {
 	Processes        []models.Process     `json:"processes,omitempty"`
 	Secrets          []string             `json:"secrets,omitempty"`
 	SSHKeys          []string             `json:"ssh_keys,omitempty" doc:"The ssh keys the sandbox logs in with, by name."`
+	VPNs             []string             `json:"vpns,omitempty" doc:"The VPNs the sandbox may use, by name."`
 	SecretEnv        map[string]string    `json:"secret_env,omitempty" doc:"The variable a granted secret's placeholder is in, by secret name, when it is not the secret's name; an empty one is a grant that set no variable."`
 	SandboxSecrets   []string             `json:"sandbox_secrets,omitempty" doc:"The secrets the sandbox owns, by name; GET /v0/sandboxes/{id}/secrets has their placeholders and destinations."`
 	Policy           string               `json:"policy,omitempty"`
@@ -110,6 +111,7 @@ func PublicSandbox(sb models.Sandbox) Sandbox {
 		Processes:        sb.Processes,
 		Secrets:          sb.Secrets,
 		SSHKeys:          sb.SSHKeys,
+		VPNs:             sb.VPNs,
 		SecretEnv:        sb.SecretEnv,
 		SandboxSecrets:   sb.SandboxSecrets,
 		Policy:           sb.Policy,

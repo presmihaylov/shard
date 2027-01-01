@@ -59,6 +59,7 @@ type StoresConfig struct {
 	Compiler Compiler
 	Secrets  SecretStore
 	SSHKeys  SSHKeyStore
+	VPNs     VPNStore
 	Reach    Reach
 	Images   ImageStore
 	// Snapshots hold their image as a record does, since a create from one never pulls.

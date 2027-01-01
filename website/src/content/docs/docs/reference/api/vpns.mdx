@@ -1,0 +1,123 @@
+---
+title: VPNs
+description: The routes that store WireGuard and Tailscale connections and read their status, and never answer a config or a key.
+sidebar:
+  order: 9
+---
+
+{/* make openapi writes this part from the routes. Edit the routes, not this part. */}
+
+Each route answers an error with the [Error](/docs/reference/api/#error) body, unless its responses say otherwise.
+
+## List VPNs, never what they sign in with
+
+`GET /v0/vpns` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `limit` | query | integer (int64) | no | The most items on a page; absent returns the whole list. At least 1. |
+| `cursor` | query | string | no | The next value of the previous page; this page starts after it. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [VpnsResponse](#vpnsresponse) as `application/json` |
+
+## Read a VPN, what is behind it and the sandboxes that hold it
+
+`GET /v0/vpns/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The vpn name. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [VPNView](#vpnview) as `application/json` |
+
+## Store or replace a VPN and connect it
+
+`PUT /v0/vpns/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The vpn name. |
+
+**Request body**
+
+[VPNRequest](#vpnrequest) as `application/json`, required.
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [VPNView](#vpnview) as `application/json` |
+
+## Disconnect and remove a VPN
+
+`DELETE /v0/vpns/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `name` | path | string | yes | The vpn name. |
+| `force` | query | boolean | no | Remove the vpn even when a sandbox still holds it, and end the connections open through it. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 204 | none |
+
+## Objects
+
+### VPNIdentity
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | array of string | yes |  |
+| `device_name` | string | no | The name in the tailnet. Only for tailscale. |
+| `tags` | array of string | no | The tags of the device. Only for tailscale. |
+
+### VPNRequest
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `auth_key` | string | no | A Tailscale auth key. It is used once to join and is not kept. Only for tailscale. |
+| `config` | string | no | The WireGuard config file whole, as wg-quick takes it. Only for wireguard. |
+| `hostname` | string | no | The name of the device in the tailnet; shard-\<name\> by default. Only for tailscale. |
+| `type` | string | yes | How the VPN connects. One of `wireguard`, `tailscale`. |
+
+### VPNView
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `domains` | array of string | yes |  |
+| `identity` | [VPNIdentity](#vpnidentity) | yes |  |
+| `name` | string | yes |  |
+| `reason` | string | no | Why the VPN is not connected, or what it warns of. |
+| `routes` | array of string | yes |  |
+| `sandboxes` | array of string | yes |  |
+| `status` | string | yes | One of `connected`, `connecting`, `failed`. |
+| `type` | string | yes | One of `wireguard`, `tailscale`. |
+| `updated_at` | string (date-time) | yes |  |
+
+### VpnsResponse
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `next` | string or null | yes |
+| `vpns` | array of [VPNView](#vpnview) | yes |
+| `warnings` | array of string | no |
+
+{/* make openapi writes everything above this line. Write by hand below it. */}

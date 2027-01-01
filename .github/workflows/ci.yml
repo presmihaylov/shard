@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The tag every shard binary is built with; see TAGS in the Makefile.
+  GOFLAGS: -tags=ts_omit_debug,ts_omit_peerapiserver
   GOLANGCI_LINT_VERSION: v2.14.0
   GOVULNCHECK_VERSION: v1.11.0
   UV_VERSION: 0.5.9
@@ -39,7 +41,7 @@ jobs:
 
       # A file behind the integration tag exists only under it, so the plain vet never sees one break.
       - name: vet the integration tests
-        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go vet -tags integration ./...
+        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go vet -tags integration,ts_omit_debug,ts_omit_peerapiserver ./...
 
       # A firecracker snapshot shares blocks or is refused, and the runner's ext4 shares none: the tests get an xfs root.
       - name: reflink root for the snapshot tests

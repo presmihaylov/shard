@@ -1,6 +1,7 @@
 package network
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/netstack"
 	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/pkg/sshproxy"
+	"github.com/presmihaylov/shard/pkg/tunnel"
 )
 
 // EgressSource says what every fronted sandbox compiles to; nil is no policy and no secret anywhere. A *HeldChains error comes with every chain.
@@ -90,6 +92,8 @@ type Chain struct {
 	SSH []SSHTarget
 	// SSHOnly is a sandbox with a key and neither a policy nor a secret, so its web ports go straight out.
 	SSHOnly bool
+	// VPN is the ranges behind the sandbox's VPNs: TCP there goes to the tunnel's forwarder, and nothing else of it leaves.
+	VPN []netip.Prefix
 }
 
 // SSHTarget is one server's address and port: the name a sandbox resolves, or an address when Host is empty.
@@ -160,9 +164,13 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 	fmt.Fprintf(&b, "\tchain postrouting {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n")
 	fmt.Fprintf(&b, "\t\tip saddr %s oifname != %q masquerade\n\t}\n\n", s.cfg.Subnet, s.cfg.Bridge)
 
+	vpnPort := s.vpnPort.Load()
 	// A fronted sandbox's web ports land on the proxy, which is the one thing on the host a sandbox may reach.
 	fmt.Fprintf(&b, "\tchain prerouting {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
 	for _, chain := range chains {
+		if len(chain.VPN) != 0 {
+			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s ip daddr != %s ip daddr { %s } meta l4proto tcp dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.cfg.Subnet, prefixList(chain.VPN), s.gateway, cmp.Or(vpnPort, tunnel.Port))
+		}
 		s.writeSSHRedirects(&b, chain)
 		if chain.web() {
 			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s tcp dport 80 dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.gateway, proxy.PlainPort)
@@ -186,6 +194,10 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 		if len(chain.SSH) != 0 {
 			s.writeProxied(&b, chain, strconv.Itoa(sshproxy.Port), sshproxy.MaxSourceConns)
 		}
+		// Without it the turned connections are dropped, which is right while nothing listens for them.
+		if len(chain.VPN) != 0 && vpnPort != 0 {
+			s.writeProxied(&b, chain, strconv.Itoa(int(vpnPort)), tunnel.MaxSourceConns)
+		}
 	}
 	// Every sandbox may ask the resolver, so one whose policy was detached keeps resolving; the resolver judges by source.
 	fmt.Fprintf(&b, "\t\tiifname %q ip daddr %s udp dport %d accept\n", s.cfg.Bridge, s.gateway, dns.Port)
@@ -207,6 +219,12 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 	// Every match below is v4 only, so a v6 packet would fall out of this chain and be forwarded.
 	fmt.Fprintf(&b, "\t\tmeta nfproto ipv6 %s\n", logStatement(RuleIPv6))
 	fmt.Fprintf(&b, "\t\tmeta nfproto ipv6 drop\n")
+	// A range the host opened may hold one behind a VPN, and what is meant for the VPN never leaves by the host.
+	for _, chain := range chains {
+		if len(chain.VPN) != 0 {
+			fmt.Fprintf(&b, "\t\tip saddr %[1]s ip daddr { %[2]s } %[3]s\n\t\tip saddr %[1]s ip daddr { %[2]s } drop\n", chain.Address, prefixList(chain.VPN), logStatement(RulePrivate))
+		}
+	}
 	s.writePrivateJumps(&b, chains)
 	// Each sandbox logs under its own limit, so one probing the floor never silences another's records (SHARD-628).
 	for _, address := range leases {
@@ -415,6 +433,8 @@ const (
 	RuleRefused = "refused"
 	// RuleCertificate is the proxy's second record of an allowed request it never sent, because the upstream failed the certificate check.
 	RuleCertificate = "certificate"
+	// RuleTunnel is a connection the policy allows whose VPN is down or could not reach the far side.
+	RuleTunnel = "tunnel"
 	// RuleStack is a VM host's drop: the frames end in the daemon, so nothing a policy allows leaves except through the proxy.
 	RuleStack = "stack"
 	// RuleUnapplied is the judge's drop before the first apply, and RuleLimit a new flow or proxy connection past the sandbox's share.

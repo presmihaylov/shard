@@ -69,7 +69,17 @@ type Ruling struct {
 	Explained bool
 	// Asker is who the Director judged the question for, which the Observer is told so an address that changes hands mid-lookup is caught.
 	Asker string
+	// Upstream answers an allowed question in place of the configured ones, with no fallback to them; nil asks those.
+	Upstream Upstream
 }
+
+// Upstream answers one DNS message, over udp or tcp as the guest asked.
+type Upstream interface {
+	Exchange(ctx context.Context, proto string, msg []byte) ([]byte, error)
+}
+
+// Dial opens the connection one question goes out on.
+type Dial func(ctx context.Context, proto, address string) (net.Conn, error)
 
 // Answer is one IPv4 address an upstream answered a question with, and how long the answer holds.
 type Answer struct {
@@ -79,7 +89,7 @@ type Answer struct {
 
 // Observer hears the addresses of each answer before the guest does, so whatever keys on them is ready when the guest connects.
 type Observer interface {
-	Answered(ctx context.Context, asker string, q Question, answers []Answer) error
+	Answered(ctx context.Context, ruling Ruling, q Question, answers []Answer) error
 }
 
 // Config is what a Server is built from.
@@ -381,7 +391,7 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 		return refuse(header, q, question.Name, ruling.Explained)
 	}
 
-	answer, err := s.forward(ctx, proto, msg, header.ID)
+	answer, err := s.forward(ctx, ruling.Upstream, proto, msg)
 	if err != nil {
 		return servfail(header, &q, fmt.Errorf("forward a question: %w", err))
 	}
@@ -394,7 +404,7 @@ func (s *Server) answer(ctx context.Context, source netip.Addr, msg []byte, prot
 	if err != nil {
 		return servfail(header, &q, fmt.Errorf("read the answer's addresses: %w", err))
 	}
-	if err := s.cfg.Observer.Answered(ctx, ruling.Asker, question, addrs); err != nil {
+	if err := s.cfg.Observer.Answered(ctx, ruling, question, addrs); err != nil {
 		return servfail(header, &q, fmt.Errorf("keep the answer: %w", err))
 	}
 
@@ -471,45 +481,57 @@ func servfail(header dnsmessage.Header, q *dnsmessage.Question, fault error) ([]
 	return out, errors.Join(fault, err)
 }
 
-// forward sends the question to the first upstream that answers, over the protocol it came in on.
-func (s *Server) forward(ctx context.Context, proto string, msg []byte, id uint16) ([]byte, error) {
+// forward sends the question to the ruling's own upstream, or to the configured ones, over the protocol it came in on.
+func (s *Server) forward(ctx context.Context, upstream Upstream, proto string, msg []byte) ([]byte, error) {
+	if upstream != nil {
+		return upstream.Exchange(ctx, proto, msg)
+	}
+
+	return exchangeFirst(ctx, (&net.Dialer{}).DialContext, s.cfg.Upstreams, proto, msg, s.timeout)
+}
+
+// Exchange asks the upstreams in turn over dial, and answers with the first answer to the question.
+func Exchange(ctx context.Context, dial Dial, upstreams []netip.AddrPort, proto string, msg []byte) ([]byte, error) {
+	return exchangeFirst(ctx, dial, upstreams, proto, msg, upstreamTimeout)
+}
+
+func exchangeFirst(ctx context.Context, dial Dial, upstreams []netip.AddrPort, proto string, msg []byte, timeout time.Duration) ([]byte, error) {
 	var errs []error
-	for _, upstream := range s.cfg.Upstreams {
-		answer, err := exchange(ctx, proto, upstream, msg, s.timeout)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", upstream, err))
-
-			continue
+	for _, upstream := range upstreams {
+		answer, err := exchange(ctx, dial, proto, upstream, msg, timeout)
+		if err == nil {
+			err = answers(answer, msg)
 		}
-
-		var p dnsmessage.Parser
-		header, err := p.Start(answer)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: parse the answer: %w", upstream, err))
-
-			continue
+		if err == nil {
+			return answer, nil
 		}
-		if !header.Response || header.ID != id {
-			errs = append(errs, fmt.Errorf("%s: the answer is not to the question sent", upstream))
-
-			continue
-		}
-
-		return answer, nil
+		errs = append(errs, fmt.Errorf("%s: %w", upstream, err))
 	}
 
 	return nil, fmt.Errorf("no upstream answered: %w", errors.Join(errs...))
 }
 
+// answers says whether a message is the answer to the question sent.
+func answers(answer, question []byte) error {
+	var p dnsmessage.Parser
+	header, err := p.Start(answer)
+	if err != nil {
+		return fmt.Errorf("parse the answer: %w", err)
+	}
+	if !header.Response || !slices.Equal(answer[:2], question[:2]) {
+		return errors.New("the answer is not to the question sent")
+	}
+
+	return nil
+}
+
 // exchange sends one message and reads one answer over a connection of its own, so answers never cross.
-func exchange(ctx context.Context, proto string, upstream netip.AddrPort, msg []byte, timeout time.Duration) (answer []byte, err error) {
+func exchange(ctx context.Context, dial Dial, proto string, upstream netip.AddrPort, msg []byte, timeout time.Duration) (answer []byte, err error) {
 	// A packet this upstream drops spends its own budget, never the next upstream's (SHARD-785).
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var dialer net.Dialer
-
-	conn, err := dialer.DialContext(ctx, proto, upstream.String())
+	conn, err := dial(ctx, proto, upstream.String())
 	if err != nil {
 		return nil, err
 	}

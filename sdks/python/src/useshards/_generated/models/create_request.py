@@ -33,6 +33,7 @@ class CreateRequest:
     ssh_keys: list[str] | Unset = UNSET
     stop_grace_seconds: int | Unset = UNSET
     user: str | Unset = UNSET
+    vpns: list[str] | Unset = UNSET
     workdir: str | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -89,6 +90,10 @@ class CreateRequest:
 
         user = self.user
 
+        vpns: list[str] | Unset = UNSET
+        if not isinstance(self.vpns, Unset):
+            vpns = self.vpns
+
         workdir = self.workdir
 
         field_dict: dict[str, Any] = {}
@@ -120,6 +125,8 @@ class CreateRequest:
             field_dict["stop_grace_seconds"] = stop_grace_seconds
         if user is not UNSET:
             field_dict["user"] = user
+        if vpns is not UNSET:
+            field_dict["vpns"] = vpns
         if workdir is not UNSET:
             field_dict["workdir"] = workdir
 
@@ -187,6 +194,8 @@ class CreateRequest:
 
         user = d.pop("user", UNSET)
 
+        vpns = cast(list[str], d.pop("vpns", UNSET))
+
         workdir = d.pop("workdir", UNSET)
 
         create_request = cls(
@@ -203,6 +212,7 @@ class CreateRequest:
             ssh_keys=ssh_keys,
             stop_grace_seconds=stop_grace_seconds,
             user=user,
+            vpns=vpns,
             workdir=workdir,
         )
 

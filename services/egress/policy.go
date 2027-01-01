@@ -258,6 +258,8 @@ func validDestination(rule models.Rule) error {
 		}
 
 		return nil
+	case models.DestinationVPN:
+		return validVPNRule(rule)
 	case models.DestinationDomain, models.DestinationDomainSuffix:
 		if err := validHostValue(dest); err != nil {
 			return err
@@ -277,7 +279,7 @@ func validDestination(rule models.Rule) error {
 		return nil
 	}
 
-	return fmt.Errorf("the destination kind %q is not cidr, domain or group", dest.Kind)
+	return fmt.Errorf("the destination kind %q is not cidr, domain, group or vpn", dest.Kind)
 }
 
 // parseCIDR takes a prefix or a bare address, and refuses IPv6, which the sandbox network does not carry.
@@ -301,6 +303,9 @@ func parseCIDR(value string) (netip.Prefix, error) {
 // a comma list of numbers and ranges, so "api.example.com", "10.0.0.0/8 tcp:22,8000-8100" or "any".
 func ParseRule(action models.Action, text string) (models.Rule, error) {
 	fields := strings.Fields(text)
+	if len(fields) != 0 && strings.HasPrefix(fields[0], vpnPrefix) {
+		return parseVPNRule(action, text, fields)
+	}
 	if len(fields) == 0 || len(fields) > 2 {
 		return models.Rule{}, fmt.Errorf("%q is not <destination> [tcp|udp[:<ports>]]", text)
 	}

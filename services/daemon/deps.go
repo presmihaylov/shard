@@ -42,6 +42,7 @@ import (
 	"github.com/presmihaylov/shard/services/sandboxstate"
 	"github.com/presmihaylov/shard/services/secret"
 	"github.com/presmihaylov/shard/services/sshkey"
+	"github.com/presmihaylov/shard/services/vpn"
 )
 
 // deps is every layer the daemon drives. Each one is built on the first ask and kept, so a daemon on
@@ -73,6 +74,8 @@ type deps struct {
 	proxyRechecks map[string]func(context.Context)
 	sshKeySvc     *sshkey.Store
 	sshCAMu       sync.Mutex
+	vpnSvc        *vpn.Service
+	vpnNamesSvc   *broker.VPNs
 
 	unreadableLogSvc *sandboxstate.UnreadableLog
 	// states is the supervisor's live task registry, set once before the tasks run, so GET /v0/daemon reports it.
@@ -382,7 +385,7 @@ func (d *deps) stackLocked() (*netstack.Stack, error) {
 		Address:    gateway,
 		Redirects:  map[uint16]uint16{80: proxy.PlainPort, 443: proxy.TLSPort},
 		Redirected: addresses.Fronted,
-		Captured:   addresses.SSH,
+		Captured:   addresses.Captured,
 		Drops:      drops.report,
 		Overflow:   drops.overflow,
 		Judge:      addresses.Judge,
@@ -778,7 +781,12 @@ func (d *deps) egressLocked() (*egress.Service, error) {
 		return nil, err
 	}
 
-	return egress.New(policies, repo, gateway, d.resolvers(), nil).WithFloor(d.floor).WithSSHKeys(keys), nil
+	vpns, err := d.vpnsLocked()
+	if err != nil {
+		return nil, err
+	}
+
+	return egress.New(policies, repo, gateway, d.resolvers(), nil).WithFloor(d.floor).WithSSHKeys(keys).WithVPNs(vpns), nil
 }
 
 // egressLog is the decision log every fronted sandbox gets one file of, under its own state directory.
@@ -866,6 +874,10 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	vpns, err := d.vpnsLocked()
+	if err != nil {
+		return nil, err
+	}
 
 	policies, err := d.policiesLocked()
 	if err != nil {
@@ -911,6 +923,7 @@ func (d *deps) lifecycle() (*sandbox.Service, error) {
 		ProxyCA:        d.proxyCA,
 		SSHKeys:        keys,
 		SSHCA:          d.sshCA,
+		VPNs:           vpns,
 		PullTimeout:    d.cfg.PullTimeout,
 		SnapshotBudget: d.cfg.SnapshotBudget,
 		HostMemoryMiB:  hostMemory >> 20,
@@ -955,6 +968,10 @@ func (d *deps) stores() (*sandbox.Stores, error) {
 	if err != nil {
 		return nil, err
 	}
+	vpns, err := d.vpnsLocked()
+	if err != nil {
+		return nil, err
+	}
 
 	compiler, err := d.egressLocked()
 	if err != nil {
@@ -972,6 +989,7 @@ func (d *deps) stores() (*sandbox.Stores, error) {
 		Compiler:  compiler,
 		Secrets:   secrets,
 		SSHKeys:   keys,
+		VPNs:      vpns,
 		Reach:     compiler,
 		Images:    images,
 		Snapshots: snaps,

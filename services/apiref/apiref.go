@@ -33,13 +33,14 @@ type page struct {
 // pages are the sidebar entries in order, so a page's position is its sidebar order and an object lives on the first page that uses it.
 var pages = []page{
 	{"index.mdx", "Overview", "The shard REST API, with how to reach it, its tokens, every route and the error body.", ""},
-	{"sandboxes.mdx", "Sandboxes", "The routes that create and manage sandboxes, read their egress decisions, manage their secrets and ssh keys and attach policies.", "sandboxes"},
+	{"sandboxes.mdx", "Sandboxes", "The routes that create and manage sandboxes, read their egress decisions, manage their secrets, ssh keys and vpns and attach policies.", "sandboxes"},
 	{"files.mdx", "Files", "The routes that copy files and directories into and out of a running sandbox.", "files"},
 	{"exec.mdx", "Exec", "The routes that run a command in a running sandbox, attach to it, signal it and resize its terminal.", "exec"},
 	{"snapshots.mdx", "Snapshots", "The routes that save a stopped sandbox's files as a snapshot and manage snapshots.", "snapshots"},
 	{"policies.mdx", "Policies", "The routes that store the network policies a sandbox can attach.", "policies"},
 	{"secrets.mdx", "Secrets", "The routes that store secrets and their destinations, and never answer a value.", "secrets"},
 	{"ssh-keys.mdx", "SSH keys", "The routes that store ssh keys and the servers each one logs in to, and never answer a private key.", "ssh keys"},
+	{"vpns.mdx", "VPNs", "The routes that store WireGuard and Tailscale connections and read their status, and never answer a config or a key.", "vpns"},
 	{"meta.mdx", "Meta", "The routes that read the daemon version, the verbs its provider supports and the scopes a token can carry.", "meta"},
 	{"processes.mdx", "Processes", "The routes that run named processes in a running sandbox, list and kill them, read their output and attach to them.", "processes"},
 	{"ports.mdx", "Ports", "The routes that forward a host port to a port inside a sandbox, list the forwards and remove them.", "ports"},

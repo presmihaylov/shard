@@ -16,11 +16,14 @@ T = TypeVar("T", bound="Destination")
 class Destination:
     kind: DestinationKind
     value: str
+    target: str | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         kind = self.kind.value
 
         value = self.value
+
+        target = self.target
 
         field_dict: dict[str, Any] = {}
 
@@ -30,6 +33,8 @@ class Destination:
                 "value": value,
             }
         )
+        if target is not UNSET:
+            field_dict["target"] = target
 
         return field_dict
 
@@ -40,9 +45,12 @@ class Destination:
 
         value = d.pop("value")
 
+        target = d.pop("target", UNSET)
+
         destination = cls(
             kind=kind,
             value=value,
+            target=target,
         )
 
         return destination

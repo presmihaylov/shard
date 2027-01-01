@@ -429,7 +429,7 @@ func TestALinkAtItsFlowLimitDropsTheNextFlow(t *testing.T) {
 // A flow the listener takes spends the guest's share like a forwarded one: past it the listener drops it as limit, and a close gives the place back (SHARD-350).
 func TestAListenerFlowPastTheGuestsShareIsDroppedAsLimit(t *testing.T) {
 	target, _ := echoTCP(t)
-	host, drops, accepted := redirecting(t, func(netip.Addr) bool { return true }, func() Verdict { return allowed }, target)
+	host, drops, accepted := redirecting(t, func(Flow) bool { return true }, func() Verdict { return allowed }, target)
 	guest := attach(t, host, guestA)
 	link := host.linkOf(guestA)
 	https := netip.AddrPortFrom(remote.Addr(), 443)
@@ -489,7 +489,7 @@ func counted(host *Stack, link *Link) int {
 }
 
 // redirecting builds a host stack that redirects 443 onto a listener for the guests redirected names, and dials every allowed flow to target.
-func redirecting(t *testing.T, redirected func(netip.Addr) bool, verdict func() Verdict, target string) (*Stack, chan Drop, chan net.Conn) {
+func redirecting(t *testing.T, redirected func(Flow) bool, verdict func() Verdict, target string) (*Stack, chan Drop, chan net.Conn) {
 	t.Helper()
 
 	drops := make(chan Drop, 16)
@@ -534,7 +534,7 @@ func redirecting(t *testing.T, redirected func(netip.Addr) bool, verdict func() 
 func TestAGuestTheStackDoesNotRedirectReachesTheRedirectedPortDirectly(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer upstream.Close()
-	host, drops, accepted := redirecting(t, func(g netip.Addr) bool { return g == guestB }, func() Verdict { return allowed }, upstream.Listener.Addr().String())
+	host, drops, accepted := redirecting(t, func(f Flow) bool { return f.Guest == guestB }, func() Verdict { return allowed }, upstream.Listener.Addr().String())
 	plain := attach(t, host, guestA)
 	fronted := attach(t, host, guestB)
 	https := netip.AddrPortFrom(remote.Addr(), 443)
@@ -597,7 +597,7 @@ func TestAGuestTheStackDoesNotRedirectReachesTheRedirectedPortDirectly(t *testin
 
 // A guest may use one source port for two addresses. The redirect makes both one tuple, so the stack takes another port for the second and must still take its SYN.
 func TestARedirectedGuestReusesASourcePortForAnotherAddress(t *testing.T) {
-	host, _, accepted := redirecting(t, func(netip.Addr) bool { return true }, func() Verdict { return allowed }, "")
+	host, _, accepted := redirecting(t, func(Flow) bool { return true }, func() Verdict { return allowed }, "")
 	guest := attach(t, host, guestA)
 	const port = 40443
 
@@ -637,7 +637,7 @@ func TestARedirectedGuestReusesASourcePortForAnotherAddress(t *testing.T) {
 func TestARefusedSYNTakesTheRedirectOnceItsGuestIsRedirected(t *testing.T) {
 	target, taken := echoTCP(t)
 	var redirected atomic.Bool
-	host, drops, accepted := redirecting(t, func(netip.Addr) bool { return redirected.Load() }, func() Verdict { return denied }, target)
+	host, drops, accepted := redirecting(t, func(Flow) bool { return redirected.Load() }, func() Verdict { return denied }, target)
 	guest := attach(t, host, guestA)
 
 	dialed := make(chan error, 1)
@@ -689,7 +689,7 @@ func TestAStaleRedirectOfAGuestNoLongerRedirectedIsDropped(t *testing.T) {
 	target, _ := echoTCP(t)
 	var fronted atomic.Bool
 	fronted.Store(true)
-	host, drops, accepted := redirecting(t, func(netip.Addr) bool { return fronted.Load() }, func() Verdict { return allowed }, target)
+	host, drops, accepted := redirecting(t, func(Flow) bool { return fronted.Load() }, func() Verdict { return allowed }, target)
 	https := netip.AddrPortFrom(remote.Addr(), 443)
 	const port = 40443
 

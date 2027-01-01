@@ -46,6 +46,7 @@ class Sandbox:
     started_at: datetime.datetime | Unset = UNSET
     stop_grace_seconds: int | Unset = UNSET
     stopped_reason: str | Unset = UNSET
+    vpns: list[str] | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.oom import OOM  # noqa: PLC0415
@@ -122,6 +123,10 @@ class Sandbox:
 
         stopped_reason = self.stopped_reason
 
+        vpns: list[str] | Unset = UNSET
+        if not isinstance(self.vpns, Unset):
+            vpns = self.vpns
+
         field_dict: dict[str, Any] = {}
 
         field_dict.update(
@@ -168,6 +173,8 @@ class Sandbox:
             field_dict["stop_grace_seconds"] = stop_grace_seconds
         if stopped_reason is not UNSET:
             field_dict["stopped_reason"] = stopped_reason
+        if vpns is not UNSET:
+            field_dict["vpns"] = vpns
 
         return field_dict
 
@@ -255,6 +262,8 @@ class Sandbox:
 
         stopped_reason = d.pop("stopped_reason", UNSET)
 
+        vpns = cast(list[str], d.pop("vpns", UNSET))
+
         sandbox = cls(
             created_at=created_at,
             id=id,
@@ -279,6 +288,7 @@ class Sandbox:
             started_at=started_at,
             stop_grace_seconds=stop_grace_seconds,
             stopped_reason=stopped_reason,
+            vpns=vpns,
         )
 
         return sandbox

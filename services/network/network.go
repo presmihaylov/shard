@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/conntrack"
@@ -93,6 +94,8 @@ type Service struct {
 	rules   rulesHost
 	pool    *pool
 	gateway netip.Addr
+	// vpnPort is the gateway port the VPN forwarder listens on, and zero while it listens on none.
+	vpnPort atomic.Uint32
 
 	// ensure serializes the whole-host render: the daemon owns the ruleset, so one process is all of it.
 	ensure sync.Mutex
@@ -313,7 +316,7 @@ func (s *Service) settle(ctx context.Context, chains []Chain, fresh []netip.Addr
 	return nil
 }
 
-// judged is the chains less what they say of ssh keys: the ssh proxy ends what a key no longer allows, so a new key leaves every open flow up.
+// judged is the chains less what they say of ssh keys and VPNs: the ssh proxy and the VPN forwarder end what is no longer allowed, so a new key or VPN leaves every open flow up.
 func judged(chains []Chain) []Chain {
 	out := make([]Chain, 0, len(chains))
 	for _, chain := range chains {
@@ -321,6 +324,7 @@ func judged(chains []Chain) []Chain {
 			continue
 		}
 		chain.SSH = nil
+		chain.VPN = nil
 		out = append(out, chain)
 	}
 
@@ -591,6 +595,10 @@ func (s *Service) Reapply(ctx context.Context, id string) error {
 func (s *Service) ReapplyAll(ctx context.Context) error {
 	return heldReported(s.Ensure(ctx), s.cfg.Report)
 }
+
+// OpenVPNPort takes the port the VPN forwarder listens on, for the next rules written. Zero, as at first, drops what a
+// sandbox sends to a VPN, so nothing else that holds a port of the gateway ever gets it.
+func (s *Service) OpenVPNPort(port uint16) { s.vpnPort.Store(uint32(port)) }
 
 // Release drops the namespace, the link and the lease. It is idempotent, and delete is what calls it:
 // the lease must outlive a stop, because a stopped sandbox that starts again keeps its address.

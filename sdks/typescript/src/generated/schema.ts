@@ -80,7 +80,7 @@ export interface paths {
         /** List active sandboxes */
         get: operations["list-sandboxes"];
         put?: never;
-        /** Create a sandbox @description A create that names secrets or ssh keys, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden. */
+        /** Create a sandbox @description A create that names secrets, ssh keys or vpns, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden. */
         post: operations["create-sandbox"];
         delete?: never;
         options?: never;
@@ -594,6 +594,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/sandboxes/{id}/vpns/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Let a sandbox use a VPN */
+        put: operations["grant-vpn"];
+        post?: never;
+        /** Take a VPN off a sandbox */
+        delete: operations["ungrant-vpn"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/scopes": {
         parameters: {
             query?: never;
@@ -805,6 +823,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/vpns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List VPNs, never what they sign in with */
+        get: operations["list-vpns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v0/vpns/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a VPN, what is behind it and the sandboxes that hold it */
+        get: operations["get-vpn"];
+        /** Store or replace a VPN and connect it */
+        put: operations["put-vpn"];
+        post?: never;
+        /** Disconnect and remove a VPN */
+        delete: operations["remove-vpn"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -865,6 +919,8 @@ export interface components {
             stop_grace_seconds?: number;
             /** @description The default user for commands. */
             user?: string;
+            /** @description The names of stored VPNs the sandbox may use. Its policy must still allow each address behind them. */
+            vpns?: string[];
             /** @description The default directory for commands. */
             workdir?: string;
         };
@@ -899,7 +955,9 @@ export interface components {
         };
         Destination: {
             /** @enum {string} */
-            kind: "cidr" | "domain" | "domain-suffix" | "group";
+            kind: "cidr" | "domain" | "domain-suffix" | "group" | "vpn";
+            /** @description The one address, range or name behind the VPN, for a rule that does not open all of it. */
+            target?: string;
             value: string;
         };
         Effective: {
@@ -926,7 +984,7 @@ export interface components {
             rule: string;
             rule_text?: string;
             /** @enum {string} */
-            source: "proxy" | "host" | "dns" | "ssh";
+            source: "proxy" | "host" | "dns" | "ssh" | "vpn";
             /** Format: date-time */
             time: string;
             /** @enum {string} */
@@ -943,7 +1001,7 @@ export interface components {
             error: components["schemas"]["ErrorObject"];
         };
         ErrorObject: {
-            /** @description What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know. */
+            /** @description What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started, vpn_overlap, vpn_key_in_use, vpn_join_failed, vpn_limit, vpn_host_full or internal. A later daemon may add a code, so a client must take one it does not know. */
             code: string;
             /** @description The exit code of the command that never started, with command_not_started (int64). */
             exit_code?: number;
@@ -1078,6 +1136,8 @@ export interface components {
             /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. A stop can set its own with grace_seconds. Older daemons leave the field out and wait 30 (int64). */
             stop_grace_seconds?: number;
             stopped_reason?: string;
+            /** @description The VPNs the sandbox may use, by name. */
+            vpns?: string[];
         };
         KillRequest: {
             /** @description TERM or KILL, in capitals; absent or empty is TERM. */
@@ -1331,6 +1391,8 @@ export interface components {
             /** @description How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop_grace_seconds, else 30. A stop can set its own with grace_seconds. Older daemons leave the field out and wait 30 (int64). */
             stop_grace_seconds?: number;
             stopped_reason?: string;
+            /** @description The VPNs the sandbox may use, by name. */
+            vpns?: string[];
         };
         SandboxSecretRequest: {
             /** @description The hosts the value may go to: exact names, a *.domain wildcard over a registrable domain, or * alone for every host. A new secret needs at least one. */
@@ -1444,9 +1506,46 @@ export interface components {
             /** Format: int32 */
             rows?: number;
         };
+        VPNIdentity: {
+            addresses: string[];
+            /** @description The name in the tailnet. Only for tailscale. */
+            device_name?: string;
+            /** @description The tags of the device. Only for tailscale. */
+            tags?: string[];
+        };
+        VPNRequest: {
+            /** @description A Tailscale auth key. It is used once to join and is not kept. Only for tailscale. */
+            auth_key?: string;
+            /** @description The WireGuard config file whole, as wg-quick takes it. Only for wireguard. */
+            config?: string;
+            /** @description The name of the device in the tailnet; shard-<name> by default. Only for tailscale. */
+            hostname?: string;
+            /** @description How the VPN connects. @enum {string} */
+            type: "wireguard" | "tailscale";
+        };
+        VPNView: {
+            domains: string[];
+            identity: components["schemas"]["VPNIdentity"];
+            name: string;
+            /** @description Why the VPN is not connected, or what it warns of. */
+            reason?: string;
+            routes: string[];
+            sandboxes: string[];
+            /** @enum {string} */
+            status: "connected" | "connecting" | "failed";
+            /** @enum {string} */
+            type: "wireguard" | "tailscale";
+            /** Format: date-time */
+            updated_at: string;
+        };
         VersionResponse: {
             api_version: string;
             version: string;
+        };
+        VpnsResponse: {
+            next: string | null;
+            vpns: components["schemas"]["VPNView"][];
+            warnings?: string[];
         };
     };
     responses: never;
@@ -3236,6 +3335,74 @@ export interface operations {
             };
         };
     };
+    "grant-vpn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+                /** @description The vpn name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "ungrant-vpn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sandbox id or name. */
+                id: string;
+                /** @description The vpn name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-scopes": {
         parameters: {
             query?: never;
@@ -3850,6 +4017,141 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["VersionResponse"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-vpns": {
+        parameters: {
+            query?: {
+                /** @description The most items on a page; absent returns the whole list. */
+                limit?: number;
+                /** @description The next value of the previous page; this page starts after it. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VpnsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-vpn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The vpn name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VPNView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "put-vpn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The vpn name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VPNRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VPNView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "remove-vpn": {
+        parameters: {
+            query?: {
+                /** @description Remove the vpn even when a sandbox still holds it, and end the connections open through it. */
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The vpn name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

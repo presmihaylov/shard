@@ -5,6 +5,8 @@ run:
   # Without this the integration files are invisible to the linter: the tag is the whole mechanism.
   build-tags:
     - integration
+    - ts_omit_debug
+    - ts_omit_peerapiserver
 
 linters:
   # Enable explicitly rather than curating a default set, so the list here is the

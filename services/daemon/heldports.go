@@ -27,10 +27,13 @@ func (d *deps) holdPorts() error {
 	if err != nil {
 		return err
 	}
-	d.ports.hold(gateway, []uint16{proxy.PlainPort, proxy.TLSPort, sshproxy.Port, dns.Port}, []uint16{dns.Port})
+	d.ports.hold(gateway, fixedPorts, []uint16{dns.Port})
 
 	return nil
 }
+
+// fixedPorts are the gateway's TCP ports every sandbox needs, which the VPN forwarder never takes.
+var fixedPorts = []uint16{proxy.PlainPort, proxy.TLSPort, sshproxy.Port, dns.Port}
 
 // hold binds what it can. A bridge that is not up yet has no address to bind, and then each task listens for itself.
 func (h *heldPorts) hold(address netip.Addr, tcp, udp []uint16) {

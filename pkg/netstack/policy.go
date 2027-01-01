@@ -53,8 +53,9 @@ func (l *Link) judge(frame []byte) (Drop, bool) {
 	ip := header.IPv4(frame[header.EthernetMinimumSize:])
 	proto := ip.TransportProtocol()
 	port := transportPort(ip)
+	flow := Flow{Guest: l.guest, Protocol: protocolName(proto), Destination: netip.AddrPortFrom(netip.AddrFrom4(ip.DestinationAddress().As4()), port)}
 	if proto == header.TCPProtocolNumber {
-		if _, ok := s.cfg.Redirects[port]; ok && s.redirected(l.guest) {
+		if _, ok := s.cfg.Redirects[port]; ok && s.redirected(flow) {
 			return Drop{}, true
 		}
 	}
@@ -65,8 +66,7 @@ func (l *Link) judge(frame []byte) (Drop, bool) {
 	// A served port off the address stays closed here: the listener binds the port alone and would take the flow before the judge.
 	if !onAddress && s.forwardable(proto, port) {
 		// Connection tracking keeps a tuple's first NAT answer, so a refused SYN must not reach it: the resent one would miss a redirect that began meanwhile.
-		if _, ok := s.cfg.Redirects[port]; ok && opens(ip) {
-			flow := Flow{Guest: l.guest, Protocol: "tcp", Destination: netip.AddrPortFrom(netip.AddrFrom4(ip.DestinationAddress().As4()), port)}
+		if _, ok := s.cfg.Redirects[port]; ok && opens(ip) && s.laneOf(flow) == 0 {
 			if v := s.cfg.Judge(flow); !v.Allow {
 				return flow.judged(v), false
 			}
@@ -75,7 +75,7 @@ func (l *Link) judge(frame []byte) (Drop, bool) {
 		return Drop{}, true
 	}
 
-	return Drop{Time: time.Now().UTC(), Guest: l.guest, Destination: netip.AddrFrom4(ip.DestinationAddress().As4()), Protocol: protocolName(proto), Port: int(port)}, false
+	return Drop{Time: time.Now().UTC(), Guest: l.guest, Destination: flow.Destination.Addr(), Protocol: flow.Protocol, Port: int(port)}, false
 }
 
 // refused names a frame the link took from something other than its guest: IPv6, a forged source, or nothing the stack speaks.
@@ -166,13 +166,13 @@ func (l *Link) report(drop Drop) {
 
 func newLimiter() *rate.Limiter { return rate.NewLimiter(dropRate, dropBurst) }
 
-// redirected says a guest's TCP to a Redirects port belongs to the stack's listener and never leaves the stack.
-func (s *Stack) redirected(guest netip.Addr) bool {
-	return s.cfg.Redirected == nil || s.cfg.Redirected(guest)
+// redirected says a TCP flow to a Redirects port belongs to the stack's listener and never leaves the stack.
+func (s *Stack) redirected(flow Flow) bool {
+	return s.cfg.Redirected == nil || s.cfg.Redirected(flow)
 }
 
 // natTable sends a redirected guest's TCP flow to a redirected port onto the stack's own listener, wherever the guest dialed, the way the host chains dnat 80 and 443 for a fronted sandbox.
-func natTable(redirects map[uint16]uint16, redirected guestMatcher) stack.Table {
+func natTable(redirects map[uint16]uint16, redirected flowMatcher) stack.Table {
 	var rules []stack.Rule
 	for from, to := range redirects {
 		filter := stack.EmptyFilter4()
@@ -207,14 +207,20 @@ func (m portMatcher) Match(_ stack.Hook, pkt *stack.PacketBuffer, _, _ string) (
 	return tcp.DestinationPort() == uint16(m), false
 }
 
-// guestMatcher matches a packet by its source, the guest that sent it.
-type guestMatcher func(netip.Addr) bool
+// flowMatcher matches a TCP segment by its flow: the guest that sent it, and where it goes.
+type flowMatcher func(Flow) bool
 
-func (m guestMatcher) Match(_ stack.Hook, pkt *stack.PacketBuffer, _, _ string) (bool, bool) {
+func (m flowMatcher) Match(_ stack.Hook, pkt *stack.PacketBuffer, _, _ string) (bool, bool) {
 	ip := header.IPv4(pkt.NetworkHeader().Slice())
 	if len(ip) < header.IPv4MinimumSize {
 		return false, false
 	}
 
-	return m(netip.AddrFrom4(ip.SourceAddress().As4())), false
+	segment := header.TCP(pkt.TransportHeader().Slice())
+	if len(segment) < header.TCPMinimumSize {
+		return false, false
+	}
+	to := netip.AddrPortFrom(netip.AddrFrom4(ip.DestinationAddress().As4()), segment.DestinationPort())
+
+	return m(Flow{Guest: netip.AddrFrom4(ip.SourceAddress().As4()), Protocol: "tcp", Destination: to}), false
 }

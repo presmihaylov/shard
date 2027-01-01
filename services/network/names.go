@@ -164,6 +164,13 @@ func (n *Names) Retain(chains []Chain) {
 	maps.DeleteFunc(n.byID, func(id string, _ table) bool { return !keep[id] })
 }
 
+// Keep forgets every table whose key keep refuses.
+func (n *Names) Keep(keep func(key string) bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	maps.DeleteFunc(n.byID, func(key string, _ table) bool { return !keep(key) })
+}
+
 // matched is the addresses a name rule names, each until the last of its matching names expires.
 func (t table) matched(rule Compiled, now time.Time) map[netip.Addr]time.Time {
 	out := map[netip.Addr]time.Time{}

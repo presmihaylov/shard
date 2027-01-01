@@ -187,7 +187,7 @@ if [ "${SKIP_INSTALL:-0}" = "1" ]; then
 	say "skipped, running against the binaries already in ${PREFIX}"
 else
 	BUILD=$(mktemp -d)
-	go build -o "${BUILD}/shard" ./cmd/shard
+	go build -tags ts_omit_debug,ts_omit_peerapiserver -o "${BUILD}/shard" ./cmd/shard
 	CGO_ENABLED=0 go build -o "${BUILD}/shard-init" ./cmd/shard-init
 	install -m0755 "${BUILD}/shard" "${PREFIX}/shard"
 	install -m0755 "${BUILD}/shard-init" "${PREFIX}/shard-init"

@@ -28,6 +28,7 @@ import (
 	"github.com/presmihaylov/shard/services/secret"
 	"github.com/presmihaylov/shard/services/sshd"
 	"github.com/presmihaylov/shard/services/sshkey"
+	"github.com/presmihaylov/shard/services/vpn"
 )
 
 // Lifecycle is the part of sandbox.Service the routes that change a sandbox call.
@@ -78,6 +79,8 @@ type Lifecycle interface {
 	UngrantSecret(ctx context.Context, ref, name string) (models.Sandbox, error)
 	GrantSSHKey(ctx context.Context, ref, name string) (models.Sandbox, error)
 	UngrantSSHKey(ctx context.Context, ref, name string) (models.Sandbox, error)
+	GrantVPN(ctx context.Context, ref, name string) (models.Sandbox, error)
+	UngrantVPN(ctx context.Context, ref, name string) (models.Sandbox, error)
 	SetSandboxSecret(ctx context.Context, ref, name string, req sandbox.SandboxSecretRequest) (sandbox.SecretInfo, error)
 	SandboxSecrets(ctx context.Context, ref string) ([]sandbox.SecretInfo, error)
 	AttachPolicy(ctx context.Context, ref, name string) (models.Sandbox, error)
@@ -344,6 +347,12 @@ func (h *Handler) routeTable() []routeEntry {
 		public("DELETE", "/v0/ssh-keys/{name}/servers", Secret, operation("ssh keys", "disallow-ssh-server", "Take a server off an ssh key", 0), typed(h.disallowSSHServer)),
 		public("PUT", "/v0/sandboxes/{id}/ssh-keys/{name}", Secret, operation("sandboxes", "grant-ssh-key", "Let a sandbox log in with an ssh key", 0), typed(h.grantSSHKey)),
 		public("DELETE", "/v0/sandboxes/{id}/ssh-keys/{name}", Secret, operation("sandboxes", "ungrant-ssh-key", "Take an ssh key off a sandbox", 0), typed(h.ungrantSSHKey)),
+		public("GET", "/v0/vpns", Secret, operation("vpns", "list-vpns", "List VPNs, never what they sign in with", 0), typed(h.listVPNs)),
+		public("GET", "/v0/vpns/{name}", Secret, operation("vpns", "get-vpn", "Read a VPN, what is behind it and the sandboxes that hold it", 0), typed(h.getVPN)),
+		public("PUT", "/v0/vpns/{name}", Secret, operation("vpns", "put-vpn", "Store or replace a VPN and connect it", 0), typed(h.putVPN)),
+		public("DELETE", "/v0/vpns/{name}", Secret, operation("vpns", "remove-vpn", "Disconnect and remove a VPN", 0), typed(h.removeVPN)),
+		public("PUT", "/v0/sandboxes/{id}/vpns/{name}", Secret, operation("sandboxes", "grant-vpn", "Let a sandbox use a VPN", 0), typed(h.grantVPN)),
+		public("DELETE", "/v0/sandboxes/{id}/vpns/{name}", Secret, operation("sandboxes", "ungrant-vpn", "Take a VPN off a sandbox", 0), typed(h.ungrantVPN)),
 		public("POST", "/v0/tokens", TokenWrite, operation("tokens", "create-token", "Create a token limited to given sandboxes", http.StatusCreated), documented(describeCreateToken, typed(h.createToken))),
 		public("DELETE", "/v0/tokens/{id}", TokenWrite, operation("tokens", "revoke-token", "Revoke a token made over the API", 0), documented(describeRevokeToken, typed(h.revokeToken))),
 		local("POST", "/v0/tokens/use", h.useToken),
@@ -415,7 +424,7 @@ type sandboxesResponse struct {
 
 // ErrorObject is a code for a program, a line for a human, the holders an in_use names, and the shell code a command_not_started carries.
 type ErrorObject struct {
-	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know."`
+	Code     models.Code `json:"code" doc:"What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started, vpn_overlap, vpn_key_in_use, vpn_join_failed, vpn_limit, vpn_host_full or internal. A later daemon may add a code, so a client must take one it does not know."`
 	Message  string      `json:"message" doc:"A line for a human; match on code, never on this text."`
 	Holders  []string    `json:"holders,omitempty" doc:"The sandboxes or snapshots that hold the resource, with in_use."`
 	ExitCode int         `json:"exit_code,omitempty" doc:"The exit code of the command that never started, with command_not_started."`
@@ -738,7 +747,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, wait bool, req 
 
 // describeCreate names both shapes of the 201: the record, or the pull's events and then the record, one JSON line each.
 func describeCreate(registry huma.Registry, op *huma.Operation) {
-	op.Description = "A create that names secrets or ssh keys, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
+	op.Description = "A create that names secrets, ssh keys or vpns, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden."
 	op.Responses["201"] = &huma.Response{Description: "The sandbox, or with wait and Accept: application/x-ndjson one CreateLine per pull event and then the sandbox. An error after the first line ends the stream with a CreateLine whose error is set, and no sandbox.", Content: map[string]*huma.MediaType{
 		"application/json":     {Schema: schemaOf[Sandbox](registry)},
 		"application/x-ndjson": {Schema: schemaOf[CreateLine](registry)},
@@ -763,7 +772,7 @@ func (e *scopeError) Public() string { return e.Error() }
 
 // checkCreateScopes refuses a create that names a secret or a policy, or forwards a port, the stamped scopes do not reach. No header means the request reached the daemon socket directly, which keeps every right.
 func checkCreateScopes(ctx context.Context, req sandbox.CreateRequest) error {
-	if err := checkGrantScopes(ctx, "create that names", append(slices.Clone(req.Secrets), ownedNames(req.SandboxSecrets)...), req.SSHKeys, req.Policy); err != nil {
+	if err := checkGrantScopes(ctx, "create that names", append(slices.Clone(req.Secrets), ownedNames(req.SandboxSecrets)...), req.SSHKeys, req.VPNs, req.Policy); err != nil {
 		return err
 	}
 
@@ -785,7 +794,7 @@ func ownedNames(specs []sandbox.SandboxSecretSpec) []string {
 	return names
 }
 
-func checkGrantScopes(ctx context.Context, action string, secrets, sshKeys []string, policy string) error {
+func checkGrantScopes(ctx context.Context, action string, secrets, sshKeys, vpns []string, policy string) error {
 	scopes, stamped := ctx.Value(scopesKey{}).([]string)
 	if !stamped {
 		return nil
@@ -796,6 +805,9 @@ func checkGrantScopes(ctx context.Context, action string, secrets, sshKeys []str
 	}
 	if len(sshKeys) > 0 && !scopesCover(scopes, Secret) {
 		return &scopeError{scope: Secret, named: "ssh key", action: action}
+	}
+	if len(vpns) > 0 && !scopesCover(scopes, Secret) {
+		return &scopeError{scope: Secret, named: "vpn", action: action}
 	}
 	if policy != "" && !scopesCover(scopes, Policy) {
 		return &scopeError{scope: Policy, named: "policy", action: action}
@@ -879,7 +891,7 @@ func (h *Handler) rebuildSandbox(ctx context.Context, in *sandboxRequest[sandbox
 
 func (h *Handler) forkSandbox(ctx context.Context, in *sandboxBody[sandbox.CopyRequest]) (*reply[Sandbox], error) {
 	checked := sandbox.WithForkCheck(ctx, func(source models.Sandbox) error {
-		return checkGrantScopes(ctx, "fork that copies", append(slices.Clone(source.Secrets), source.SandboxSecrets...), source.SSHKeys, source.Policy)
+		return checkGrantScopes(ctx, "fork that copies", append(slices.Clone(source.Secrets), source.SandboxSecrets...), source.SSHKeys, source.VPNs, source.Policy)
 	})
 	return publicReply(h.lifecycle.Fork(checked, in.ID, value(in.Body)))
 }
@@ -918,6 +930,11 @@ func classify(err error) (int, models.Code) {
 	var sshUnreachable *sshproxy.UnreachableError
 	var sshHostKey *sshproxy.HostKeyError
 	var sshRefused *sshproxy.RefusedError
+	var vpnOverlap *sandbox.VPNOverlapError
+	var vpnKey *vpn.KeyInUseError
+	var vpnJoin *vpn.JoinError
+	var vpnLimit *vpn.LimitError
+	var vpnFull *vpn.HostFullError
 
 	switch {
 	// A cleanup that failed broke the daemon, and it outranks the refusal it followed, whose status would invite a retry.
@@ -930,7 +947,7 @@ func classify(err error) (int, models.Code) {
 	case errors.As(err, &invalid), errors.As(err, &request), errors.As(err, &fileInvalid), errors.As(err, &noCABundle), errors.Is(err, image.ErrBadReference):
 		return http.StatusBadRequest, models.CodeInvalidRequest
 	case errors.Is(err, sandboxstate.ErrNotFound), errors.Is(err, sandboxstate.ErrSnapshotNotFound), errors.Is(err, egress.ErrNotFound),
-		errors.Is(err, secret.ErrNotFound), errors.Is(err, sshkey.ErrNotFound), errors.Is(err, image.ErrNotFound), errors.As(err, &fileNotFound), errors.As(err, &imageGone), errors.As(err, &portNotFound), errors.Is(err, sandboxtoken.ErrNotFound):
+		errors.Is(err, secret.ErrNotFound), errors.Is(err, sshkey.ErrNotFound), errors.Is(err, vpn.ErrNotFound), errors.Is(err, image.ErrNotFound), errors.As(err, &fileNotFound), errors.As(err, &imageGone), errors.As(err, &portNotFound), errors.Is(err, sandboxtoken.ErrNotFound):
 		return http.StatusNotFound, models.CodeNotFound
 	case errors.As(err, &nameTaken), errors.Is(err, sshkey.ErrExists):
 		return http.StatusConflict, models.CodeNameTaken
@@ -968,6 +985,16 @@ func classify(err error) (int, models.Code) {
 		return http.StatusUnprocessableEntity, models.CodeSSHHostKeyMismatch
 	case errors.As(err, &sshRefused):
 		return http.StatusUnprocessableEntity, models.CodeSSHLoginRefused
+	case errors.As(err, &vpnOverlap):
+		return http.StatusConflict, models.CodeVPNOverlap
+	case errors.As(err, &vpnKey):
+		return http.StatusConflict, models.CodeVPNKeyInUse
+	case errors.As(err, &vpnJoin):
+		return http.StatusUnprocessableEntity, models.CodeVPNJoinFailed
+	case errors.As(err, &vpnLimit):
+		return http.StatusUnprocessableEntity, models.CodeVPNLimit
+	case errors.As(err, &vpnFull):
+		return http.StatusConflict, models.CodeVPNHostFull
 	case errors.As(err, &notStarted):
 		return http.StatusUnprocessableEntity, models.CodeCommandNotStarted
 	default:

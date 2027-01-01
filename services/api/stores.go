@@ -21,6 +21,10 @@ type Stores interface {
 	SetSecret(name string, req sandbox.SecretRequest) (secret.Secret, error)
 	Secrets() ([]secret.Secret, error)
 	RemoveSecret(name string, force bool) error
+	VPNs() ([]sandbox.VPNView, error)
+	VPN(name string) (sandbox.VPNView, error)
+	SetVPN(ctx context.Context, name string, req sandbox.VPNRequest) (sandbox.VPNView, error)
+	RemoveVPN(ctx context.Context, name string, force bool) error
 	SSHKeys() ([]sandbox.SSHKeyView, error)
 	SSHKey(name string) (sandbox.SSHKeyView, error)
 	CreateSSHKey(name string) (sandbox.SSHKeyView, error)
