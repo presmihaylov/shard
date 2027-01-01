@@ -27,7 +27,7 @@ const (
 	maxSourceWaits = 4
 )
 
-// share counts what is at work, for everyone and for each sandbox.
+// share counts what is at work, for everyone and for each sandbox or VPN.
 type share struct {
 	most, each int
 
@@ -70,7 +70,9 @@ type VPNs struct {
 	tunnels Tunnels
 	names   *network.Names
 	lookups *share
-	waits   *share
+	// behind is the same lookups by VPN.
+	behind *share
+	waits  *share
 }
 
 func NewVPNs(tunnels Tunnels) *VPNs {
@@ -78,6 +80,7 @@ func NewVPNs(tunnels Tunnels) *VPNs {
 		tunnels: tunnels,
 		names:   &network.Names{},
 		lookups: &share{most: tunnel.MaxLookups, each: tunnel.MaxSourceLookups, of: map[string]int{}},
+		behind:  &share{most: tunnel.MaxLookups, each: tunnel.MaxVPNLookups, of: map[string]int{}},
 		waits:   &share{most: maxWaits, each: maxSourceWaits, of: map[string]int{}},
 	}
 }
@@ -138,6 +141,10 @@ func (b *behindVPN) Exchange(ctx context.Context, proto string, msg []byte) ([]b
 		return nil, fmt.Errorf("vpn %s: too many lookups at once", b.vpn)
 	}
 	defer b.vpns.lookups.give(b.owner)
+	if !b.vpns.behind.take(b.vpn) {
+		return nil, fmt.Errorf("vpn %s: too many lookups at once from all its sandboxes", b.vpn)
+	}
+	defer b.vpns.behind.give(b.vpn)
 	ctx, cancel := context.WithTimeout(ctx, tunnel.LookupTimeout)
 	defer cancel()
 	if err := b.vpns.ready(ctx, b.owner, b, b.still); err != nil {
