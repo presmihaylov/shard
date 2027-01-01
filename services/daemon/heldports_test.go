@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/tunnel"
 )
 
 func freePort(t *testing.T) uint16 {
@@ -152,6 +155,33 @@ func TestAFailedReconcileGivesThePortsBackUnderTheHostLock(t *testing.T) {
 	ln, err := net.Listen("tcp", netip.AddrPortFrom(address, port).String())
 	if err != nil {
 		t.Fatalf("the next daemon finds the port busy: %v", err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheVPNPortLeavesAForwardASandboxHadBefore(t *testing.T) {
+	gateway := netip.MustParseAddr("127.0.0.1")
+	if got := freeVPNPort(gateway, nil); got != tunnel.Port {
+		t.Skipf("port %d is in use on this host", tunnel.Port)
+	}
+	published := []models.Sandbox{{ID: "old", Ports: []models.PortForward{{HostPort: tunnel.Port, GuestPort: 80, Public: true}}}}
+	port := freeVPNPort(gateway, published)
+	if port == tunnel.Port {
+		t.Fatal("the daemon took the port an existing sandbox published")
+	}
+	held := &heldPorts{}
+	held.hold(gateway, []uint16{port}, nil)
+	defer func() {
+		if err := held.release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	// The forward comes back after the daemon holds its own ports, on every address of the host.
+	ln, err := net.Listen("tcp", netip.AddrPortFrom(netip.IPv4Unspecified(), tunnel.Port).String())
+	if err != nil {
+		t.Fatalf("the forward did not come back: %v", err)
 	}
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)

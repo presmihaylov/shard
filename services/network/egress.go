@@ -167,7 +167,7 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 	fmt.Fprintf(&b, "\tchain prerouting {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
 	for _, chain := range chains {
 		if len(chain.VPN) != 0 {
-			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s ip daddr != %s ip daddr { %s } meta l4proto tcp dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.cfg.Subnet, prefixList(chain.VPN), s.gateway, tunnel.Port)
+			fmt.Fprintf(&b, "\t\tiifname %q ip saddr %s ip daddr != %s ip daddr { %s } meta l4proto tcp dnat ip to %s:%d\n", s.cfg.Bridge, chain.Address, s.cfg.Subnet, prefixList(chain.VPN), s.gateway, s.cfg.VPNPort)
 		}
 		s.writeSSHRedirects(&b, chain)
 		if chain.web() {
@@ -193,7 +193,7 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 			s.writeProxied(&b, chain, strconv.Itoa(sshproxy.Port), sshproxy.MaxSourceConns)
 		}
 		if len(chain.VPN) != 0 {
-			s.writeProxied(&b, chain, strconv.Itoa(tunnel.Port), tunnel.MaxSourceConns)
+			s.writeProxied(&b, chain, strconv.Itoa(int(s.cfg.VPNPort)), tunnel.MaxSourceConns)
 		}
 	}
 	// Every sandbox may ask the resolver, so one whose policy was detached keeps resolving; the resolver judges by source.

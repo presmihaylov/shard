@@ -17,6 +17,7 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/conntrack"
 	"github.com/presmihaylov/shard/pkg/netns"
+	"github.com/presmihaylov/shard/pkg/tunnel"
 )
 
 // The defaults are what a host with no configuration gets.
@@ -75,6 +76,8 @@ type Config struct {
 	Report func(format string, v ...any)
 	// Firewall lets the bridge through the host's own firewall. Nil leaves that firewall alone.
 	Firewall HostFirewall
+	// VPNPort is the gateway port of the VPN forwarder, tunnel.Port by default; the daemon picks another when a sandbox published that one.
+	VPNPort uint16
 }
 
 // rulesHost is where the ruleset is loaded and read back, and the bridge it judges: the netns manager, or a test's fake.
@@ -143,6 +146,9 @@ func normalise(cfg Config) (Config, netip.Addr, error) {
 	}
 	if !cfg.Subnet.IsValid() {
 		cfg.Subnet = netip.MustParsePrefix(DefaultSubnet)
+	}
+	if cfg.VPNPort == 0 {
+		cfg.VPNPort = tunnel.Port
 	}
 	if len(cfg.Nameservers) == 0 {
 		cfg.Nameservers = DefaultNameservers

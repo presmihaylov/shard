@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"time"
 
 	"github.com/presmihaylov/shard/pkg/sshproxy"
 	"github.com/presmihaylov/shard/pkg/tunnel"
@@ -47,6 +49,16 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// One slot: a change that lands while the rules are written asks for one more round, however many there were. It is taken
+	// before the first round, or a route learned during it would be missed.
+	changes := make(chan struct{}, 1)
+	vpns.Watch(func() {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	})
+	defer vpns.Watch(nil)
 	if err := hostNet.ReapplyAll(ctx); err != nil {
 		return err
 	}
@@ -60,7 +72,7 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 		return fmt.Errorf("listen for vpn connections: %w", err)
 	}
 
-	logger.Printf("vpn forwarder listening on %s, port %d", hostNet.Gateway(), tunnel.Port)
+	logger.Printf("vpn forwarder listening on %s, port %d", hostNet.Gateway(), cmp.Or(t.deps.vpnPort, tunnel.Port))
 	t.up.open()
 	t.deps.serveProxy(t.Name(), func(ctx context.Context) {
 		server.Recheck(ctx)
@@ -68,15 +80,6 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 	})
 	defer t.deps.serveProxy(t.Name(), nil)
 
-	// One slot: a change that lands while the rules are written asks for one more round, however many there were.
-	changes := make(chan struct{}, 1)
-	vpns.Watch(func() {
-		select {
-		case changes <- struct{}{}:
-		default:
-		}
-	})
-	defer vpns.Watch(nil)
 	ctx, cancel := context.WithCancel(ctx)
 	followed := make(chan struct{})
 	defer func() {
@@ -85,19 +88,42 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 	}()
 	go func() {
 		defer close(followed)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-changes:
-				if err := (rechecked{Network: hostNet, deps: t.deps}).ReapplyAll(ctx); err != nil && ctx.Err() == nil {
-					logger.Printf("vpn: write the host rules for what is behind the VPNs now: %v", err)
-				}
+		follow(ctx, changes, retryFirst, func(ctx context.Context) error {
+			err := (rechecked{Network: hostNet, deps: t.deps}).ReapplyAll(ctx)
+			if err != nil && ctx.Err() == nil {
+				logger.Printf("vpn: write the host rules for what is behind the VPNs now: %v", err)
 			}
-		}
+
+			return err
+		})
 	}()
 
 	return server.Serve(ctx, ln)
+}
+
+const (
+	retryFirst = time.Second
+	retryMost  = time.Minute
+)
+
+// follow applies after every change, and again after a failed apply: the change is told once, so nothing else would.
+func follow(ctx context.Context, changes <-chan struct{}, first time.Duration, apply func(context.Context) error) {
+	wait := first
+	var retry <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changes:
+			wait = first
+		case <-retry:
+		}
+		retry = nil
+		if apply(ctx) != nil {
+			retry = time.After(wait)
+			wait = min(2*wait, retryMost)
+		}
+	}
 }
 
 // forget drops the names of sandboxes that are gone.
@@ -134,7 +160,7 @@ func (d *deps) vpnFront() (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	ln, err := front.ListenTCP(tunnel.Port)
+	ln, err := front.ListenTCP(cmp.Or(d.vpnPort, tunnel.Port))
 	if err != nil {
 		return nil, err
 	}

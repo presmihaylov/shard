@@ -8,6 +8,7 @@
 #   SHARD      the binary to test (default shard); SHARD_ROOT its state (default /var/lib/shard-e2e-vpn), deleted at the end
 #   OLD_SHARD  a released binary: a sandbox it made must live through the upgrade
 #   TS_KEYS    a file with two Tailscale auth keys, a line each; TS_A and TS_B are the URLs only the first and only the second may open
+#   TS_STOP, TS_START  commands that stop and start the far side of the tailnet, for the outage check
 set -euo pipefail
 export PATH="${PATH}:/usr/sbin:/sbin"
 PROVIDER=${PROVIDER:-gvisor}
@@ -15,12 +16,15 @@ SHARD=${SHARD:-shard}
 SHARD_ROOT=${SHARD_ROOT:-/var/lib/shard-e2e-vpn}
 OLD_SHARD=${OLD_SHARD:-}
 TS_KEYS=${TS_KEYS:-}
+TS_STOP=${TS_STOP:-}
+TS_START=${TS_START:-}
 IMAGE=${IMAGE:-postgres:16-alpine}
 export LAB=${LAB:-/var/lib/shard-vpn-lab}
 SELF=$(cd "$(dirname "$0")" && pwd)
 LOG=/var/log/shard-e2e-vpn-$PROVIDER.log
 BOXES="old a b c n"
 FAILED=0
+RAN=$(mktemp)
 DAEMON=""
 
 s() { "$SHARD" --root "$SHARD_ROOT" "$@"; }
@@ -59,13 +63,14 @@ cleanup() {
   decoy_down
   ip link del vpnown 2>/dev/null || true
   "$SELF/e2e-vpn-lab.sh" down || true
-  rm -rf "$SHARD_ROOT"
+  rm -rf "$SHARD_ROOT" "$RAN"
   exit "$code"
 }
 trap cleanup EXIT
 
 check() { # what, want (a pattern; ! first for none of it), got
   local ok=1
+  echo "$1" >>"$RAN"
   case "$2" in
   !*) [[ "$3" != *"${2#!}"* ]] || ok=0 ;;
   *) [[ "$3" == *"$2"* ]] || ok=0 ;;
@@ -78,14 +83,30 @@ check() { # what, want (a pattern; ! first for none of it), got
   printf 'FAIL  %-62s want %s, got %s\n' "$1" "$2" "$(head -c 200 <<<"$3" | tr '\n' ' ')"
 }
 
+# planned prints each check of this file that never ran, and counts it as failed. Its name is compared up to the first variable.
+planned() {
+  local name
+  while IFS= read -r name; do
+    grep -qF -- "$name" "$RAN" && continue
+    FAILED=$((FAILED + 1))
+    printf 'SKIP  %s\n' "$name"
+  done < <(sed -nE 's/^ *(check|lacks) "([^"$]+).*/\2/p' "$0")
+  printf '==== %s: %s checks ran, %s failed or skipped\n' "$PROVIDER" "$(wc -l <"$RAN")" "$FAILED"
+}
+
+lacks() { # what, why this provider has no such check
+  echo "$1" >>"$RAN"
+  printf 'N/A   %-62s %s\n' "$1" "$2"
+}
+
 get() { timeout 60 "$SHARD" --root "$SHARD_ROOT" exec "$1" wget -qO- -T"${3:-15}" "$2" 2>&1 || true; }
 status() { s vpn show --format json "$1" | jq -r .status; }
 up() {
   for _ in $(seq 120); do
-    [ "$(status "$1")" != connected ] || return 0
+    [ "$(status "$1")" != connected ] || break
     sleep 0.5
   done
-  check "vpn $1 connects" connected "$(s vpn show "$1")"
+  check "connected: vpn $1" "connected " "$(status "$1") $(s vpn show --format json "$1" | jq -r .reason)"
 }
 
 [ "$(id -u)" = 0 ] || { echo "run it as root" >&2; exit 2; }
@@ -107,12 +128,15 @@ if [ -n "$OLD_SHARD" ]; then
   start "$OLD_SHARD"
   "$OLD_SHARD" --root "$SHARD_ROOT" policy create --allow any --allow dns before >/dev/null
   "$OLD_SHARD" --root "$SHARD_ROOT" create --name old --policy before "$IMAGE" >/dev/null 2>&1
-  before=$("$OLD_SHARD" --root "$SHARD_ROOT" exec old cat /proc/sys/kernel/random/boot_id /proc/uptime 2>/dev/null | head -1)
+  # The port the VPN forwarder would take.
+  "$OLD_SHARD" --root "$SHARD_ROOT" port add --public old 30023:80 >/dev/null
+  before=$("$OLD_SHARD" --root "$SHARD_ROOT" exec old cat /proc/sys/kernel/random/boot_id 2>/dev/null)
   stop
 fi
 start "$SHARD"
 if [ -n "$OLD_SHARD" ]; then
-  check "a sandbox of $("$OLD_SHARD" version 2>/dev/null | head -1) still runs, not restarted" "$before" "$(s exec old cat /proc/sys/kernel/random/boot_id)"
+  check "a sandbox of $("$OLD_SHARD" version 2>/dev/null | sed -n 1p) still runs, not restarted" "$before" "$(s exec old cat /proc/sys/kernel/random/boot_id)"
+  check "its public forward on 30023 still listens" "0.0.0.0:30023" "$(ss -Hltn 'sport = :30023')"
   check "and still has the internet" "Example Domain" "$(get old http://example.com)"
 fi
 
@@ -197,10 +221,14 @@ check "and no other port" "!PRIVATE" "$(get a http://web.corp.internal/ 5)"
 # shellcheck disable=SC2086
 s policy create --allow any --allow vpn:one $rules_a pa >/dev/null
 
-if s pause a >/dev/null 2>&1; then
+case "$PROVIDER" in
+runc | sysbox) lacks "after a pause and a resume" "$PROVIDER has no pause" ;;
+*)
+  s pause a >/dev/null
   s resume a >/dev/null
   check "after a pause and a resume" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
-fi
+  ;;
+esac
 stop
 start "$SHARD"
 up one
@@ -236,5 +264,27 @@ check "a policy saves while the VPN is down" pa "$(s policy create --allow any -
 check "its internet works with the VPN down" "Example Domain" "$(get a http://example.com)"
 decoy_down
 
-echo "==== $PROVIDER: $FAILED failed"
+# The far side comes back, and nobody touches the daemon.
+again() { # sandbox, url
+  local got=""
+  for _ in $(seq 30); do
+    got=$(get "$1" "$2" 10)
+    [[ "$got" != *PRIVATE* ]] || break
+    sleep 3
+  done
+  echo "$got"
+}
+ip -n vpnlab-one link set wg0 up
+check "WireGuard recovers by itself" PRIVATE-one "$(again a http://10.50.0.1:8080/)"
+if [ -n "$TS_KEYS" ] && [ -n "$TS_STOP" ]; then
+  # shellcheck disable=SC2086
+  s policy create --allow any --allow vpn:one $rules_a pa >/dev/null
+  check "Tailscale: after the restarts" PRIVATE "$(again a "$TS_A")"
+  $TS_STOP
+  check "Tailscale: nothing while the far side is down" "!PRIVATE" "$(get a "$TS_A" 10)"
+  $TS_START
+  check "Tailscale recovers by itself" PRIVATE "$(again a "$TS_A")"
+fi
+
+planned
 [ "$FAILED" = 0 ]
