@@ -19,6 +19,9 @@ const (
 	// MaxSourceConns is one sandbox's share of the open connections.
 	MaxSourceConns = 256
 	dialTimeout    = 15 * time.Second
+	// openingWait is how long a connection waits for a tunnel that just opened, and maxSourceWaits how many of one sandbox do.
+	openingWait    = 5 * time.Second
+	maxSourceWaits = 64
 	// halfOpen bounds how long one direction stays open and silent once the other ended, as a peer that is gone never ends its own.
 	halfOpen = 5 * time.Minute
 )
@@ -50,8 +53,10 @@ type Forwarder struct {
 	director Director
 	log      *log.Logger
 
-	mu    sync.Mutex
-	open  map[*carried]struct{}
+	mu   sync.Mutex
+	open map[*carried]struct{}
+	// waits counts what waits for a tunnel, by its owner.
+	waits map[string]int
 	conns sync.WaitGroup
 }
 
@@ -61,7 +66,7 @@ type carried struct {
 }
 
 func NewForwarder(director Director, logger *log.Logger) *Forwarder {
-	return &Forwarder{director: director, log: logger, open: map[*carried]struct{}{}}
+	return &Forwarder{director: director, log: logger, open: map[*carried]struct{}{}, waits: map[string]int{}}
 }
 
 // Serve takes connections whose local address is what the guest dialed, until ctx ends.
@@ -121,6 +126,14 @@ func (f *Forwarder) carry(ctx context.Context, guest net.Conn) {
 		return
 	}
 
+	if err := f.ready(ctx, c); err != nil {
+		if ctx.Err() == nil {
+			f.report(f.director.Failed(ctx, route, err))
+		}
+
+		return
+	}
+
 	dialCtx, done := context.WithTimeout(ctx, dialTimeout)
 	defer done()
 	far, err := route.Tunnel.Dial(dialCtx, "tcp", destination.String())
@@ -137,6 +150,46 @@ func (f *Forwarder) carry(ctx context.Context, guest net.Conn) {
 		f.ignore(guest.Close())
 	}
 	f.ignore(far.Close())
+}
+
+// ready waits a little for a tunnel that just opened. Recheck ends the wait as it ends an open connection, and the rules are asked again after it.
+func (f *Forwarder) ready(ctx context.Context, c *carried) error {
+	status := c.route.Tunnel.Status()
+	if status.Opening {
+		if !f.queue(c.route.Owner) {
+			return errors.New("too many connections of this sandbox wait for the VPN already")
+		}
+		defer f.unqueue(c.route.Owner)
+		status = Ready(ctx, c.route.Tunnel, openingWait, func() bool { return ctx.Err() == nil })
+		if !f.stays(ctx, c) {
+			return errors.New("the sandbox may not use the VPN anymore")
+		}
+	}
+	if !status.Up() {
+		return errors.New("the VPN is not up: " + status.Reason)
+	}
+
+	return nil
+}
+
+func (f *Forwarder) queue(owner string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.waits[owner] >= maxSourceWaits {
+		return false
+	}
+	f.waits[owner]++
+
+	return true
+}
+
+func (f *Forwarder) unqueue(owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waits[owner]--
+	if f.waits[owner] == 0 {
+		delete(f.waits, owner)
+	}
 }
 
 // Refusal is a no the director has logged already.

@@ -31,11 +31,13 @@ func TestAFailedRoundIsTriedAgainWithNoOtherChange(t *testing.T) {
 			return nil
 		})
 		time.Sleep(time.Hour)
+		synctest.Wait()
 		if rounds != 0 {
 			t.Fatalf("%d rounds ran before any change", rounds)
 		}
 		changes <- struct{}{}
 		time.Sleep(time.Hour)
+		synctest.Wait()
 		if rounds != 4 {
 			t.Errorf("%d rounds ran, want the three that failed and the one that did not", rounds)
 		}

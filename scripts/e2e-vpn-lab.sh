@@ -77,6 +77,9 @@ up)
   company two 6 2
   umask 022
   postgres
+  for name in one two; do
+    timeout 30 bash -c "until ip netns exec vpnlab-$name ss -Hltn 'sport = :8080' | grep -q .; do sleep 0.1; done"
+  done
   ;;
 down) down ;;
 *) echo "usage: $0 up|down" >&2; exit 2 ;;

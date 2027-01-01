@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 
@@ -22,7 +24,9 @@ import (
 type fakeTunnel struct {
 	routes []netip.Prefix
 	down   bool
-	asked  []string
+	// opens is when it comes up, and zero for a tunnel that is up already.
+	opens time.Time
+	asked []string
 }
 
 func (f *fakeTunnel) Dial(context.Context, string, string) (net.Conn, error) {
@@ -41,6 +45,10 @@ func (f *fakeTunnel) Exchange(_ context.Context, _, name string, msg []byte) ([]
 func (f *fakeTunnel) Status() tunnel.Status {
 	if f.down {
 		return tunnel.Status{State: tunnel.Failed, Reason: "no answer"}
+	}
+
+	if time.Now().Before(f.opens) {
+		return tunnel.Status{State: tunnel.Connecting, Reason: "waiting", Opening: true}
 	}
 
 	return tunnel.Status{State: tunnel.Connected}
@@ -270,5 +278,41 @@ func TestAVPNThatIsGoneReachesNothingAndStopsNoOther(t *testing.T) {
 	var refused *tunnel.Refusal
 	if route, err := vpn.Route(t.Context(), source, netip.MustParseAddrPort("10.99.0.1:443")); !errors.As(err, &refused) {
 		t.Errorf("an address only the gone vpn may have went to %q, %v", route.VPN, err)
+	}
+}
+
+// A tool that looks a name up right after a grant or a daemon start would else get a failure for a VPN that works a moment later.
+func TestALookupWaitsOnlyForATunnelThatJustOpenedAndOnlyWhileItIsAllowed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opens   time.Duration
+		ungrant bool
+		asked   bool
+		most    time.Duration
+	}{
+		"up after a second":     {opens: time.Second, asked: true, most: 1100 * time.Millisecond},
+		"not up in time":        {opens: time.Hour, asked: true, most: lookupWait},
+		"ungranted as it waits": {opens: time.Second, ungrant: true, most: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			broker, _, tunnels, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one"}}, models.Sandbox{}, "vpn:one")
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				tunnels["one"].opens = began.Add(tc.opens)
+				ruling, err := broker.Resolve(t.Context(), dns.Question{Source: source, Name: "web.corp.internal"})
+				if err != nil || ruling.Upstream == nil {
+					t.Fatalf("the name is not asked behind the VPN: %+v, %v", ruling, err)
+				}
+				if tc.ungrant {
+					broker.vpns.tunnels = fakeTunnels{}
+				}
+				_, err = ruling.Upstream.Exchange(t.Context(), "udp", question(t, "web.corp.internal"))
+				if asked := len(tunnels["one"].asked) == 1; asked != tc.asked || (err == nil) != tc.asked {
+					t.Errorf("asked %v, %v", tunnels["one"].asked, err)
+				}
+				if waited := time.Since(began); waited > tc.most {
+					t.Errorf("it waited %s", waited)
+				}
+			})
+		})
 	}
 }

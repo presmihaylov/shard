@@ -32,7 +32,9 @@ import (
 
 const (
 	// checkEvery is how often the tailnet's routes and names are read again.
-	checkEvery    = 3 * time.Second
+	checkEvery = 3 * time.Second
+	// openingEvery is the same until the device is up for the first time, as a connection may wait for it.
+	openingEvery  = 200 * time.Millisecond
 	checkTimeout  = 10 * time.Second
 	logoutTimeout = 5 * time.Second
 	dnsPort       = 53
@@ -72,6 +74,7 @@ type Tunnel struct {
 	cfg    Config
 	server *tsnet.Server
 	client *local.Client
+	opened time.Time
 	cancel context.CancelFunc
 	done   chan struct{}
 
@@ -101,7 +104,7 @@ func Open(cfg Config) (*Tunnel, error) {
 		return nil, errors.Join(fmt.Errorf("start the Tailscale device: %w", err), server.Close())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &Tunnel{cfg: cfg, server: server, client: client, cancel: cancel, done: make(chan struct{}), net: held, status: tunnel.Status{State: tunnel.Connecting, Reason: "waiting for Tailscale"}}
+	t := &Tunnel{cfg: cfg, server: server, client: client, cancel: cancel, done: make(chan struct{}), net: held, opened: time.Now(), status: tunnel.Status{State: tunnel.Connecting, Reason: "waiting for Tailscale", Opening: true}}
 	// A device takes no subnet route of the tailnet until it is told to.
 	if _, err := client.EditPrefs(ctx, &ipn.MaskedPrefs{RouteAllSet: true, Prefs: ipn.Prefs{RouteAll: true}}); err != nil {
 		cancel()
@@ -119,10 +122,14 @@ func (t *Tunnel) watch(ctx context.Context) {
 		if t.check(ctx) && t.cfg.Changed != nil {
 			t.cfg.Changed()
 		}
+		pace := checkEvery
+		if t.Status().Opening {
+			pace = openingEvery
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(checkEvery):
+		case <-time.After(pace):
 		}
 	}
 }
@@ -194,6 +201,7 @@ func (n network) after(state *ipnstate.Status, config *tailcfg.DNSConfig) networ
 func (t *Tunnel) set(status tunnel.Status) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	status.Opening = status.State == tunnel.Connecting && t.status.Opening && time.Since(t.opened) < tunnel.FirstWait
 	t.status = status
 }
 

@@ -17,6 +17,9 @@ import (
 	"github.com/presmihaylov/shard/services/network"
 )
 
+// lookupWait is how long a lookup waits for a VPN that just opened; a guest gives up on one after 5 seconds.
+const lookupWait = 2 * time.Second
+
 // Tunnels is the part of the VPN service the broker reads, once per connection and lookup.
 type Tunnels interface {
 	Tunnel(name string) tunnel.Tunnel
@@ -56,12 +59,20 @@ type behindVPN struct {
 	vpn, name string
 	// spelled is a name a vpn rule names, which opens nothing outside the VPN.
 	spelled bool
+	// still says whether the sandbox may ask this yet, for a lookup that waited.
+	still func() bool
 }
 
 // Exchange fails for a VPN that is down, so its names are asked nowhere else.
 func (b *behindVPN) Exchange(ctx context.Context, proto string, msg []byte) ([]byte, error) {
 	if b.tunnel == nil {
 		return nil, fmt.Errorf("vpn %s did not start", b.vpn)
+	}
+	if b.tunnel.Status().Opening {
+		tunnel.Ready(ctx, b.tunnel, lookupWait, b.still)
+		if !b.still() {
+			return nil, fmt.Errorf("vpn %s: the sandbox may not ask it anymore", b.vpn)
+		}
 	}
 	full := b.name
 	if search := b.tunnel.Search(); search != "" && !strings.Contains(b.name, ".") {
@@ -149,6 +160,17 @@ func (b *Broker) nameBehind(sb models.Sandbox, name string) (*behindVPN, egress.
 	return best, decision, nil
 }
 
+// stillBehind judges a lookup again by what it was allowed as: the same sandbox, VPN and tunnel.
+func (b *Broker) stillBehind(source netip.Addr, owner string, was *behindVPN) bool {
+	sb, err := b.sandbox(source)
+	if err != nil || sb.ID != owner {
+		return false
+	}
+	now, decision, err := b.nameBehind(sb, was.name)
+
+	return err == nil && now != nil && now.vpn == was.vpn && now.tunnel == was.tunnel && decision.Action == models.ActionAllow
+}
+
 // VPN implements tunnel.Director: the sandbox's own VPNs come first and the destination second, so an address is never looked for in a VPN it was not given.
 type VPN struct {
 	broker *Broker
@@ -194,7 +216,8 @@ func (v *VPN) Route(_ context.Context, source netip.Addr, destination netip.Addr
 	if decision.Action != models.ActionAllow {
 		return tunnel.Route{}, v.refuse(route, decision)
 	}
-	if status := route.Tunnel.Status(); !status.Up() {
+	// A tunnel that just opened gets a moment from the forwarder, which an ungrant can end.
+	if status := route.Tunnel.Status(); !status.Up() && !status.Opening {
 		return tunnel.Route{}, v.refuse(route, egress.Decision{Action: models.ActionDeny, ID: network.RuleTunnel, Reason: "the VPN is not up: " + status.Reason})
 	}
 

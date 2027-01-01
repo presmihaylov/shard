@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Tunnel is one live connection to a private network, with an identity of its own there.
@@ -57,10 +58,35 @@ const (
 type Status struct {
 	State  State
 	Reason string
+	// Opening is a tunnel that opened less than FirstWait ago and was not up yet, the one kind worth a short wait.
+	Opening bool
 }
 
 // Up says the tunnel carries connections now.
 func (s Status) Up() bool { return s.State == Connected }
+
+const (
+	// FirstWait is how long a tunnel that just opened may take before it counts as down.
+	FirstWait  = 30 * time.Second
+	readyCheck = 100 * time.Millisecond
+)
+
+// Ready gives a tunnel that opened a moment ago, as after a grant or a daemon start, up to most to come up, for as long as still holds. Any other answers at once.
+func Ready(ctx context.Context, t Tunnel, most time.Duration, still func() bool) Status {
+	ctx, cancel := context.WithTimeout(ctx, most)
+	defer cancel()
+	for {
+		status := t.Status()
+		if !status.Opening || !still() {
+			return status
+		}
+		select {
+		case <-ctx.Done():
+			return status
+		case <-time.After(readyCheck):
+		}
+	}
+}
 
 // Identity is who the network takes this end for.
 type Identity struct {

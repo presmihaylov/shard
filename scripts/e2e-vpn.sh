@@ -63,7 +63,9 @@ cleanup() {
   decoy_down
   ip link del vpnown 2>/dev/null || true
   "$SELF/e2e-vpn-lab.sh" down || true
-  rm -rf "$SHARD_ROOT" "$RAN"
+  # Firecracker keeps its root on a disk of its own.
+  umount "$SHARD_ROOT" 2>/dev/null || true
+  rm -rf "$SHARD_ROOT" "$SHARD_ROOT".xfs* "$RAN"
   exit "$code"
 }
 trap cleanup EXIT
@@ -101,11 +103,14 @@ lacks() { # what, why this provider has no such check
 
 get() { timeout 60 "$SHARD" --root "$SHARD_ROOT" exec "$1" wget -qO- -T"${3:-15}" "$2" 2>&1 || true; }
 status() { s vpn show --format json "$1" | jq -r .status; }
-up() {
+settle() {
   for _ in $(seq 120); do
     [ "$(status "$1")" != connected ] || break
     sleep 0.5
   done
+}
+up() {
+  settle "$1"
   check "connected: vpn $1" "connected " "$(status "$1") $(s vpn show --format json "$1" | jq -r .reason)"
 }
 
@@ -143,7 +148,7 @@ if [ -n "$OLD_SHARD" ]; then
     s vpn set --type wireguard one <"$LAB/one.conf" >/dev/null
     s policy create --allow example.com --allow vpn:one before >/dev/null
     s vpn grant old one >/dev/null
-    up one >/dev/null
+    settle one
     get old http://10.50.0.1:8080/
   )"
 fi
@@ -221,7 +226,11 @@ began=$(date +%s)
 wait "$slow" || true
 check "an ungrant ends an open connection at once" yes "$([ $(($(date +%s) - began)) -le 2 ] && grep -q tick "$LAB/slow" && echo yes || echo no)"
 check "and A opens nothing after it" "!PRIVATE" "$(get a http://10.50.0.1:8080/ 5)"
+s vpn remove --force one >/dev/null
+s vpn ungrant old one >/dev/null 2>&1 || true
+s vpn set --type wireguard one <"$LAB/one.conf" >/dev/null
 s vpn grant a one >/dev/null
+check "the first connection waits for a tunnel made this second" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
 check "a grant works on the running sandbox" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
 s policy create --allow any --allow "vpn:one web.corp.internal tcp:8080" pa >/dev/null
 check "a rule for one name of the VPN opens it" PRIVATE-one "$(get a http://web.corp.internal:8080/)"

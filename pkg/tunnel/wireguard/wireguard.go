@@ -26,11 +26,11 @@ const (
 	// handshakeLife is how long a peer counts as there after its last handshake: WireGuard makes a new one every 2 minutes, and drops the keys after 3.
 	handshakeLife = 3 * time.Minute
 	checkEvery    = 2 * time.Second
+	// connectEvery is the same while the first handshake is waited for, as a connection may wait for it too.
+	connectEvery = 100 * time.Millisecond
 	// resolveEvery is how often the name of an endpoint that does not answer is looked up again.
 	resolveEvery   = 30 * time.Second
 	resolveTimeout = 10 * time.Second
-	// firstWait is how long the first handshake may take before the tunnel counts as failed.
-	firstWait = 30 * time.Second
 )
 
 // Tunnel is one WireGuard interface that lives in this process.
@@ -56,7 +56,7 @@ func Open(cfg Config, reach func(netip.Addr) error, logger *log.Logger) (*Tunnel
 	}
 	dev := device.NewDevice(tun, conn.NewDefaultBind(), &device.Logger{Verbosef: device.DiscardLogf, Errorf: logger.Printf})
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &Tunnel{cfg: cfg, device: dev, net: stack, reach: reach, log: logger, cancel: cancel, done: make(chan struct{}), status: tunnel.Status{State: tunnel.Connecting, Reason: "waiting for the WireGuard server to answer"}}
+	t := &Tunnel{cfg: cfg, device: dev, net: stack, reach: reach, log: logger, cancel: cancel, done: make(chan struct{}), status: tunnel.Status{State: tunnel.Connecting, Reason: "waiting for the WireGuard server to answer", Opening: true}}
 	if err := dev.IpcSet(cfg.uapi()); err != nil {
 		cancel()
 		dev.Close()
@@ -97,7 +97,7 @@ func (t *Tunnel) watch(ctx context.Context) {
 	resolved := make([]time.Time, len(t.cfg.peers))
 	endpoints := make([]netip.AddrPort, len(t.cfg.peers))
 	problems := make([]error, len(t.cfg.peers))
-	patience := time.Now().Add(firstWait)
+	patience := time.Now().Add(tunnel.FirstWait)
 	for {
 		last, err := t.handshakes()
 		var silent []string
@@ -120,12 +120,16 @@ func (t *Tunnel) watch(ctx context.Context) {
 		}
 		t.mu.Lock()
 		t.status = statusOf(strings.Join(silent, "; "), err == nil && len(silent) < len(t.cfg.peers), time.Now().Before(patience))
+		pace := checkEvery
+		if t.status.Opening {
+			pace = connectEvery
+		}
 		t.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(checkEvery):
+		case <-time.After(pace):
 		}
 	}
 }
@@ -135,7 +139,7 @@ func statusOf(silent string, up, early bool) tunnel.Status {
 		return tunnel.Status{State: tunnel.Connected, Reason: silent}
 	}
 	if early {
-		return tunnel.Status{State: tunnel.Connecting, Reason: silent}
+		return tunnel.Status{State: tunnel.Connecting, Reason: silent, Opening: true}
 	}
 
 	// WireGuard drops what it does not trust without a word, so a wrong key looks like a server that is off.
