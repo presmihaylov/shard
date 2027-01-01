@@ -23,6 +23,9 @@ const bytesPerMiB = 1024 * 1024
 // captureCgroup holds every vmm while it writes a snapshot, so the file's pages never count against its sandbox's bound; it sits beside bundle.CgroupParent, whose children are all sandboxes.
 const captureCgroup = "shard-capture"
 
+// errOutOfBound is a vmm that stays in the capture cgroup, so its guest must not run.
+var errOutOfBound = errors.New("the vmm is outside its sandbox's bound")
+
 // MemoryCeiling is memory.max on the vmm's host cgroup: the guest's whole memory and what firecracker
 // holds beside it. The guest bounds itself 32 MiB under its own memory, so the guest's killer runs
 // first on every workload; this one answers only a vmm that runs away, and it protects the host.
@@ -88,7 +91,7 @@ func (p *Provider) enterCapture(id string, pid int) error {
 // runVCPUs resumes a paused VM, back under its sandbox's bound first, so no guest ever runs in the capture cgroup.
 func (p *Provider) runVCPUs(id string, client *fcapi.Client, pid int) error {
 	if err := p.leaveCapture(id, pid); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errOutOfBound, err)
 	}
 
 	return client.Resume()

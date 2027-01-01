@@ -2,6 +2,7 @@ package firecracker_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -113,21 +114,32 @@ func TestACutCaptureIsPutBackUnderItsBoundByTheNextDaemon(t *testing.T) {
 	assertMoved(t, home, pid)
 }
 
-// A vmm that cannot go back under its bound stays paused, and runs once a later lookup moves it.
-func TestAVMMThatCannotGoBackUnderItsBoundStaysPaused(t *testing.T) {
-	h := newHarness(t)
-	spec, pid := h.runLong(t)
-	home, _ := h.bounded(t, spec)
+// stranded forks a sandbox whose cgroup takes no vmm back, so its source stays paused in the capture cgroup; home is the file to remove to let it back.
+func (h *harness) stranded(t *testing.T) (spec models.SandboxSpec, pid int, home string) {
+	t.Helper()
+
+	spec, pid = h.runLong(t)
+	home, _ = h.bounded(t, spec)
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-
 	err := h.provider.Fork(t.Context(), spec.ID, h.forkSpec(t))
 	if err == nil || !strings.Contains(err.Error(), "back under its bound") {
 		t.Fatalf("Fork over a bound that takes no vmm = %v, want the move named", err)
 	}
-	if status, err := h.provider.Status(t.Context(), spec.ID); err == nil {
-		t.Fatalf("Status while the vmm cannot go back = %+v, want the move named", status)
+
+	return spec, pid, home
+}
+
+// A vmm that cannot go back under its bound stays paused, and runs once a later lookup moves it.
+func TestAVMMThatCannotGoBackUnderItsBoundStaysPaused(t *testing.T) {
+	h := newHarness(t)
+	spec, pid, home := h.stranded(t)
+	for range 2 {
+		status, err := h.provider.Status(t.Context(), spec.ID)
+		if err != nil || status.State != models.StateUnresponsive || status.PID != pid || !strings.Contains(status.Reason, "stays paused") {
+			t.Fatalf("Status while the vmm cannot go back = %+v, %v, want unresponsive on pid %d with the move named", status, err, pid)
+		}
 	}
 	if err := os.Remove(home); err != nil {
 		t.Fatal(err)
@@ -138,4 +150,41 @@ func TestAVMMThatCannotGoBackUnderItsBoundStaysPaused(t *testing.T) {
 		t.Fatalf("Status once the bound takes it = %+v, %v, want running as pid %d", status, err, pid)
 	}
 	assertMoved(t, home, pid)
+}
+
+// The move back keeps failing, so only a teardown frees the guest's memory, and it must not need the resume.
+func TestAVMMThatCannotGoBackUnderItsBoundIsStoppedAndRemoved(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		for verb, end := range map[string]func(*harness, models.SandboxSpec) error{
+			"stop": func(h *harness, spec models.SandboxSpec) error {
+				return h.provider.Stop(t.Context(), spec.ID, stopGrace)
+			},
+			"remove": func(h *harness, spec models.SandboxSpec) error { return h.provider.Remove(t.Context(), spec.ID) },
+		} {
+			t.Run(fmt.Sprintf("%s, daemon restarted %t", verb, restart), func(t *testing.T) {
+				h := newHarness(t)
+				spec, pid, home := h.stranded(t)
+				// A cgroup that is gone refuses every move too, and unlike the fake's directory of files it leaves a remove nothing to fail on.
+				if err := os.RemoveAll(filepath.Dir(home)); err != nil {
+					t.Fatal(err)
+				}
+				if restart {
+					h.reopen(t)
+					h.provider.SetCgroupRoot(filepath.Dir(filepath.Dir(filepath.Dir(home))))
+				}
+				// The service asks for the status before either verb.
+				if status, err := h.provider.Status(t.Context(), spec.ID); err != nil || !status.Alive() {
+					t.Fatalf("Status before the %s = %+v, %v, want a live sandbox", verb, status, err)
+				}
+
+				if err := end(h, spec); err != nil {
+					t.Fatalf("%s: %v", verb, err)
+				}
+				awaitReaped(t, pid)
+				if status, err := h.provider.Status(t.Context(), spec.ID); err != nil || status.Alive() {
+					t.Errorf("Status after the %s = %+v, %v, want nothing live", verb, status, err)
+				}
+			})
+		}
+	}
 }

@@ -537,9 +537,11 @@ loop device holds the same bytes a second time until they reach the disk. Under 
 ceiling those pages made the host kill the vmm. So while the vmm writes the snapshot, with its vCPUs
 stopped, it sits in `/sys/fs/cgroup/shard-capture`, and the pages are charged there. The guest's
 memory stays charged to the sandbox. Every resume moves the vmm back first, so no guest ever runs
-outside its bound. A daemon that died inside a capture leaves the vmm there, and the next one moves it
-before it resumes it. All captures on the host share this one cgroup, and like the `shard` cgroup it
-stays on the host, empty. Its `memory.swap.max` is 0. It has no `memory.max` and no `memory.high`,
+outside its bound. A vmm that cannot move back stays paused and its sandbox reads `unresponsive`:
+every later look at it tries the move again, and `stop` and `rm --force` end it without a resume. A
+daemon that died inside a capture leaves the vmm there, and the next one moves it before it resumes
+it. All captures on the host share this one cgroup, and like the `shard` cgroup it stays on the host,
+empty. Its `memory.swap.max` is 0. It has no `memory.max` and no `memory.high`,
 because the loop device's worker is charged there too: past a `memory.max` the kernel kills the vmm,
 and a `memory.high` slows the one worker that can drain the pages, which stalls the disk of every
 sandbox. What bounds the unwritten pages of many captures is the host's own `vm.dirty_ratio`, 20% of

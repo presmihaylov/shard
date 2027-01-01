@@ -64,6 +64,8 @@ type machine struct {
 	gone bool
 	// silent is set while the vmm has not answered a probe within its bound; only stop ends it (SHARD-392, SHARD-439).
 	silent bool
+	// stranded is why the paused VM cannot run again, its vmm being outside its sandbox's bound; empty for every other vmm.
+	stranded string
 	// asking closes once the one state request out to a silent vmm ends; nil when none is out.
 	asking chan struct{}
 	// lost is the first process event or log the loop could not persist; the files say nothing true after it.
@@ -124,7 +126,7 @@ func (p *Provider) lookup(ctx context.Context, id, dir string, r record) (*machi
 	}
 	// A vmm silent for the whole bound may still thaw and give the same VM back, so it reads unresponsive and only stop kills it (SHARD-392).
 	if pin != nil && time.Since(began) >= adoptBound && ctx.Err() == nil && !p.spared(id) {
-		return p.unanswered(id, dir, r.Jail, fcapi.Open(socket, vsock), pin)
+		return p.unanswered(id, dir, r.Jail, fcapi.Open(socket, vsock), pin, "")
 	}
 	if pin != nil {
 		return nil, errors.Join(err, pin.Close())
@@ -159,7 +161,11 @@ func (p *Provider) lookup(ctx context.Context, id, dir string, r record) (*machi
 			return nil, p.endJudged(id, client, info.PID, r.Jail)
 		}
 		// A pause cut before its install leaves a paused VM with nothing to stand for it, and its stopped guest answers no handshake.
-		if err := p.runVCPUs(id, client, info.PID); err != nil {
+		err = p.runVCPUs(id, client, info.PID)
+		if errors.Is(err, errOutOfBound) {
+			return p.strand(ctx, id, dir, r.Jail, client, info.PID, silent, err)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("sandbox %s: resume the vm a cut pause left paused: %w", id, err)
 		}
 	}
@@ -274,14 +280,34 @@ func (p *Provider) endUnattached(ctx context.Context, m *machine, cause error) e
 	return nil
 }
 
-// unanswered keeps a vmm an adopt found silent, by the pin on the peer that took its dial, so each later lookup waits on its one request.
-func (p *Provider) unanswered(id, dir, jail string, client *fcapi.Client, pin *pidpin.Process) (*machine, error) {
+// strand keeps a paused vmm that cannot go back under its bound as an unresponsive one: each later lookup tries the move again, and a stop or a remove kills it with no resume.
+func (p *Provider) strand(ctx context.Context, id, dir, jail string, client *fcapi.Client, pid int, seen *machine, cause error) (*machine, error) {
+	probe, cancel := context.WithTimeout(ctx, adoptBound)
+	defer cancel()
+	info, pin, err := client.StatePinned(probe)
+	if pin == nil {
+		return nil, errors.Join(cause, err)
+	}
+	// A socket that answers for another pid is a vmm begun since, and one this process holds or spawns is its own to end.
+	if err != nil || info.PID != pid || p.spared(id) {
+		return nil, errors.Join(cause, err, pin.Close())
+	}
+	// Every lookup meets the same failure, so only the first one logs it.
+	if seen == nil || seen.stranded == "" {
+		fmt.Fprintf(os.Stderr, "firecracker: sandbox %s stays paused: %v\n", id, cause)
+	}
+
+	return p.unanswered(id, dir, jail, client, pin, fmt.Sprintf("its vmm (pid %d) could not go back under its memory bound after a snapshot, so its guest stays paused", pid))
+}
+
+// unanswered keeps a vmm an adopt found silent, or stranded for that reason, by the pin on the peer that took its dial, so each later lookup waits on its one request.
+func (p *Provider) unanswered(id, dir, jail string, client *fcapi.Client, pin *pidpin.Process, stranded string) (*machine, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if kept, found := p.unadopted[id]; found {
 		return kept, pin.Close()
 	}
-	m := &machine{id: id, dir: dir, jail: jail, client: client, pid: pin.PID(), pinned: pin, silent: true}
+	m := &machine{id: id, dir: dir, jail: jail, client: client, pid: pin.PID(), pinned: pin, silent: true, stranded: stranded}
 	p.unadopted[id] = m
 
 	return m, nil
@@ -1026,6 +1052,9 @@ func (m *machine) status(p *Provider) models.Status {
 	defer p.mu.Unlock()
 	if m.gone {
 		return models.Status{Exists: true, State: models.StateStopped, OOMKilled: oomKilled(m.dir)}
+	}
+	if m.stranded != "" {
+		return models.Status{Exists: true, State: models.StateUnresponsive, PID: m.pid, Reason: m.stranded}
 	}
 	// An unadopted vmm has no stream to the guest, so it reads unresponsive until an adopt attaches it, even past an answer.
 	if (m.silent && m.holder.Load() == nil) || m.control.Load() == nil {
