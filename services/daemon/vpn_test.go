@@ -35,3 +35,25 @@ func TestAFailedRoundIsTriedAgainWithNoOtherChange(t *testing.T) {
 		synctest.Wait()
 	})
 }
+
+// A tailnet may hand its routes over while a starting daemon writes its first rules.
+func TestARouteLearnedDuringTheFirstRoundAsksForAnother(t *testing.T) {
+	changed := func() {}
+	changes, err := watched(func(f func()) { changed = f }, func() error {
+		changed()
+		changed()
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changes:
+	default:
+		t.Fatal("the change was lost")
+	}
+	if len(changes) != 0 {
+		t.Error("two changes in one round asked for two more")
+	}
+}

@@ -49,17 +49,9 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	// One slot: a change that lands while the rules are written asks for one more round, however many there were. It is taken
-	// before the first round, or a route learned during it would be missed.
-	changes := make(chan struct{}, 1)
-	vpns.Watch(func() {
-		select {
-		case changes <- struct{}{}:
-		default:
-		}
-	})
 	defer vpns.Watch(nil)
-	if err := hostNet.ReapplyAll(ctx); err != nil {
+	changes, err := watched(vpns.Watch, func() error { return hostNet.ReapplyAll(ctx) })
+	if err != nil {
 		return err
 	}
 
@@ -99,6 +91,20 @@ func (t vpnTask) Run(ctx context.Context) (err error) {
 	}()
 
 	return server.Serve(ctx, ln)
+}
+
+// watched is the changes from before the first round on: a route learned while that round runs asks for one more.
+func watched(watch func(changed func()), apply func() error) (<-chan struct{}, error) {
+	// One slot: a change that lands while the rules are written asks for one more round, however many there were.
+	changes := make(chan struct{}, 1)
+	watch(func() {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	})
+
+	return changes, apply()
 }
 
 const (
