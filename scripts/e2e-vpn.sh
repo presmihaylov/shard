@@ -278,7 +278,8 @@ check "B's nameserver saw no name of A or C" "!asked-by-[ac]" "$(sed 's/asked-by
 for n in 1 2 3 4; do
   s vpn set --type wireguard "dead-$n" <"$LAB/dead-$n.conf" >/dev/null
   s policy create --allow "vpn:dead-$n" "pd$n" >/dev/null
-  for m in 1 2 3; do s create --name "d$n-$m" --vpn "dead-$n" --policy "pd$n" "$IMAGE" >/dev/null 2>&1; done
+  # Firecracker sets the whole disk aside, 10 GiB by default, and needs more than the 2 GiB of its swap file.
+  for m in 1 2 3; do s create --disk 3GiB --name "d$n-$m" --vpn "dead-$n" --policy "pd$n" "$IMAGE" >/dev/null; done
   settle "dead-$n"
 done
 check "with nothing else going on, B's lookups are answered" "20 of 20" "$(answered)"
