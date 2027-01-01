@@ -114,3 +114,20 @@ func TestATailnetsNamesAndNameserversAreBounded(t *testing.T) {
 		t.Errorf("one name more: over %q, and %d names stay closed", over.Over, len(over.Domains))
 	}
 }
+
+// It claims every private range, so until it says why, it would take them from the sandbox's other VPN.
+func TestATailnetPastALimitIsDownFromTheFirstMomentAfterARestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := save(dir, network{}.after(stateOf(manyRoutes(tunnel.MaxRoutes)...), nil)); err != nil {
+		t.Fatal(err)
+	}
+	held, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What Open makes of it, before the first check.
+	again := &Tunnel{net: held, status: tunnel.Status{State: tunnel.Connecting, Opening: true}}
+	if status := again.Status(); status.Limit == nil || status.Up() || status.Opening {
+		t.Errorf("after the restart it is %+v", status)
+	}
+}

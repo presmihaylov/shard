@@ -161,9 +161,6 @@ func (t *Tunnel) check(ctx context.Context) bool {
 
 	t.mu.Lock()
 	next := t.net.after(state, config)
-	if next.Over != "" {
-		status = tunnel.Status{State: tunnel.Failed, Reason: next.Over + ": give it less, then set the VPN again", Limit: &tunnel.LimitError{Reason: next.Over}}
-	}
 	changed := !next.same(t.net)
 	came := status.Up() && !t.status.Up()
 	t.net = next
@@ -386,7 +383,7 @@ func (t *Tunnel) Search() string {
 // Exchange answers the tailnet's own names here, and asks its nameserver for any other.
 func (t *Tunnel) Exchange(ctx context.Context, proto string, name string, msg []byte) ([]byte, error) {
 	t.mu.Lock()
-	up := t.status.Up()
+	up := t.statusLocked().Up()
 	domain := tunnel.Match(name, t.domainsLocked())
 	servers := t.net.Domains[domain]
 	t.mu.Unlock()
@@ -415,6 +412,15 @@ func (t *Tunnel) domainsLocked() []string {
 func (t *Tunnel) Status() tunnel.Status {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	return t.statusLocked()
+}
+
+// statusLocked has a tailnet past a limit down from the start, before the device says anything.
+func (t *Tunnel) statusLocked() tunnel.Status {
+	if over := t.net.Over; over != "" {
+		return tunnel.Status{State: tunnel.Failed, Reason: over + ": give it less, then set the VPN again", Limit: &tunnel.LimitError{Reason: over}}
+	}
 
 	return t.status
 }

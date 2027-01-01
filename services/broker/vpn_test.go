@@ -442,6 +442,11 @@ func TestAVPNPastALimitTakesNothingFromAHealthyOne(t *testing.T) {
 	if route, err := vpn.Route(t.Context(), source, web); err != nil || route.VPN != "one" {
 		t.Errorf("a new connection goes to %q, %v", route.VPN, err)
 	}
+	_, restarted, again, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one", "two"}}, models.Sandbox{}, "vpn:one", "vpn:two")
+	again["two"] = tunnels["two"]
+	if route, err := restarted.Route(t.Context(), source, web); err != nil || route.VPN != "one" {
+		t.Errorf("the first connection after a restart goes to %q, %v", route.VPN, err)
+	}
 	if route, err := vpn.Route(t.Context(), source, netip.MustParseAddrPort("10.60.0.1:443")); err == nil {
 		t.Errorf("what no live VPN carries went to %q", route.VPN)
 	}
