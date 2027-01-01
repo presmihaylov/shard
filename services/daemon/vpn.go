@@ -28,6 +28,12 @@ type vpnTask struct {
 func (vpnTask) Name() string { return "vpn" }
 
 func (t vpnTask) Run(ctx context.Context) (err error) {
+	if err := t.deps.vpnPortError(); err != nil {
+		// A sandbox that starts has no VPN to wait for.
+		t.up.open()
+
+		return err
+	}
 	repo, err := t.deps.repo()
 	if err != nil {
 		return err
@@ -130,6 +136,13 @@ func follow(ctx context.Context, changes <-chan struct{}, first time.Duration, a
 			wait = min(2*wait, retryMost)
 		}
 	}
+}
+
+func (d *deps) vpnPortError() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.vpnClosed
 }
 
 // forget drops the names of sandboxes that are gone.

@@ -78,6 +78,8 @@ type Config struct {
 	Firewall HostFirewall
 	// VPNPort is the gateway port of the VPN forwarder, tunnel.Port by default; the daemon picks another when a sandbox published that one.
 	VPNPort uint16
+	// VPNClosed says the daemon has no such port: what a sandbox sends to a VPN is dropped, so whoever holds the port never gets it.
+	VPNClosed bool
 }
 
 // rulesHost is where the ruleset is loaded and read back, and the bridge it judges: the netns manager, or a test's fake.

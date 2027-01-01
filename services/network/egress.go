@@ -192,7 +192,7 @@ func (s *Service) ruleset(chains []Chain, leases []netip.Addr, sets namedSets, n
 		if len(chain.SSH) != 0 {
 			s.writeProxied(&b, chain, strconv.Itoa(sshproxy.Port), sshproxy.MaxSourceConns)
 		}
-		if len(chain.VPN) != 0 {
+		if len(chain.VPN) != 0 && !s.cfg.VPNClosed {
 			s.writeProxied(&b, chain, strconv.Itoa(int(s.cfg.VPNPort)), tunnel.MaxSourceConns)
 		}
 	}

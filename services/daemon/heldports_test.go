@@ -7,10 +7,12 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/pkg/tunnel"
 )
 
@@ -161,15 +163,21 @@ func TestAFailedReconcileGivesThePortsBackUnderTheHostLock(t *testing.T) {
 	}
 }
 
+// publishing is one sandbox with a public forward on each port of the range.
+func publishing(from, to uint16) []models.Sandbox {
+	sb := models.Sandbox{ID: "old"}
+	for port := from; port <= to; port++ {
+		sb.Ports = append(sb.Ports, models.PortForward{HostPort: port, GuestPort: 80, Public: true})
+	}
+
+	return []models.Sandbox{sb}
+}
+
 func TestTheVPNPortLeavesAForwardASandboxHadBefore(t *testing.T) {
 	gateway := netip.MustParseAddr("127.0.0.1")
-	if got := freeVPNPort(gateway, nil); got != tunnel.Port {
-		t.Skipf("port %d is in use on this host", tunnel.Port)
-	}
-	published := []models.Sandbox{{ID: "old", Ports: []models.PortForward{{HostPort: tunnel.Port, GuestPort: 80, Public: true}}}}
-	port := freeVPNPort(gateway, published)
-	if port == tunnel.Port {
-		t.Fatal("the daemon took the port an existing sandbox published")
+	port, err := freeVPNPort(gateway, publishing(tunnel.Port, tunnel.Port))
+	if err != nil || port == tunnel.Port {
+		t.Fatalf("the daemon took port %d, %v, which an existing sandbox published", port, err)
 	}
 	held := &heldPorts{}
 	held.hold(gateway, []uint16{port}, nil)
@@ -185,5 +193,31 @@ func TestTheVPNPortLeavesAForwardASandboxHadBefore(t *testing.T) {
 	}
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheVPNPortIsNeverOneTheDaemonItselfNeeds(t *testing.T) {
+	gateway := netip.MustParseAddr("127.0.0.1")
+	for _, last := range []uint16{proxy.PlainPort - 1, proxy.TLSPort - 1} {
+		port, err := freeVPNPort(gateway, publishing(tunnel.Port, last))
+		if err != nil || slices.Contains(fixedPorts, port) || port <= last {
+			t.Errorf("with %d to %d published it took %d, %v", tunnel.Port, last, port, err)
+		}
+	}
+}
+
+func TestWithNoFreePortTheVPNsAloneFail(t *testing.T) {
+	_, err := freeVPNPort(netip.MustParseAddr("127.0.0.1"), publishing(tunnel.Port, tunnel.Port+vpnPortTries))
+	if err == nil {
+		t.Fatal("a port was found where every one is published")
+	}
+	up := newGate()
+	if got := (vpnTask{deps: &deps{vpnClosed: err}, up: up}).Run(t.Context()); !errors.Is(got, err) {
+		t.Errorf("the vpn task answered %v, want %v", got, err)
+	}
+	select {
+	case <-up.ch:
+	default:
+		t.Error("the sandboxes that start with the daemon still wait for the VPNs")
 	}
 }

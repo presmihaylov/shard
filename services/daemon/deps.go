@@ -78,6 +78,8 @@ type deps struct {
 	vpnNamesSvc   *broker.VPNs
 	// vpnPort is the gateway port picked for the VPN forwarder, and zero for the usual one.
 	vpnPort uint16
+	// vpnClosed is why there is no such port, and then the VPNs alone do not work.
+	vpnClosed error
 
 	unreadableLogSvc *sandboxstate.UnreadableLog
 	// states is the supervisor's live task registry, set once before the tasks run, so GET /v0/daemon reports it.
@@ -300,7 +302,7 @@ func (d *deps) netLocked() (hostNetwork, error) {
 
 	// The provider says whether its sandboxes own their namespaces, and it is asked at the first
 	// Allocate, not here: the proxy builds the network at boot on a host that may have no substrate.
-	cfg := network.Config{Root: d.cfg.Root, Nameservers: d.resolvers(), Floor: d.floor, Egress: source, Userns: d.userns, Report: d.logger().Printf, Firewall: hostfw.Local(), VPNPort: d.vpnPort}
+	cfg := network.Config{Root: d.cfg.Root, Nameservers: d.resolvers(), Floor: d.floor, Egress: source, Userns: d.userns, Report: d.logger().Printf, Firewall: hostfw.Local(), VPNPort: d.vpnPort, VPNClosed: d.vpnClosed != nil}
 	// A microVM gets a tap beside its veth, inside the namespace its vmm joins.
 	cfg.Tap = d.providerName() == firecracker.Name
 	svc, err := network.New(cfg, manager)
