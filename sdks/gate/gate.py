@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import functools
 import hashlib
 import http.client
@@ -64,6 +65,8 @@ HOST_PATHS = (
 PUBLIC_USES = {"address": ("EgressDecision", "Port", "HostAddress"), "path": ("MkdirRequest",), "rebuild": ("Capabilities",)}
 # The one denied key a client needs: the new sandbox token, in the answer that creates it and nowhere else.
 TOKEN_KEY, TOKEN_SCHEMA, TOKEN_ANSWER = "token", "CreatedToken", "POST /v0/tokens (201)"
+# The caller picks this name for the device in its own tailnet, so it names no host, and no answer has the key.
+DEVICE_NAME = ("VPNRequest", "hostname")
 NDJSON = "application/x-ndjson"
 # A WebSocket handshake; the key is any 16 bytes in base64.
 WEBSOCKET = {
@@ -505,7 +508,7 @@ class Gate:
         found += [
             f"the spec has the property {name} in {owner or 'an inline schema'}"
             for owner, name in owned_properties(spec)
-            if DENIED_KEY.search(name) and (owner, name) != (TOKEN_SCHEMA, TOKEN_KEY)
+            if DENIED_KEY.search(name) and (owner, name) not in ((TOKEN_SCHEMA, TOKEN_KEY), DEVICE_NAME)
         ]
         # A renamed schema must fail here by name, not as a KeyError in leak.responses.
         found += [f"PUBLIC_USES names {schema}, which the spec does not declare" for uses in PUBLIC_USES.values() for schema in uses if schema not in spec["components"]["schemas"]]
@@ -593,6 +596,7 @@ class Gate:
         self.sweep_files(box)
         self.sweep_grants(box, sid)
         self.sweep_ssh_keys(box)
+        self.sweep_vpns(box)
         self.sweep_ports(box)
         self.sweep_tokens(sid)
         self.sweep_processes()
@@ -705,6 +709,19 @@ class Gate:
         self.sweep("DELETE", f"/v0/ssh-keys/{made}/servers", login)
         for name in (made, stored):
             self.sweep("DELETE", f"/v0/ssh-keys/{name}")
+
+    def sweep_vpns(self, box: str) -> None:
+        """A WireGuard VPN whose server never answers: it is stored, granted and read all the same."""
+        name = f"gate-vpn-{self.tag}"
+        self.owned.append(f"/v0/vpns/{name}?force=true")
+        private, public = (base64.b64encode(os.urandom(32)).decode() for _ in range(2))
+        config = f"[Interface]\nPrivateKey = {private}\nAddress = 10.50.0.2/32\n[Peer]\nPublicKey = {public}\nAllowedIPs = 10.50.0.0/24\nEndpoint = 192.0.2.1:51820\n"
+        self.sweep("PUT", f"/v0/vpns/{name}", {"type": "wireguard", "config": config})
+        self.sweep("PUT", f"{box}/vpns/{name}")
+        for path in ("/v0/vpns", f"/v0/vpns/{name}", box):
+            self.sweep("GET", path)
+        self.sweep("DELETE", f"{box}/vpns/{name}")
+        self.sweep("DELETE", f"/v0/vpns/{name}")
 
     def sweep_ports(self, box: str) -> None:
         """A private forward of the running sandbox, so its answer names the addresses the host listens on."""
