@@ -1,0 +1,289 @@
+package broker
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/presmihaylov/shard/models"
+	"github.com/presmihaylov/shard/pkg/dns"
+	"github.com/presmihaylov/shard/pkg/tunnel"
+	"github.com/presmihaylov/shard/services/egress"
+	"github.com/presmihaylov/shard/services/network"
+)
+
+// Tunnels is the part of the VPN service the broker reads, once per connection and lookup.
+type Tunnels interface {
+	Tunnel(name string) tunnel.Tunnel
+	Routes(name string) []netip.Prefix
+}
+
+// VPNs is the live VPNs, and the names each one's own nameserver gave each sandbox.
+type VPNs struct {
+	tunnels Tunnels
+	names   *network.Names
+}
+
+func NewVPNs(tunnels Tunnels) *VPNs { return &VPNs{tunnels: tunnels, names: &network.Names{}} }
+
+// everywhere keeps private answers, since a VPN's own nameserver is the one source whose word on them counts.
+var everywhere = network.Floor{Opened: network.Private}
+
+func (v *VPNs) answered(id, vpn, name string, answers []dns.Answer) error {
+	private := slices.DeleteFunc(slices.Clone(answers), func(a dns.Answer) bool { return !everywhere.Opens(a.Addr.Unmap()) })
+
+	return v.names.Record(id+"/"+vpn, name, private, everywhere)
+}
+
+// Keep forgets what the sandboxes that are gone resolved.
+func (v *VPNs) Keep(ids map[string]bool) {
+	v.names.Keep(func(key string) bool {
+		id, _, _ := strings.Cut(key, "/")
+
+		return ids[id]
+	})
+}
+
+// behindVPN sends one allowed lookup to the nameserver behind a VPN.
+type behindVPN struct {
+	tunnel    tunnel.Tunnel
+	vpn, name string
+	// spelled is a name a vpn rule names, which opens nothing outside the VPN.
+	spelled bool
+}
+
+// Exchange fails for a VPN that is down, so its names are asked nowhere else.
+func (b *behindVPN) Exchange(ctx context.Context, proto string, msg []byte) ([]byte, error) {
+	if b.tunnel == nil {
+		return nil, fmt.Errorf("vpn %s did not start", b.vpn)
+	}
+	full := b.name
+	if search := b.tunnel.Search(); search != "" && !strings.Contains(b.name, ".") {
+		full = b.name + "." + search
+	}
+	asked, err := renamed(msg, full)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := b.tunnel.Exchange(ctx, proto, full, asked)
+	if err != nil {
+		return nil, fmt.Errorf("vpn %s: %w", b.vpn, err)
+	}
+	if full == b.name {
+		return answer, nil
+	}
+
+	return renamed(answer, b.name)
+}
+
+// renamed puts a one-label question under the network's domain on the way out, and an answer back under the name the guest asked.
+func renamed(msg []byte, name string) ([]byte, error) {
+	var m dnsmessage.Message
+	if err := m.Unpack(msg); err != nil {
+		return nil, fmt.Errorf("read a dns message: %w", err)
+	}
+	to, err := dnsmessage.NewName(name + ".")
+	if err != nil {
+		return nil, fmt.Errorf("name a dns message: %w", err)
+	}
+	if len(m.Questions) != 1 || strings.EqualFold(m.Questions[0].Name.String(), to.String()) {
+		return msg, nil
+	}
+	from := m.Questions[0].Name.String()
+	m.Questions[0].Name = to
+	for i := range m.Answers {
+		if strings.EqualFold(m.Answers[i].Header.Name.String(), from) {
+			m.Answers[i].Header.Name = to
+		}
+	}
+
+	return m.Pack()
+}
+
+// nameBehind is the VPN of the sandbox whose nameserver takes name, and the decision on asking it; nil leaves the name to the usual nameservers.
+func (b *Broker) nameBehind(sb models.Sandbox, name string) (*behindVPN, egress.Decision, error) {
+	if b.vpns == nil {
+		return nil, egress.Decision{}, nil
+	}
+	spelled, err := b.egress.SpelledVPN(sb, name)
+	if err != nil {
+		return nil, egress.Decision{}, err
+	}
+	if spelled != "" {
+		behind := &behindVPN{vpn: spelled, name: name, spelled: true}
+		if !slices.Contains(sb.VPNs, spelled) {
+			return behind, egress.Decision{Action: models.ActionDeny, ID: network.RulePrivate, Reason: "the policy asks for " + name + " through vpn " + spelled + ", which the sandbox was not given"}, nil
+		}
+		behind.tunnel = b.vpns.tunnels.Tunnel(spelled)
+		decision, err := b.egress.DecideVPNName(sb, spelled, name, b.vpns.tunnels.Routes(spelled), true)
+
+		return behind, decision, err
+	}
+	var best *behindVPN
+	domain := ""
+	for _, vpn := range sb.VPNs {
+		t := b.vpns.tunnels.Tunnel(vpn)
+		if t == nil {
+			continue
+		}
+		// A grant refuses two VPNs with one domain, and a tailnet that gains one later leaves the first in charge.
+		if under := tunnel.Match(name, t.Domains()); len(under) > len(domain) {
+			best, domain = &behindVPN{tunnel: t, vpn: vpn, name: name}, under
+		}
+	}
+	if best == nil {
+		return nil, egress.Decision{}, nil
+	}
+	whole := domain == tunnel.EveryName
+	decision, err := b.egress.DecideVPNName(sb, best.vpn, name, b.vpns.tunnels.Routes(best.vpn), whole)
+	if err != nil {
+		return nil, egress.Decision{}, err
+	}
+	// A VPN that takes every name is asked only for one a rule spells, so any other goes where it did before the grant.
+	if whole && decision.Action != models.ActionAllow {
+		return nil, egress.Decision{}, nil
+	}
+
+	return best, decision, nil
+}
+
+// VPN implements tunnel.Director: the sandbox's own VPNs come first and the destination second, so an address is never looked for in a VPN it was not given.
+type VPN struct {
+	broker *Broker
+	vpns   *VPNs
+}
+
+// NewVPN shares the broker's records, rules and log.
+func NewVPN(b *Broker, vpns *VPNs) *VPN { return &VPN{broker: b, vpns: vpns} }
+
+// Route finds the one VPN of the sandbox that carries the destination and logs the decision; one that cannot be logged is refused.
+func (v *VPN) Route(_ context.Context, source netip.Addr, destination netip.AddrPort) (tunnel.Route, error) {
+	sb, err := v.broker.sandbox(source)
+	if err != nil {
+		return tunnel.Route{}, err
+	}
+	route := tunnel.Route{Source: source, Destination: destination, Owner: sb.ID}
+	own, err := protected(destination.Addr())
+	if err != nil {
+		return tunnel.Route{}, err
+	}
+	if own {
+		return tunnel.Route{}, v.refuse(route, egress.Decision{Action: models.ActionDeny, ID: network.RuleLocal, Reason: "the address is the host's own, or one a cloud answers its servers on"})
+	}
+	carriers := v.carriers(sb, destination.Addr())
+	if len(carriers) != 1 {
+		reason := "no VPN of this sandbox carries the address"
+		if len(carriers) > 1 {
+			reason = "the VPNs " + strings.Join(carriers, " and ") + " both carry the address, so neither is used"
+		}
+
+		return tunnel.Route{}, v.refuse(route, egress.Decision{Action: models.ActionDeny, ID: network.RulePrivate, Reason: reason})
+	}
+	route.VPN = carriers[0]
+	route.Tunnel = v.vpns.tunnels.Tunnel(route.VPN)
+	if route.Tunnel == nil {
+		return tunnel.Route{}, v.refuse(route, egress.Decision{Action: models.ActionDeny, ID: network.RuleTunnel, Reason: "the VPN did not start"})
+	}
+	route.Names = v.vpns.names.Lookup(sb.ID+"/"+route.VPN, destination.Addr())
+	decision, err := v.broker.egress.DecideVPN(sb, route.VPN, route.Names, destination)
+	if err != nil {
+		return tunnel.Route{}, err
+	}
+	if decision.Action != models.ActionAllow {
+		return tunnel.Route{}, v.refuse(route, decision)
+	}
+	if status := route.Tunnel.Status(); !status.Up() {
+		return tunnel.Route{}, v.refuse(route, egress.Decision{Action: models.ActionDeny, ID: network.RuleTunnel, Reason: "the VPN is not up: " + status.Reason})
+	}
+
+	return route, v.record(route, decision)
+}
+
+// metadata is where one cloud answers its servers inside the range every tailnet uses; the others are in no range a VPN may carry.
+var metadata = netip.MustParseAddr("100.100.100.200")
+
+// protected says addr stays closed though a VPN carries it, so a network that offers the host's own address gets nothing meant for the host.
+func protected(addr netip.Addr) (bool, error) {
+	if addr == metadata {
+		return true, nil
+	}
+	held, err := net.InterfaceAddrs()
+	if err != nil {
+		return false, fmt.Errorf("read the addresses of the host: %w", err)
+	}
+
+	return slices.ContainsFunc(held, func(a net.Addr) bool {
+		prefix, err := netip.ParsePrefix(a.String())
+
+		return err == nil && prefix.Addr().Unmap() == addr
+	}), nil
+}
+
+// carriers is every VPN of the sandbox with the address behind it.
+func (v *VPN) carriers(sb models.Sandbox, addr netip.Addr) []string {
+	var names []string
+	for _, name := range sb.VPNs {
+		if slices.ContainsFunc(v.vpns.tunnels.Routes(name), func(p netip.Prefix) bool { return p.Contains(addr) }) {
+			names = append(names, name)
+		}
+	}
+
+	return names
+}
+
+func (v *VPN) refuse(route tunnel.Route, decision egress.Decision) error {
+	if err := v.record(route, decision); err != nil {
+		return err
+	}
+
+	return &tunnel.Refusal{Reason: decision.Reason}
+}
+
+func (v *VPN) record(route tunnel.Route, decision egress.Decision) error {
+	record := egress.Record{
+		Time:    time.Now().UTC(),
+		Source:  egress.SourceVPN,
+		Verdict: string(decision.Action),
+		Host:    strings.Join(route.Names, ","),
+		Port:    int(route.Destination.Port()),
+		Address: route.Destination.Addr().String(),
+		Rule:    decision.ID,
+		Reason:  decision.Reason,
+	}
+	if route.VPN != "" {
+		record.Reason = "vpn " + route.VPN + ": " + decision.Reason
+	}
+	if decision.Rule.Destination.Kind != "" {
+		record.RuleText = egress.FormatRule(decision.Rule.Rule)
+	}
+	if err := v.broker.log.Append(route.Owner, record); err != nil {
+		return fmt.Errorf("log the egress decision of sandbox %s: %w", route.Owner, err)
+	}
+
+	return nil
+}
+
+// Failed is the second record of an allowed connection, because the far side did not answer.
+func (v *VPN) Failed(_ context.Context, route tunnel.Route, cause error) error {
+	return v.record(route, egress.Decision{Action: models.ActionDeny, ID: network.RuleTunnel, Reason: "could not connect: " + cause.Error()})
+}
+
+// Allowed judges an open connection again by what it was let through as: the same sandbox, VPN, tunnel and names.
+func (v *VPN) Allowed(_ context.Context, route tunnel.Route) (bool, error) {
+	sb, err := v.broker.sandbox(route.Source)
+	if err != nil {
+		return false, err
+	}
+	if sb.ID != route.Owner || v.vpns.tunnels.Tunnel(route.VPN) != route.Tunnel || !slices.Equal(v.carriers(sb, route.Destination.Addr()), []string{route.VPN}) {
+		return false, nil
+	}
+	decision, err := v.broker.egress.DecideVPN(sb, route.VPN, route.Names, route.Destination)
+
+	return err == nil && decision.Action == models.ActionAllow, err
+}

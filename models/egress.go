@@ -20,12 +20,16 @@ const (
 	DestinationDomainSuffix DestinationKind = "domain-suffix"
 	// DestinationGroup is a named set of prefixes; any is the only one.
 	DestinationGroup DestinationKind = "group"
+	// DestinationVPN is what one VPN of the sandbox carries, by the VPN's name: all of it, or Target alone.
+	DestinationVPN DestinationKind = "vpn"
 )
 
 // Destination is where a rule applies.
 type Destination struct {
-	Kind  DestinationKind `json:"kind" enum:"cidr,domain,domain-suffix,group"`
+	Kind  DestinationKind `json:"kind" enum:"cidr,domain,domain-suffix,group,vpn"`
 	Value string          `json:"value"`
+	// Target is only for a vpn, as a rule spells it: 10.0.0.5/32, db.corp.internal or suffix:corp.internal.
+	Target string `json:"target,omitempty" doc:"The one address, range or name behind the VPN, for a rule that does not open all of it."`
 }
 
 // Rule is one line of a policy. Protocol empty means every protocol, and then Ports is empty too.

@@ -78,6 +78,7 @@ pkg/conntrack/             the kernel's connection tracking table, over netlink
 pkg/store/                 atomic file write, the daemon singleton lock
 pkg/proxy/                 intercepting HTTP and TLS proxy
 pkg/sshproxy/              the ssh server and client that log in for a sandbox and relay its session
+pkg/tunnel/                the WireGuard and Tailscale connections, in user space, and the forwarder into them
 pkg/reflink/               one clone by reference, and whether a directory's filesystem does it
 pkg/xfs/                   mkfs.xfs, the loop mount and the fstab line of one image
 pkg/size/                  the size a flag takes, read and written in whole MiB
@@ -93,6 +94,7 @@ services/broker/           the proxy director: judge a request, put the secret v
 services/egress/           compile and apply policy
 services/secret/           grants and destination binding
 services/sshkey/           the stored ssh keys and the servers each one may log in to
+services/vpn/              the stored vpns and the tunnel the daemon keeps open for each
 services/datadir/          the root on a reflink filesystem: probe, provision the image, or refuse
 services/daemon/           shard daemon: the wiring of every layer, and the background work
 services/api/              the REST handlers the daemon serves over its unix socket

@@ -319,7 +319,7 @@ func TestARecheckEndsADirectFlowToAPortTheGuestIsNowRedirectedOn(t *testing.T) {
 	target, _ := echoTCP(t)
 	var mu sync.Mutex
 	redirected := false
-	host, drops, _ := redirecting(t, func(netip.Addr) bool {
+	host, drops, _ := redirecting(t, func(Flow) bool {
 		mu.Lock()
 		defer mu.Unlock()
 

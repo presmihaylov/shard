@@ -35,6 +35,12 @@ type Service struct {
 	local   network.Local
 	floor   network.Floor
 	keys    SSHKeys
+	vpns    VPNs
+}
+
+// VPNs reads what is behind each VPN now.
+type VPNs interface {
+	Routes(name string) []netip.Prefix
 }
 
 // SSHKeys reads the servers a key is allowed on.
@@ -63,6 +69,26 @@ func (s *Service) WithSSHKeys(keys SSHKeys) *Service {
 	s.keys = keys
 
 	return s
+}
+
+// WithVPNs compiles the ranges behind each sandbox's VPNs into its chain.
+func (s *Service) WithVPNs(vpns VPNs) *Service {
+	s.vpns = vpns
+
+	return s
+}
+
+// behind is every range behind the sandbox's VPNs, folded, as nft refuses overlapping intervals in one set.
+func (s *Service) behind(sb models.Sandbox) []netip.Prefix {
+	if s.vpns == nil {
+		return nil
+	}
+	var routes []netip.Prefix
+	for _, name := range sb.VPNs {
+		routes = append(routes, s.vpns.Routes(name)...)
+	}
+
+	return network.Fold(routes)
 }
 
 func onDNSPort(nameservers []netip.Addr) []netip.AddrPort {
@@ -212,6 +238,8 @@ func (s *Service) Chains(ctx context.Context) ([]network.Chain, error) {
 			continue
 		}
 
+		// Without a policy nothing behind a VPN is open, and the private floor drops all of it.
+		chain.VPN = s.behind(sb)
 		effective, err := s.Effective(sb)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox %s: %w", sb.ID, err)
@@ -283,6 +311,8 @@ func compile(rule EffectiveRule) (network.Compiled, error) {
 		compiled.Host = rule.Destination.Value
 	case models.DestinationDomainSuffix:
 		compiled.Host, compiled.Suffix = rule.Destination.Value, true
+	case models.DestinationVPN:
+		// The VPN forwarder judges it. With no prefix it matches nothing on the host's own network.
 	default:
 		return network.Compiled{}, fmt.Errorf("the host cannot enforce a %s rule", rule.Destination.Kind)
 	}

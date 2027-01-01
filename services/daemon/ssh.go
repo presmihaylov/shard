@@ -84,7 +84,7 @@ func (d *deps) sshFront() (net.Listener, error) {
 			return nil, err
 		}
 
-		return stack.Captured(), nil
+		return stack.Captured(sshproxy.Port), nil
 	}
 	front, err := d.frontLocked()
 	if err != nil {

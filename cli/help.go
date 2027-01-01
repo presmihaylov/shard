@@ -89,6 +89,7 @@ var (
 	snapshotArg  = row{"SNAPSHOT", "snapshot ID or name"}
 	secretArg    = row{"NAME", "secret name"}
 	sshKeyArg    = row{"NAME", "ssh key name"}
+	vpnArg       = row{"NAME", "vpn name"}
 	sshServerArg = row{"USER@HOST[:PORT]", "user and server; port 22 by default"}
 	policyArg    = row{"NAME", "policy name"}
 )
@@ -102,7 +103,7 @@ var verbGroups = []struct {
 	verbs []string
 }{
 	{"Sandboxes", []string{"create", "run", "exec", "shell", "ssh", "ssh-config", "ssh-proxy", "list", "ps", "logs", "kill", "inspect", "stop", "start", "resize", "rebuild", "remove", "prune", "pause", "resume", "fork", "cp", "port"}},
-	{"Images, snapshots, secrets, ssh keys and network policies", []string{"pull", "image", "snapshot", "secret", "ssh-key", "policy"}},
+	{"Images, snapshots, secrets, ssh keys, vpns and network policies", []string{"pull", "image", "snapshot", "secret", "ssh-key", "vpn", "policy"}},
 	{"Host and access", []string{"capabilities", "daemon", "info", "serve", "setup", "tokens", "version"}},
 }
 
@@ -111,6 +112,7 @@ var sandboxFlagHelps = []flagHelp{
 	{"--name <name>", "sandbox name to use instead of its ID", ""},
 	{"--env KEY=VALUE", "set an environment variable; repeatable", ""},
 	{"--secret <[VAR=]NAME>", "let the sandbox use a stored secret, as $NAME or as $VAR; repeatable", ""},
+	{"--vpn <name>", "let the sandbox use a stored vpn, as far as its policy allows; repeatable", ""},
 	{"--ssh-key <name>", "let the sandbox log in to servers with a stored ssh key; repeatable", ""},
 	{"--policy <name>", "outbound network policy", ""},
 	{"--workdir <dir>", "default directory for commands", ""},
@@ -864,6 +866,84 @@ var helps = map[string]verbHelp{
 		notes:    []note{para("Takes effect at once and ends the connections the sandbox made with the key.")},
 		examples: []string{"shard ssh-key ungrant agent web"},
 	},
+	"vpn": {
+		usage:   []string{"vpn COMMAND [OPTIONS] [ARGS...]"},
+		summary: "manage vpns and sandbox access to them",
+		notes: []note{
+			para(
+				"A sandbox reaches a private network through a WireGuard or Tailscale connection on the host.",
+				"It never gets the keys and needs no vpn client.",
+			),
+			para(
+				"A vpn opens nothing by itself. The sandbox's policy must allow it, for example with 'vpn:office'.",
+				"Only TCP connections that the sandbox opens, and lookups of the network's names, go through a vpn.",
+			),
+		},
+		examples: []string{
+			"shard vpn set --type wireguard office < office.conf",
+			"shard policy create --allow vpn:office office-only",
+			"shard create --name agent --vpn office --policy office-only alpine",
+		},
+	},
+	"vpn set": {
+		usage:   []string{"vpn set [OPTIONS] NAME"},
+		summary: "store or replace a vpn",
+		args:    []row{{"NAME", "vpn name; up to 64 lower-case letters, digits and hyphens"}},
+		flags: []flagHelp{
+			{"--type <type>", "wireguard or tailscale; required", ""},
+			{"--hostname <name>", "device name in the tailnet; tailscale only", "shard-NAME"},
+			{"--control-url <url>", "control server to use instead of Tailscale's; tailscale only", ""},
+		},
+		notes: []note{
+			para("Reads a WireGuard config or a Tailscale auth key from input."),
+			para(
+				"Make a WireGuard key for this host alone. Two connections with one key cut each other off.",
+				"Use a tagged Tailscale auth key. shard deletes the key once the device has joined.",
+			),
+			para("Sandboxes that hold the vpn keep it when you replace it. Their open connections through it end."),
+		},
+		examples: []string{
+			"shard vpn set --type wireguard office < office.conf",
+			"shard vpn set --type tailscale tailnet < auth-key",
+		},
+	},
+	"vpn list": {
+		usage:    []string{"vpn list [OPTIONS]"},
+		summary:  "list vpns",
+		flags:    []flagHelp{formatTableHelp},
+		examples: []string{"shard vpn list", "shard vpn list --format json"},
+	},
+	"vpn show": {
+		usage:    []string{"vpn show [OPTIONS] NAME"},
+		summary:  "show a vpn's status, identity, routes and sandboxes",
+		args:     []row{vpnArg},
+		flags:    []flagHelp{formatTableHelp},
+		examples: []string{"shard vpn show office"},
+	},
+	"vpn remove": {
+		usage:    []string{"vpn remove [OPTIONS] NAME"},
+		summary:  "delete a vpn",
+		args:     []row{vpnArg},
+		flags:    []flagHelp{{"--force", "delete the vpn even if a sandbox uses it, and end its connections", ""}},
+		examples: []string{"shard vpn remove office"},
+	},
+	"vpn grant": {
+		usage:   []string{"vpn grant SANDBOX NAME"},
+		summary: "let a sandbox use a vpn",
+		args:    []row{sandboxArg, vpnArg},
+		notes: []note{para(
+			"Takes effect at once, even while the sandbox runs. The sandbox's policy must allow the vpn too.",
+			"One sandbox cannot hold two vpns with overlapping ranges, so it can hold one Tailscale vpn.",
+		)},
+		examples: []string{"shard vpn grant agent office"},
+	},
+	"vpn ungrant": {
+		usage:    []string{"vpn ungrant SANDBOX NAME"},
+		summary:  "take a vpn off a sandbox",
+		args:     []row{sandboxArg, vpnArg},
+		notes:    []note{para("Takes effect at once and ends the connections the sandbox has open through the vpn.")},
+		examples: []string{"shard vpn ungrant agent office"},
+	},
 	"policy": {
 		usage:   []string{"policy COMMAND [OPTIONS] [ARGS...]"},
 		summary: "manage outbound network rules and view network logs",
@@ -890,12 +970,15 @@ var helps = map[string]verbHelp{
 				"Domain rules default to TCP ports 80 and 443.",
 				"Other TCP ports, except 53, are matched through the sandbox's own DNS lookups.",
 				"Domain rules also allow the DNS access needed to resolve their names.",
+				"'vpn:NAME' matches everything a sandbox reaches through that vpn, over TCP.",
+				"'vpn:NAME DESTINATION' matches one domain, address or range behind it.",
 				"Use '--allow dns' to allow DNS explicitly. '--deny dns' is not supported.",
 			}},
 		},
 		examples: []string{
 			"shard policy create --allow api.example.com api-only",
 			`shard policy create --allow "203.0.113.0/24 tcp:22" ssh-only`,
+			`shard policy create --allow "vpn:office db.corp.internal tcp:5432" office-db`,
 			`shard policy create --allow "suffix:supabase.co tcp:5432,6543" postgres`,
 		},
 	},

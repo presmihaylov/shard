@@ -101,10 +101,19 @@ func (f Flow) judged(v Verdict) Drop {
 	return d
 }
 
+// laneOf is the lane that takes a TCP flow unjudged, and 0 for none.
+func (s *Stack) laneOf(flow Flow) uint16 {
+	if s.cfg.Captured == nil {
+		return 0
+	}
+
+	return s.cfg.Captured(flow)
+}
+
 // rule answers how a new flow like this one is ruled on now: a redirected port of a redirected guest is the listener's alone, and the judge rules on the rest.
 func (s *Stack) rule(flow Flow) (Drop, bool) {
 	// Connection tracking keeps a tuple's first NAT answer, so a SYN resent after the guest became redirected still misses the redirect.
-	if _, ok := s.cfg.Redirects[flow.Destination.Port()]; ok && flow.Protocol == "tcp" && s.redirected(flow.Guest) {
+	if _, ok := s.cfg.Redirects[flow.Destination.Port()]; ok && flow.Protocol == "tcp" && s.redirected(flow) {
 		return flow.drop(RuleRedirect), false
 	}
 	v := s.cfg.Judge(flow)
@@ -183,8 +192,8 @@ func (s *Stack) forwardTCP(r *tcp.ForwarderRequest) {
 
 		return
 	}
-	if s.cfg.Captured != nil && s.cfg.Captured(flow) {
-		l.capture(r, flow)
+	if lane := s.laneOf(flow); lane != 0 {
+		l.capture(r, flow, s.lane(lane))
 
 		return
 	}

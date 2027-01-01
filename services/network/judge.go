@@ -9,6 +9,8 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/netstack"
+	"github.com/presmihaylov/shard/pkg/sshproxy"
+	"github.com/presmihaylov/shard/pkg/tunnel"
 )
 
 // Judge answers for a stack what the egress chain answers on a Linux host: the private floor, then the sandbox's rules in order, then the default drop.
@@ -52,6 +54,10 @@ func (j *Judge) Judge(f netstack.Flow) netstack.Verdict {
 	if !applied {
 		return netstack.Verdict{Rule: RuleUnapplied}
 	}
+	// The VPN forwarder takes TCP before this rules, and nothing else meant for a VPN leaves by the host.
+	if contains(chain.VPN, f.Destination.Addr()) {
+		return netstack.Verdict{Rule: RulePrivate}
+	}
 	// Only a policy rule opens what the host opened, so a guest without one keeps the whole floor.
 	if (!ok || !chain.Policy) && opened {
 		return netstack.Verdict{Rule: RulePrivate}
@@ -84,13 +90,28 @@ func (j *Judge) Judge(f netstack.Flow) netstack.Verdict {
 	return netstack.Verdict{Rule: RuleDefault}
 }
 
-// Fronted says the guest's 80 and 443 go through the proxy, as the last apply compiled its chain.
-func (j *Judge) Fronted(guest netip.Addr) bool {
+// Fronted says the flow to 80 or 443 goes through the proxy, as the last apply compiled the guest's chain; one to a VPN never does.
+func (j *Judge) Fronted(f netstack.Flow) bool {
 	j.mu.RLock()
 	defer j.mu.RUnlock()
-	chain, ok := j.chains[guest]
+	chain, ok := j.chains[f.Guest]
 
-	return ok && chain.web()
+	return ok && chain.web() && !contains(chain.VPN, f.Destination.Addr())
+}
+
+// Captured is the port of the proxy that takes a connection in the judge's place, in the order the host's redirects run, and 0 for none.
+func (j *Judge) Captured(f netstack.Flow) uint16 {
+	j.mu.RLock()
+	chain := j.chains[f.Guest]
+	j.mu.RUnlock()
+	if !j.Local.Contains(f.Destination.Addr()) && contains(chain.VPN, f.Destination.Addr()) {
+		return tunnel.Port
+	}
+	if j.SSH(f) {
+		return sshproxy.Port
+	}
+
+	return 0
 }
 
 // SSH says a connection is to a server the guest holds a key for, which the host turns to the ssh proxy.

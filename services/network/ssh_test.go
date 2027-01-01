@@ -47,7 +47,7 @@ func TestTheJudgeTurnsOnlyAServerTheGuestHoldsAKeyFor(t *testing.T) {
 			t.Errorf("SSH(%s) = %v, want %v", to, got, want)
 		}
 	}
-	if j.Fronted(guest) {
+	if j.Fronted(netstack.Flow{Guest: guest}) {
 		t.Error("a sandbox with a key alone has its web ports sent to the proxy")
 	}
 }

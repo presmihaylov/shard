@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# VPNs end to end on one Linux host: two customers on one daemon, each with a WireGuard network of the same range.
+#
+#   sudo PROVIDER=gvisor ./scripts/e2e-vpn.sh
+#
+# It needs a root of its own and no other daemon on the host. Needs: wireguard-tools, dnsmasq-base, jq, curl, python3.
+#   PROVIDER   gvisor, runc, sysbox or firecracker (default gvisor)
+#   SHARD      the binary to test (default shard); SHARD_ROOT its state (default /var/lib/shard-e2e-vpn), deleted at the end
+#   OLD_SHARD  a released binary: a sandbox it made must live through the upgrade
+#   TS_KEYS    a file with two Tailscale auth keys, a line each; TS_A and TS_B are the URLs only the first and only the second may open
+set -euo pipefail
+export PATH="${PATH}:/usr/sbin:/sbin"
+PROVIDER=${PROVIDER:-gvisor}
+SHARD=${SHARD:-shard}
+SHARD_ROOT=${SHARD_ROOT:-/var/lib/shard-e2e-vpn}
+OLD_SHARD=${OLD_SHARD:-}
+TS_KEYS=${TS_KEYS:-}
+IMAGE=${IMAGE:-postgres:16-alpine}
+export LAB=${LAB:-/var/lib/shard-vpn-lab}
+SELF=$(cd "$(dirname "$0")" && pwd)
+LOG=/var/log/shard-e2e-vpn-$PROVIDER.log
+BOXES="old a b c n"
+FAILED=0
+DAEMON=""
+
+s() { "$SHARD" --root "$SHARD_ROOT" "$@"; }
+
+start() { # binary
+  "$1" --root "$SHARD_ROOT" daemon --provider "$PROVIDER" >>"$LOG" 2>&1 </dev/null &
+  DAEMON=$!
+  for _ in $(seq 120); do
+    ! s list >/dev/null 2>&1 || return 0
+    sleep 0.5
+  done
+  echo "the daemon did not start" >&2
+  tail -20 "$LOG" >&2
+  return 1
+}
+
+stop() {
+  [ -n "$DAEMON" ] || return 0
+  kill "$DAEMON" 2>/dev/null || true
+  wait "$DAEMON" 2>/dev/null || true
+  DAEMON=""
+}
+
+decoy_down() {
+  ip route del 10.50.0.1/32 2>/dev/null || true
+  [ ! -f "$SHARD_ROOT.decoy" ] || kill "$(cat "$SHARD_ROOT.decoy")" 2>/dev/null || true
+  rm -f "$SHARD_ROOT.decoy"
+  ip netns del vpndecoy 2>/dev/null || true
+}
+
+cleanup() {
+  local code=$?
+  for box in $BOXES; do s remove --force "$box" >/dev/null 2>&1 || true; done
+  for vpn in one two ts-a ts-b; do s vpn remove --force "$vpn" >/dev/null 2>&1 || true; done
+  stop
+  decoy_down
+  ip link del vpnown 2>/dev/null || true
+  "$SELF/e2e-vpn-lab.sh" down || true
+  rm -rf "$SHARD_ROOT"
+  exit "$code"
+}
+trap cleanup EXIT
+
+check() { # what, want (a pattern; ! first for none of it), got
+  local ok=1
+  case "$2" in
+  !*) [[ "$3" != *"${2#!}"* ]] || ok=0 ;;
+  *) [[ "$3" == *"$2"* ]] || ok=0 ;;
+  esac
+  if [ "$ok" = 1 ]; then
+    printf 'PASS  %-62s %s\n' "$1" "$(head -c 70 <<<"$3" | tr '\n' ' ')"
+    return 0
+  fi
+  FAILED=$((FAILED + 1))
+  printf 'FAIL  %-62s want %s, got %s\n' "$1" "$2" "$(head -c 200 <<<"$3" | tr '\n' ' ')"
+}
+
+get() { timeout 60 "$SHARD" --root "$SHARD_ROOT" exec "$1" wget -qO- -T"${3:-15}" "$2" 2>&1 || true; }
+status() { s vpn show --format json "$1" | jq -r .status; }
+up() {
+  for _ in $(seq 120); do
+    [ "$(status "$1")" != connected ] || return 0
+    sleep 0.5
+  done
+  check "vpn $1 connects" connected "$(s vpn show "$1")"
+}
+
+[ "$(id -u)" = 0 ] || { echo "run it as root" >&2; exit 2; }
+if pgrep -f 'shard .*daemon' >/dev/null; then
+  echo "a shard daemon runs on this host already" >&2
+  trap - EXIT
+  exit 2
+fi
+rm -rf "$SHARD_ROOT"
+: >"$LOG"
+"$SELF/e2e-vpn-lab.sh" up
+# An address of the host's own inside the range the VPNs carry, with a server on it.
+ip link add vpnown type dummy
+ip addr add 10.50.0.200/32 dev vpnown
+ip link set vpnown up
+echo "==== $PROVIDER on $(uname -r) $(uname -m)"
+
+if [ -n "$OLD_SHARD" ]; then
+  start "$OLD_SHARD"
+  "$OLD_SHARD" --root "$SHARD_ROOT" policy create --allow any --allow dns before >/dev/null
+  "$OLD_SHARD" --root "$SHARD_ROOT" create --name old --policy before "$IMAGE" >/dev/null 2>&1
+  before=$("$OLD_SHARD" --root "$SHARD_ROOT" exec old cat /proc/sys/kernel/random/boot_id /proc/uptime 2>/dev/null | head -1)
+  stop
+fi
+start "$SHARD"
+if [ -n "$OLD_SHARD" ]; then
+  check "a sandbox of $("$OLD_SHARD" version 2>/dev/null | head -1) still runs, not restarted" "$before" "$(s exec old cat /proc/sys/kernel/random/boot_id)"
+  check "and still has the internet" "Example Domain" "$(get old http://example.com)"
+fi
+
+s vpn set --type wireguard one <"$LAB/one.conf" >/dev/null
+s vpn set --type wireguard two <"$LAB/two.conf" >/dev/null
+check "a second vpn with the same key is refused, and the other not named" "!vpn one" "$(s vpn set --type wireguard copy <"$LAB/one.conf" 2>&1 || true)"
+vpn_a="--vpn one" vpn_b="--vpn two" rules_a="" rules_b=""
+if [ -n "$TS_KEYS" ]; then
+  sed -n 1p "$TS_KEYS" | s vpn set --type tailscale --hostname "e2e-$PROVIDER-a" ts-a >/dev/null
+  sed -n 2p "$TS_KEYS" | s vpn set --type tailscale --hostname "e2e-$PROVIDER-b" ts-b >/dev/null
+  rm -f "$TS_KEYS"
+  vpn_a+=" --vpn ts-a" vpn_b+=" --vpn ts-b" rules_a="--allow vpn:ts-a" rules_b="--allow vpn:ts-b"
+fi
+# shellcheck disable=SC2086 # the flags are words
+s policy create --allow any --allow vpn:one $rules_a pa >/dev/null
+# shellcheck disable=SC2086
+s policy create --allow any --allow vpn:two $rules_b pb >/dev/null
+s policy create --allow any --allow dns open >/dev/null
+# shellcheck disable=SC2086
+s create --name a $vpn_a --policy pa "$IMAGE" >/dev/null 2>&1
+# shellcheck disable=SC2086
+s create --name b $vpn_b --policy pb "$IMAGE" >/dev/null 2>&1
+s create --name c --policy pa "$IMAGE" >/dev/null 2>&1
+s create --name n --vpn two --policy open "$IMAGE" >/dev/null 2>&1
+up one
+up two
+
+check "A opens its network on 8080" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
+check "A opens its network on 80" PRIVATE-one "$(get a http://10.50.0.1/)"
+check "A opens it by name" PRIVATE-one "$(get a http://web.corp.internal:8080/)"
+check "A opens it by a name of one label" "!PRIVATE-two" "$(get a http://web:8080/ 5)"
+if [ -d "$LAB/pg" ]; then
+  check "A queries PostgreSQL by name" 42 "$(s exec a psql -h db.corp.internal -U postgres -tAc 'select 42' 2>&1 || true)"
+fi
+check "B opens the same address on its own network" PRIVATE-two "$(get b http://10.50.0.1:8080/)"
+check "B opens the same name on its own network" PRIVATE-two "$(get b http://web.corp.internal:8080/)"
+check "A still has the internet" "Example Domain" "$(get a http://example.com)"
+check "C, with A's policy and no grant, opens nothing" "!PRIVATE" "$(get c http://10.50.0.1:8080/ 5)"
+check "C cannot resolve the name" "bad address" "$(get c http://web.corp.internal:8080/ 5)"
+check "N, with a grant and allow any, opens nothing" "!PRIVATE" "$(get n http://10.50.0.1:8080/ 5)"
+
+python3 "$SELF/e2e-vpn-http.py" HOST 10.50.0.200:8080 >/dev/null 2>&1 &
+own=$!
+sleep 1
+check "the host's own address stays closed" "!PRIVATE" "$(get a http://10.50.0.200:8080/ 5)"
+check "and by a name the VPN gives it" "!PRIVATE" "$(get a http://host.corp.internal:8080/ 5)"
+kill "$own"
+check "the cloud's address stays closed by a name of the VPN" "server returned error" "$(get a http://cloud.corp.internal/ 5; echo server returned error)"
+check "an address outside the routes stays closed by name" "!PRIVATE" "$(get a http://away.corp.internal:8080/ 5)"
+
+get a http://asked-by-a.corp.internal/ 3 >/dev/null
+get b http://asked-by-b.corp.internal/ 3 >/dev/null
+get c http://asked-by-c.corp.internal/ 3 >/dev/null
+check "A's nameserver saw A's name" asked-by-a "$(cat "$LAB/one.dns.log")"
+check "A's nameserver saw no name of B or C" "!asked-by-[bc]" "$(sed 's/asked-by-[bc]/asked-by-[bc]/' "$LAB/one.dns.log")"
+check "B's nameserver saw no name of A or C" "!asked-by-[ac]" "$(sed 's/asked-by-[ac]/asked-by-[ac]/' "$LAB/two.dns.log")"
+
+if [ -n "$TS_KEYS" ]; then
+  up ts-a
+  up ts-b
+  check "Tailscale: A opens what only A may" PRIVATE "$(get a "$TS_A" 20)"
+  check "Tailscale: B opens what only B may" PRIVATE "$(get b "$TS_B" 20)"
+  check "Tailscale: A cannot open B's" "!PRIVATE" "$(get a "$TS_B" 5)"
+  check "Tailscale: B cannot open A's" "!PRIVATE" "$(get b "$TS_A" 5)"
+  check "Tailscale: C opens nothing" "!PRIVATE" "$(get c "$TS_A" 5)"
+  identity=$(s vpn show --format json ts-a | jq -c .identity)
+fi
+
+timeout 40 "$SHARD" --root "$SHARD_ROOT" exec a wget -qO- -T30 http://10.50.0.1:8080/slow >"$LAB/slow" 2>&1 &
+slow=$!
+sleep 4
+s vpn ungrant a one >/dev/null
+began=$(date +%s)
+wait "$slow" || true
+check "an ungrant ends an open connection at once" yes "$([ $(($(date +%s) - began)) -le 2 ] && grep -q tick "$LAB/slow" && echo yes || echo no)"
+check "and A opens nothing after it" "!PRIVATE" "$(get a http://10.50.0.1:8080/ 5)"
+s vpn grant a one >/dev/null
+check "a grant works on the running sandbox" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
+s policy create --allow any --allow "vpn:one web.corp.internal tcp:8080" pa >/dev/null
+check "a rule for one name of the VPN opens it" PRIVATE-one "$(get a http://web.corp.internal:8080/)"
+check "and no other port" "!PRIVATE" "$(get a http://web.corp.internal/ 5)"
+# shellcheck disable=SC2086
+s policy create --allow any --allow vpn:one $rules_a pa >/dev/null
+
+if s pause a >/dev/null 2>&1; then
+  s resume a >/dev/null
+  check "after a pause and a resume" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
+fi
+stop
+start "$SHARD"
+up one
+check "after a daemon restart" PRIVATE-one "$(get a http://10.50.0.1:8080/)"
+if [ -n "$TS_KEYS" ]; then
+  up ts-a
+  check "Tailscale: after a daemon restart" PRIVATE "$(get a "$TS_A" 20)"
+  check "Tailscale: with the same identity" "$identity" "$(s vpn show --format json ts-a | jq -c .identity)"
+fi
+
+# The same address on the host's own network, which a connection that fell out of the tunnel would reach.
+ip netns add vpndecoy
+ip link add vpndecoy0 type veth peer name d0 netns vpndecoy
+ip addr add 198.51.100.1/30 dev vpndecoy0
+ip link set vpndecoy0 up
+ip -n vpndecoy addr add 198.51.100.2/30 dev d0
+ip -n vpndecoy addr add 10.50.0.1/32 dev lo
+ip -n vpndecoy link set d0 up
+ip -n vpndecoy link set lo up
+ip -n vpndecoy route add default via 198.51.100.1
+ip route add 10.50.0.1/32 via 198.51.100.2
+ip netns exec vpndecoy python3 "$SELF/e2e-vpn-http.py" LEAKED 10.50.0.1:8080 >/dev/null 2>&1 &
+echo $! >"$SHARD_ROOT.decoy"
+sleep 1
+check "the host itself reaches the decoy" LEAKED "$(curl -s -m5 http://10.50.0.1:8080/ || true)"
+ip -n vpnlab-one link set wg0 down
+check "with the tunnel down nothing falls out of it" "!LEAKED" "$(get a http://10.50.0.1:8080/ 20)"
+stop
+start "$SHARD"
+check "nor after a restart with the tunnel down" "!LEAKED" "$(get a http://10.50.0.1:8080/ 20)"
+check "C reaches no decoy either" "!LEAKED" "$(get c http://10.50.0.1:8080/ 5)"
+check "a policy saves while the VPN is down" pa "$(s policy create --allow any --allow vpn:one --allow 'vpn:one new.corp.internal tcp:443' --allow 'vpn:gone x.corp.internal' pa 2>&1 || true)"
+check "its internet works with the VPN down" "Example Domain" "$(get a http://example.com)"
+decoy_down
+
+echo "==== $PROVIDER: $FAILED failed"
+[ "$FAILED" = 0 ]

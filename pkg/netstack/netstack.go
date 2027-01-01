@@ -59,8 +59,8 @@ type Config struct {
 	MAC net.HardwareAddr
 	// Redirects maps a TCP port a redirected guest dials, wherever it dials it, to the stack's own listener that takes the flow.
 	Redirects map[uint16]uint16
-	// Redirected says whether a guest's Redirects ports go to the listener, and runs per frame under the stack's lock; nil redirects every guest.
-	Redirected func(guest netip.Addr) bool
+	// Redirected says whether a guest's flow to a Redirects port goes to the listener, and runs per frame under the stack's lock; nil redirects every one.
+	Redirected func(Flow) bool
 	// Drops receives every frame the stack refuses, on the link's own goroutine; nil keeps the refusals silent.
 	Drops func(Drop)
 	// Overflow receives a link's running count of frames its guest had no room for: at the first, at most once an overflowEvery, and when the link closes.
@@ -68,8 +68,8 @@ type Config struct {
 	// Judge rules on a TCP or UDP flow off the address to a port no listener serves; nil keeps every such flow closed.
 	// It must not call the stack, whose lock is held when it rules on a SYN to a Redirects port.
 	Judge func(Flow) Verdict
-	// Captured says a TCP flow off the address goes to the Captured listener, unjudged; nil captures none.
-	Captured func(Flow) bool
+	// Captured names the lane of Captured a TCP flow off the address goes to, unjudged, and 0 for none; like Judge it must not call the stack.
+	Captured func(Flow) uint16
 	// Dial opens the host side of a flow the judge allowed; nil dials from the host's own stack.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -88,7 +88,8 @@ type Stack struct {
 	// tcpPorts and udpPorts are what the listeners opened, which is all a guest may reach on the address.
 	tcpPorts map[uint16]bool
 	udpPorts map[uint16]bool
-	captured chan net.Conn
+	// captured is one channel a lane, each made by the first to ask for it.
+	captured map[uint16]chan net.Conn
 	// open takes every frame for the address, which only a test stack playing a guest needs.
 	open bool
 }
@@ -115,7 +116,7 @@ func New(cfg Config) (*Stack, error) {
 		return nil, fmt.Errorf("enable sack: %s", err)
 	}
 
-	st := &Stack{cfg: cfg, stack: s, nextID: 1, links: map[tcpip.NICID]*Link{}, tcpPorts: map[uint16]bool{}, udpPorts: map[uint16]bool{}, captured: make(chan net.Conn)}
+	st := &Stack{cfg: cfg, stack: s, nextID: 1, links: map[tcpip.NICID]*Link{}, tcpPorts: map[uint16]bool{}, udpPorts: map[uint16]bool{}, captured: map[uint16]chan net.Conn{}}
 	s.IPTables().ReplaceTable(stack.NATID, natTable(cfg.Redirects, st.redirected), false)
 	if cfg.Judge != nil {
 		st.forward()
@@ -448,7 +449,7 @@ func (s *Stack) stale(localAddr, remoteAddr net.Addr) (Flow, bool, error) {
 	}
 	flow.Destination = netip.AddrPortFrom(netip.AddrFrom4(addr.As4()), port)
 
-	return flow, flow.Destination != local && !s.redirected(remote.Addr()), nil
+	return flow, flow.Destination != local && !s.redirected(flow), nil
 }
 
 // admitted gives back the share its Accept took, on the first Close, and keeps its addresses, which the stack's own connection loses at a reset.

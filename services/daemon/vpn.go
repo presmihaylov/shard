@@ -1,0 +1,190 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"path/filepath"
+
+	"github.com/presmihaylov/shard/pkg/sshproxy"
+	"github.com/presmihaylov/shard/pkg/tunnel"
+	"github.com/presmihaylov/shard/services/broker"
+	"github.com/presmihaylov/shard/services/network"
+	"github.com/presmihaylov/shard/services/provider/vzvm"
+	"github.com/presmihaylov/shard/services/vpn"
+)
+
+// vpnTask keeps every stored VPN connected, and carries each connection a sandbox makes to an address behind one.
+type vpnTask struct {
+	deps *deps
+	up   *gate
+}
+
+func (vpnTask) Name() string { return "vpn" }
+
+func (t vpnTask) Run(ctx context.Context) (err error) {
+	repo, err := t.deps.repo()
+	if err != nil {
+		return err
+	}
+	source, err := t.deps.egress()
+	if err != nil {
+		return err
+	}
+	decisions, err := t.deps.egressLog()
+	if err != nil {
+		return err
+	}
+	vpns, err := t.deps.vpns()
+	if err != nil {
+		return err
+	}
+	// Nothing can listen on the gateway before the bridge carries it, so the host side is built first.
+	hostNet, err := t.deps.net()
+	if err != nil {
+		return err
+	}
+	if err := hostNet.ReapplyAll(ctx); err != nil {
+		return err
+	}
+
+	logger := log.New(t.deps.cfg.Out, "", log.LstdFlags)
+	names := t.deps.vpnNames(vpns)
+	// It never judges a web request, so it is given no secret to redeem.
+	server := tunnel.NewForwarder(broker.NewVPN(broker.New(repo, source, nil, nil, decisions), names), logger)
+	ln, err := t.deps.vpnFront()
+	if err != nil {
+		return fmt.Errorf("listen for vpn connections: %w", err)
+	}
+
+	logger.Printf("vpn forwarder listening on %s, port %d", hostNet.Gateway(), tunnel.Port)
+	t.up.open()
+	t.deps.serveProxy(t.Name(), func(ctx context.Context) {
+		server.Recheck(ctx)
+		t.forget(names)
+	})
+	defer t.deps.serveProxy(t.Name(), nil)
+
+	// One slot: a change that lands while the rules are written asks for one more round, however many there were.
+	changes := make(chan struct{}, 1)
+	vpns.Watch(func() {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	})
+	defer vpns.Watch(nil)
+	ctx, cancel := context.WithCancel(ctx)
+	followed := make(chan struct{})
+	defer func() {
+		cancel()
+		<-followed
+	}()
+	go func() {
+		defer close(followed)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-changes:
+				if err := (rechecked{Network: hostNet, deps: t.deps}).ReapplyAll(ctx); err != nil && ctx.Err() == nil {
+					logger.Printf("vpn: write the host rules for what is behind the VPNs now: %v", err)
+				}
+			}
+		}
+	}()
+
+	return server.Serve(ctx, ln)
+}
+
+// forget drops the names of sandboxes that are gone.
+func (t vpnTask) forget(names *broker.VPNs) {
+	repo, err := t.deps.repo()
+	if err != nil {
+		return
+	}
+	sandboxes, err := repo.List()
+	// A record that cannot be read may be of a sandbox that still runs, so nothing is dropped then.
+	if err != nil {
+		return
+	}
+	ids := make(map[string]bool, len(sandboxes))
+	for _, sb := range sandboxes {
+		ids[sb.ID] = true
+	}
+	names.Keep(ids)
+}
+
+// vpnFront is where the turned connections land, each saying where the guest dialed.
+func (d *deps) vpnFront() (net.Listener, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.providerName() == vzvm.Name {
+		stack, err := d.stackLocked()
+		if err != nil {
+			return nil, err
+		}
+
+		return stack.Captured(tunnel.Port), nil
+	}
+	front, err := d.frontLocked()
+	if err != nil {
+		return nil, err
+	}
+	ln, err := front.ListenTCP(tunnel.Port)
+	if err != nil {
+		return nil, err
+	}
+
+	return sshproxy.Redirected(ln), nil
+}
+
+// vpnNames is the one table the resolver writes and the forwarder reads.
+func (d *deps) vpnNames(vpns *vpn.Service) *broker.VPNs {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.vpnNamesSvc == nil {
+		d.vpnNamesSvc = broker.NewVPNs(vpns)
+	}
+
+	return d.vpnNamesSvc
+}
+
+func (d *deps) vpns() (*vpn.Service, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.vpnsLocked()
+}
+
+func (d *deps) vpnsLocked() (*vpn.Service, error) {
+	if d.vpnSvc != nil {
+		return d.vpnSvc, nil
+	}
+	vpns, err := vpn.New(filepath.Join(d.cfg.Root, "vpns"), netip.MustParsePrefix(network.DefaultSubnet), d.logger())
+	if err != nil {
+		return nil, err
+	}
+	// Before anything can ask, as rules written without the ranges behind a VPN would send them out by the host.
+	if err := vpns.Start(); err != nil {
+		return nil, errors.Join(err, vpns.Close())
+	}
+	d.vpnSvc = vpns
+
+	return d.vpnSvc, nil
+}
+
+// closeVPNs ends the tunnels with the daemon, if anything here built them.
+func (d *deps) closeVPNs() error {
+	d.mu.Lock()
+	vpns := d.vpnSvc
+	d.mu.Unlock()
+	if vpns == nil {
+		return nil
+	}
+
+	return vpns.Close()
+}

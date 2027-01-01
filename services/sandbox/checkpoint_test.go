@@ -1126,6 +1126,7 @@ func withEveryPolicy(sb models.Sandbox) models.Sandbox {
 	sb.SecretEnv = map[string]string{"api-token": "API_KEY"}
 	sb.SandboxSecrets = []string{"AGENT_KEY"}
 	sb.SSHKeys = []string{"web"}
+	sb.VPNs = []string{"office"}
 	sb.Policy = "locked"
 	sb.ProxyCA = proxy.CurrentCA
 	sb.Processes = []models.Process{proc("web", models.RestartOnFailure), exitedProcess()}

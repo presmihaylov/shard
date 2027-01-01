@@ -368,6 +368,7 @@ func (s *Service) Fork(ctx context.Context, ref string, req CopyRequest) (sb mod
 		// The guest holds the placeholders, so the fork gets its own copy of the values it can rotate apart.
 		SandboxSecrets: slices.Clone(src.SandboxSecrets),
 		SSHKeys:        slices.Clone(src.SSHKeys),
+		VPNs:           slices.Clone(src.VPNs),
 		// The fork restores the memory of guests that read the source's CA already.
 		ProxyCA:   src.ProxyCA,
 		Policy:    src.Policy,

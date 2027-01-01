@@ -63,10 +63,10 @@ func (a *Addresses) Names(id string, addr netip.Addr) []string {
 }
 
 // Fronted is what the stack asks before it redirects a guest's 80 and 443 onto the proxy.
-func (a *Addresses) Fronted(guest netip.Addr) bool { return a.judge.Fronted(guest) }
+func (a *Addresses) Fronted(f netstack.Flow) bool { return a.judge.Fronted(f) }
 
-// SSH is what the stack asks before it hands a guest's connection to the ssh proxy.
-func (a *Addresses) SSH(f netstack.Flow) bool { return a.judge.SSH(f) }
+// Captured is what the stack asks before it hands a guest's connection to the ssh proxy or the VPN forwarder.
+func (a *Addresses) Captured(f netstack.Flow) uint16 { return a.judge.Captured(f) }
 
 // Allocate leases an address, or answers the one the sandbox holds; the resolver is the gateway, since nothing else is reachable.
 func (a *Addresses) Allocate(ctx context.Context, id string) (models.NetworkSpec, error) {

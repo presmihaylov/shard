@@ -402,6 +402,9 @@ func FormatRule(rule models.Rule) string {
 	if rule.Destination.Kind == models.DestinationDomainSuffix {
 		dest = "suffix:" + dest
 	}
+	if rule.Destination.Kind == models.DestinationVPN {
+		dest = strings.TrimSpace(vpnPrefix + dest + " " + rule.Destination.Target)
+	}
 
 	text := string(rule.Action) + " " + dest
 	if rule.Protocol == "" {

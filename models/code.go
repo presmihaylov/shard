@@ -32,5 +32,8 @@ const (
 	CodeSSHUnreachable          Code = "ssh_unreachable"
 	CodeSSHHostKeyMismatch      Code = "ssh_host_key_mismatch"
 	CodeSSHLoginRefused         Code = "ssh_login_refused"
+	CodeVPNOverlap              Code = "vpn_overlap"
+	CodeVPNKeyInUse             Code = "vpn_key_in_use"
+	CodeVPNJoinFailed           Code = "vpn_join_failed"
 	CodeInternal                Code = "internal"
 )

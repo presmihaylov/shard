@@ -39,6 +39,9 @@ type dialedConn struct {
 
 func (c dialedConn) LocalAddr() net.Addr { return c.dialed }
 
+// NetConn is the connection itself, for a caller that closes one side of it.
+func (c dialedConn) NetConn() net.Conn { return c.Conn }
+
 // original reads what the connection's first packet was for, which conntrack keeps.
 func original(c net.Conn) (net.Addr, error) {
 	tcp, ok := c.(*net.TCPConn)

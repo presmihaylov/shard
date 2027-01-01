@@ -308,6 +308,14 @@ func commands() []command {
 			{name: "grant", run: App.secretGrant},
 			{name: "ungrant", run: App.secretUngrant},
 		}},
+		{name: "vpn", subs: []command{
+			{name: "set", run: App.vpnSet},
+			{name: "list", aliases: []string{"ls"}, run: App.vpnList},
+			{name: "show", run: App.vpnShow},
+			{name: "remove", aliases: []string{"rm"}, run: App.vpnRemove},
+			{name: "grant", run: App.vpnGrant},
+			{name: "ungrant", run: App.vpnUngrant},
+		}},
 		{name: "ssh-key", subs: []command{
 			{name: "create", run: App.sshKeyCreate},
 			{name: "set", run: App.sshKeySet},

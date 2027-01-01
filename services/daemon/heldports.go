@@ -9,6 +9,7 @@ import (
 	"github.com/presmihaylov/shard/pkg/dns"
 	"github.com/presmihaylov/shard/pkg/proxy"
 	"github.com/presmihaylov/shard/pkg/sshproxy"
+	"github.com/presmihaylov/shard/pkg/tunnel"
 	"github.com/presmihaylov/shard/services/network"
 )
 
@@ -27,7 +28,7 @@ func (d *deps) holdPorts() error {
 	if err != nil {
 		return err
 	}
-	d.ports.hold(gateway, []uint16{proxy.PlainPort, proxy.TLSPort, sshproxy.Port, dns.Port}, []uint16{dns.Port})
+	d.ports.hold(gateway, []uint16{proxy.PlainPort, proxy.TLSPort, sshproxy.Port, tunnel.Port, dns.Port}, []uint16{dns.Port})
 
 	return nil
 }

@@ -1,0 +1,407 @@
+// Package tailscale is a tunnel that joins a tailnet as a device of its own, through tsnet and its userspace stack.
+package tailscale
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"tailscale.com/client/local"
+	"tailscale.com/envknob"
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
+	"tailscale.com/tsnet"
+
+	"github.com/presmihaylov/shard/pkg/dns"
+	"github.com/presmihaylov/shard/pkg/store"
+	"github.com/presmihaylov/shard/pkg/tunnel"
+)
+
+const (
+	// checkEvery is how often the tailnet's routes and names are read again.
+	checkEvery    = 3 * time.Second
+	checkTimeout  = 10 * time.Second
+	logoutTimeout = 5 * time.Second
+	dnsPort       = 53
+	// netFile keeps what the tailnet carried last, so a daemon that starts while the tailnet is away still knows what is behind the tunnel.
+	netFile = "shard-network.json"
+)
+
+// devices is where every tailnet numbers its devices, so a device that joins later needs no new host rule.
+var devices = netip.MustParsePrefix("100.64.0.0/10")
+
+// Config is one device of a tailnet.
+type Config struct {
+	// Dir keeps the device's identity, so it outlives the daemon; the caller makes it private.
+	Dir string
+	// Hostname is what the tailnet lists the device as.
+	Hostname string
+	// AuthKey joins the tailnet the first time, and is not needed once Dir holds an identity.
+	AuthKey string
+	// ControlURL is a control server other than Tailscale's own, such as Headscale; empty is Tailscale's.
+	ControlURL string
+	// Changed runs when the routes or the names of the tailnet change, and when the device joins it.
+	Changed func()
+	Log     *log.Logger
+}
+
+// network is what the tailnet says it carries.
+type network struct {
+	Routes []netip.Prefix `json:"routes"`
+	// Domains maps each name the tailnet resolves to its nameservers; none is the tailnet's own names, answered in this process.
+	Domains map[string][]netip.AddrPort `json:"domains"`
+	// Suffix is what the tailnet's own names are under.
+	Suffix string `json:"suffix,omitempty"`
+	// Self is who the tailnet takes this device for.
+	Self tunnel.Identity `json:"self"`
+}
+
+// Tunnel is one device.
+type Tunnel struct {
+	cfg    Config
+	server *tsnet.Server
+	client *local.Client
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	mu     sync.Mutex
+	net    network
+	status tunnel.Status
+}
+
+var quiet sync.Once
+
+// Open starts the device and returns at once; a tailnet that does not take it shows in Status.
+func Open(cfg Config) (*Tunnel, error) {
+	// Without it every device sends its log to Tailscale.
+	quiet.Do(envknob.SetNoLogsNoSupport)
+	held, err := load(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	discard := func(string, ...any) {}
+	server := &tsnet.Server{Dir: cfg.Dir, Hostname: cfg.Hostname, AuthKey: cfg.AuthKey, ControlURL: cfg.ControlURL, Logf: discard, UserLogf: discard}
+	client, err := server.LocalClient()
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("start the Tailscale device: %w", err), server.Close())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &Tunnel{cfg: cfg, server: server, client: client, cancel: cancel, done: make(chan struct{}), net: held, status: tunnel.Status{State: tunnel.Connecting, Reason: "waiting for Tailscale"}}
+	// A device takes no subnet route of the tailnet until it is told to.
+	if _, err := client.EditPrefs(ctx, &ipn.MaskedPrefs{RouteAllSet: true, Prefs: ipn.Prefs{RouteAll: true}}); err != nil {
+		cancel()
+
+		return nil, errors.Join(fmt.Errorf("accept the routes of the tailnet: %w", err), server.Close())
+	}
+	go t.watch(ctx)
+
+	return t, nil
+}
+
+func (t *Tunnel) watch(ctx context.Context) {
+	defer close(t.done)
+	for {
+		if t.check(ctx) && t.cfg.Changed != nil {
+			t.cfg.Changed()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(checkEvery):
+		}
+	}
+}
+
+// check reads the device's state once, and says whether what it carries changed or it just came up.
+func (t *Tunnel) check(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	state, err := t.client.Status(ctx)
+	if err != nil {
+		t.set(tunnel.Status{State: tunnel.Failed, Reason: "read the state of the Tailscale device: " + err.Error()})
+
+		return false
+	}
+	status := statusOf(state)
+	if !status.Up() {
+		t.set(status)
+
+		return false
+	}
+	config, err := t.client.DNSConfig(ctx)
+	if err != nil {
+		t.cfg.Log.Printf("vpn: read the nameservers of the tailnet: %v", err)
+		config = nil
+	}
+	next := network{Routes: routesOf(state), Domains: domainsOf(state, config), Self: selfOf(state)}
+	if state.CurrentTailnet != nil && state.CurrentTailnet.MagicDNSEnabled {
+		next.Suffix = clean(state.CurrentTailnet.MagicDNSSuffix)
+	}
+
+	t.mu.Lock()
+	changed := !next.same(t.net)
+	came := !t.status.Up()
+	t.net = next
+	t.status = status
+	t.mu.Unlock()
+	if changed {
+		if err := save(t.cfg.Dir, next); err != nil {
+			t.cfg.Log.Printf("vpn: keep the routes of the tailnet: %v", err)
+		}
+	}
+
+	return changed || came
+}
+
+func (t *Tunnel) set(status tunnel.Status) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.status = status
+}
+
+func statusOf(state *ipnstate.Status) tunnel.Status {
+	problems := strings.Join(state.Health, "; ")
+	switch state.BackendState {
+	case ipn.Running.String():
+		// A device that lost the control server still reaches the peers it knows, so this alone is no outage.
+		if state.Self != nil {
+			return tunnel.Status{State: tunnel.Connected, Reason: problems}
+		}
+	case ipn.NeedsLogin.String():
+		return tunnel.Status{State: tunnel.Failed, Reason: "the tailnet has not accepted this device: " + withDefault(problems, "set the VPN again with a new auth key if this stays")}
+	case ipn.NeedsMachineAuth.String():
+		return tunnel.Status{State: tunnel.Failed, Reason: "the device waits for an admin of the tailnet to approve it"}
+	}
+
+	return tunnel.Status{State: tunnel.Connecting, Reason: withDefault(problems, "waiting for Tailscale")}
+}
+
+// selfOf takes the name from the tailnet's own DNS, which numbers a device whose hostname another has.
+func selfOf(state *ipnstate.Status) tunnel.Identity {
+	name, _, _ := strings.Cut(state.Self.DNSName, ".")
+	self := tunnel.Identity{Name: withDefault(name, state.Self.HostName)}
+	if state.Self.Tags != nil {
+		self.Tags = state.Self.Tags.AsSlice()
+	}
+	for _, addr := range state.Self.TailscaleIPs {
+		if addr.Is4() {
+			self.Addresses = append(self.Addresses, addr)
+		}
+	}
+
+	return self
+}
+
+func withDefault(text, fallback string) string {
+	if text == "" {
+		return fallback
+	}
+
+	return text
+}
+
+// routesOf is every device, and each private subnet a router of the tailnet offers; an exit node's 0.0.0.0/0 is left out.
+func routesOf(state *ipnstate.Status) []netip.Prefix {
+	routes := []netip.Prefix{devices}
+	for _, peer := range state.Peer {
+		if peer.PrimaryRoutes == nil {
+			continue
+		}
+		for _, route := range peer.PrimaryRoutes.All() {
+			if route.Addr().Is4() && route.Bits() != 0 && !slices.Contains(routes, route) {
+				routes = append(routes, route)
+			}
+		}
+	}
+	slices.SortFunc(routes, func(a, b netip.Prefix) int { return a.Compare(b) })
+
+	return routes
+}
+
+// domainsOf is the tailnet's own names, and the ones it sends to a nameserver inside it.
+func domainsOf(state *ipnstate.Status, config *tailcfg.DNSConfig) map[string][]netip.AddrPort {
+	domains := map[string][]netip.AddrPort{}
+	if state.CurrentTailnet != nil && state.CurrentTailnet.MagicDNSSuffix != "" && state.CurrentTailnet.MagicDNSEnabled {
+		domains[clean(state.CurrentTailnet.MagicDNSSuffix)] = nil
+	}
+	if config == nil {
+		return domains
+	}
+	for name, resolvers := range config.Routes {
+		// The reverse zones of the tailnet come as names too, and no policy rule names one.
+		if strings.HasSuffix(clean(name), ".arpa") {
+			continue
+		}
+		if len(resolvers) == 0 {
+			domains[clean(name)] = nil
+
+			continue
+		}
+		var servers []netip.AddrPort
+		for _, resolver := range resolvers {
+			addr, ok := resolver.IPPort()
+			if ok && addr.Addr().Is4() && addr.Addr().IsPrivate() || devices.Contains(addr.Addr()) {
+				servers = append(servers, addr)
+			}
+		}
+		if len(servers) != 0 {
+			domains[clean(name)] = servers
+		}
+	}
+
+	return domains
+}
+
+func clean(name string) string { return strings.ToLower(strings.Trim(name, ".")) }
+
+func (n network) same(other network) bool {
+	if !slices.Equal(n.Routes, other.Routes) || n.Suffix != other.Suffix || len(n.Domains) != len(other.Domains) {
+		return false
+	}
+	if n.Self.Name != other.Self.Name || !slices.Equal(n.Self.Tags, other.Self.Tags) || !slices.Equal(n.Self.Addresses, other.Self.Addresses) {
+		return false
+	}
+	for name, servers := range n.Domains {
+		held, found := other.Domains[name]
+		if !found || !slices.Equal(servers, held) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// Dial goes through the device's own stack alone. The server's Dial falls back to the host's network for an address no peer carries.
+func (t *Tunnel) Dial(ctx context.Context, proto, address string) (net.Conn, error) {
+	to, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not an address and a port: %w", address, err)
+	}
+	dialer := t.server.Sys().Dialer.Get()
+	if strings.HasPrefix(proto, "udp") {
+		return dialer.NetstackDialUDP(ctx, to)
+	}
+
+	return dialer.NetstackDialTCP(ctx, to)
+}
+
+func (t *Tunnel) Routes() []netip.Prefix {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return slices.Clone(t.net.Routes)
+}
+
+func (t *Tunnel) Domains() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	names := make([]string, 0, len(t.net.Domains))
+	for name := range t.net.Domains {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	return names
+}
+
+func (t *Tunnel) Search() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.net.Suffix
+}
+
+// Exchange answers the tailnet's own names here, and asks its nameserver for any other.
+func (t *Tunnel) Exchange(ctx context.Context, proto string, name string, msg []byte) ([]byte, error) {
+	t.mu.Lock()
+	up := t.status.Up()
+	domain := tunnel.Match(name, t.domainsLocked())
+	servers := t.net.Domains[domain]
+	t.mu.Unlock()
+	if !up {
+		return nil, errors.New("the VPN is not up")
+	}
+	if domain == "" {
+		return nil, fmt.Errorf("the tailnet has no nameserver for %s", name)
+	}
+	if len(servers) == 0 {
+		return t.server.Sys().DNSManager.Get().Query(ctx, msg, proto, netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0))
+	}
+
+	return dns.Exchange(ctx, t.Dial, servers, proto, msg)
+}
+
+func (t *Tunnel) domainsLocked() []string {
+	names := make([]string, 0, len(t.net.Domains))
+	for name := range t.net.Domains {
+		names = append(names, name)
+	}
+
+	return names
+}
+
+func (t *Tunnel) Status() tunnel.Status {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.status
+}
+
+func (t *Tunnel) Identity() tunnel.Identity {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.net.Self
+}
+
+func (t *Tunnel) Close() error {
+	t.cancel()
+	<-t.done
+
+	return t.server.Close()
+}
+
+// Leave signs the device out of the tailnet, so a removed one is not left there signed in.
+func (t *Tunnel) Leave(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, logoutTimeout)
+	defer cancel()
+
+	return t.client.Logout(ctx)
+}
+
+func load(dir string) (network, error) {
+	blob, err := os.ReadFile(filepath.Join(dir, netFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return network{Routes: []netip.Prefix{devices}}, nil
+	}
+	if err != nil {
+		return network{}, fmt.Errorf("read the last routes of the tailnet: %w", err)
+	}
+	var held network
+	if err := json.Unmarshal(blob, &held); err != nil {
+		return network{}, fmt.Errorf("decode the last routes of the tailnet: %w", err)
+	}
+
+	return held, nil
+}
+
+func save(dir string, next network) error {
+	blob, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+
+	return store.WriteFile(filepath.Join(dir, netFile), blob, 0o600)
+}

@@ -1,6 +1,6 @@
 ---
 title: Sandboxes
-description: The routes that create and manage sandboxes, read their egress decisions, manage their secrets and ssh keys and attach policies.
+description: The routes that create and manage sandboxes, read their egress decisions, manage their secrets, ssh keys and vpns and attach policies.
 sidebar:
   order: 2
 ---
@@ -58,7 +58,7 @@ Each route answers an error with the [Error](/docs/reference/api/#error) body, u
 
 `POST /v0/sandboxes` · scope `sandbox:write`
 
-A create that names secrets or ssh keys, or sets sandbox\_secrets, also needs the secret:\* scope, one that names a policy needs policy:\*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.
+A create that names secrets, ssh keys or vpns, or sets sandbox\_secrets, also needs the secret:\* scope, one that names a policy needs policy:\*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.
 
 **Parameters**
 
@@ -394,6 +394,40 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | --- | --- |
 | 200 | [Sandbox](#sandbox) as `application/json` |
 
+## Let a sandbox use a VPN
+
+`PUT /v0/sandboxes/{id}/vpns/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+| `name` | path | string | yes | The vpn name. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [Sandbox](#sandbox) as `application/json` |
+
+## Take a VPN off a sandbox
+
+`DELETE /v0/sandboxes/{id}/vpns/{name}` · scope `secret:*`
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The sandbox id or name. |
+| `name` | path | string | yes | The vpn name. |
+
+**Responses**
+
+| Status | Body |
+| --- | --- |
+| 200 | [Sandbox](#sandbox) as `application/json` |
+
 ## Objects
 
 ### CopyRequest
@@ -427,13 +461,15 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `ssh_keys` | array of string | no | The names of stored ssh keys the sandbox logs in with. The sandbox never gets the private key. |
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill of this sandbox gives a process after SIGTERM before the kill, in seconds, from 0 to 900. Absent is 30; 0 kills at once. From 0 to 900. |
 | `user` | string | no | The default user for commands. |
+| `vpns` | array of string | no | The names of stored VPNs the sandbox may use. Its policy must still allow each address behind them. |
 | `workdir` | string | no | The default directory for commands. |
 
 ### Destination
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `kind` | string | yes | One of `cidr`, `domain`, `domain-suffix`, `group`. |
+| `kind` | string | yes | One of `cidr`, `domain`, `domain-suffix`, `group`, `vpn`. |
+| `target` | string | no | The one address, range or name behind the VPN, for a rule that does not open all of it. |
 | `value` | string | yes |  |
 
 ### Effective
@@ -464,7 +500,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `reason` | string | no |  |
 | `rule` | string | yes |  |
 | `rule_text` | string | no |  |
-| `source` | string | yes | One of `proxy`, `host`, `dns`, `ssh`. |
+| `source` | string | yes | One of `proxy`, `host`, `dns`, `ssh`, `vpn`. |
 | `time` | string (date-time) | yes |  |
 | `verdict` | string | yes | One of `allow`, `deny`. |
 
@@ -522,6 +558,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. A stop can set its own with grace\_seconds. Older daemons leave the field out and wait 30. |
 | `stopped_reason` | string | no |  |
+| `vpns` | array of string | no | The VPNs the sandbox may use, by name. |
 
 ### OOM
 
@@ -642,6 +679,7 @@ Takes off a grant of a host secret, or a secret the sandbox owns together with i
 | `state` | string | yes | One of `pending`, `created`, `running`, `paused`, `unresponsive`, `stopped`, `failed`. |
 | `stop_grace_seconds` | integer (int64) | no | How long every stop, forced remove and kill gives a process after SIGTERM before the kill, in seconds: the create's stop\_grace\_seconds, else 30. A stop can set its own with grace\_seconds. Older daemons leave the field out and wait 30. |
 | `stopped_reason` | string | no |  |
+| `vpns` | array of string | no | The VPNs the sandbox may use, by name. |
 
 ### SandboxSecretRequest
 

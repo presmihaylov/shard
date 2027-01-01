@@ -14,20 +14,31 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// Captured hands on the flows Config.Captured picked, each with the address the guest dialed as its local one.
-func (s *Stack) Captured() net.Listener {
-	return &captures{stack: s, done: make(chan struct{})}
+// Captured hands on the flows Config.Captured put in the lane, each with the address the guest dialed as its local one.
+func (s *Stack) Captured(lane uint16) net.Listener {
+	return &captures{stack: s, lane: s.lane(lane), done: make(chan struct{})}
+}
+
+func (s *Stack) lane(id uint16) chan net.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.captured[id] == nil {
+		s.captured[id] = make(chan net.Conn)
+	}
+
+	return s.captured[id]
 }
 
 type captures struct {
 	stack *Stack
+	lane  <-chan net.Conn
 	once  sync.Once
 	done  chan struct{}
 }
 
 func (c *captures) Accept() (net.Conn, error) {
 	select {
-	case conn := <-c.stack.captured:
+	case conn := <-c.lane:
 		return conn, nil
 	case <-c.done:
 		return nil, net.ErrClosed
@@ -43,7 +54,7 @@ func (c *captures) Close() error {
 func (c *captures) Addr() net.Addr { return &net.TCPAddr{IP: c.stack.cfg.Address.AsSlice()} }
 
 // capture takes the guest's side of a flow and waits for the listener with it; the flow spends the guest's share like a forwarded one.
-func (l *Link) capture(r *tcp.ForwarderRequest, flow Flow) {
+func (l *Link) capture(r *tcp.ForwarderRequest, flow Flow, lane chan<- net.Conn) {
 	if !l.admit() {
 		l.report(flow.drop(RuleLimit))
 		r.Complete(false)
@@ -80,7 +91,7 @@ func (l *Link) capture(r *tcp.ForwarderRequest, flow Flow) {
 	}
 	go func() {
 		select {
-		case l.stack.captured <- conn:
+		case lane <- conn:
 		case <-l.ctx.Done():
 			if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 				l.fail(err)

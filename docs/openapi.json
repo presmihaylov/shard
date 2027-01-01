@@ -163,6 +163,13 @@
             "description": "The default user for commands.",
             "type": "string"
           },
+          "vpns": {
+            "description": "The names of stored VPNs the sandbox may use. Its policy must still allow each address behind them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "workdir": {
             "description": "The default directory for commands.",
             "type": "string"
@@ -289,8 +296,13 @@
               "cidr",
               "domain",
               "domain-suffix",
-              "group"
+              "group",
+              "vpn"
             ],
+            "type": "string"
+          },
+          "target": {
+            "description": "The one address, range or name behind the VPN, for a rule that does not open all of it.",
             "type": "string"
           },
           "value": {
@@ -395,7 +407,8 @@
               "proxy",
               "host",
               "dns",
-              "ssh"
+              "ssh",
+              "vpn"
             ],
             "type": "string"
           },
@@ -467,7 +480,7 @@
         "additionalProperties": false,
         "properties": {
           "code": {
-            "description": "What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started or internal. A later daemon may add a code, so a client must take one it does not know.",
+            "description": "What a program matches on: invalid_request, body_too_large, not_found, sandbox_not_running, sandbox_not_stopped, sandbox_not_paused, sandbox_live, sandbox_failed, no_checkpoint, checkpoint_incompatible, checkpoint_locked_session, unsupported, in_use, name_taken, exec_exited, exec_running, exec_limit, no_process, process_limit, unauthorized, forbidden, connection_limit, token_limit, timeout, command_not_started, vpn_overlap, vpn_key_in_use, vpn_join_failed or internal. A later daemon may add a code, so a client must take one it does not know.",
             "type": "string"
           },
           "exit_code": {
@@ -930,6 +943,13 @@
           },
           "stopped_reason": {
             "type": "string"
+          },
+          "vpns": {
+            "description": "The VPNs the sandbox may use, by name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1854,6 +1874,13 @@
           },
           "stopped_reason": {
             "type": "string"
+          },
+          "vpns": {
+            "description": "The VPNs the sandbox may use, by name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2287,6 +2314,128 @@
         },
         "type": "object"
       },
+      "VPNIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "device_name": {
+            "description": "The name in the tailnet. Only for tailscale.",
+            "type": "string"
+          },
+          "tags": {
+            "description": "The tags of the device. Only for tailscale.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "addresses"
+        ],
+        "type": "object"
+      },
+      "VPNRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_key": {
+            "description": "A Tailscale auth key. It is used once to join and is not kept. Only for tailscale.",
+            "type": "string"
+          },
+          "config": {
+            "description": "The WireGuard config file whole, as wg-quick takes it. Only for wireguard.",
+            "type": "string"
+          },
+          "control_url": {
+            "description": "A control server other than Tailscale's own, such as Headscale. Only for tailscale.",
+            "type": "string"
+          },
+          "hostname": {
+            "description": "The name of the device in the tailnet; shard-\u003cname\u003e by default. Only for tailscale.",
+            "type": "string"
+          },
+          "type": {
+            "description": "How the VPN connects.",
+            "enum": [
+              "wireguard",
+              "tailscale"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "VPNView": {
+        "additionalProperties": false,
+        "properties": {
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/VPNIdentity"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the VPN is not connected, or what it warns of.",
+            "type": "string"
+          },
+          "routes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sandboxes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "connected",
+              "connecting",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "wireguard",
+              "tailscale"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "identity",
+          "routes",
+          "domains",
+          "sandboxes",
+          "name",
+          "type",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "VersionResponse": {
         "additionalProperties": false,
         "properties": {
@@ -2300,6 +2449,34 @@
         "required": [
           "version",
           "api_version"
+        ],
+        "type": "object"
+      },
+      "VpnsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vpns": {
+            "items": {
+              "$ref": "#/components/schemas/VPNView"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vpns",
+          "next"
         ],
         "type": "object"
       }
@@ -2665,7 +2842,7 @@
         "x-shard-scope": "sandbox:read"
       },
       "post": {
-        "description": "A create that names secrets or ssh keys, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.",
+        "description": "A create that names secrets, ssh keys or vpns, or sets sandbox_secrets, also needs the secret:* scope, one that names a policy needs policy:*, and one that forwards ports needs port:write; without it the answer is 403 forbidden.",
         "operationId": "create-sandbox",
         "parameters": [
           {
@@ -5137,6 +5314,114 @@
         "x-shard-scope": "sandbox:write"
       }
     },
+    "/v0/sandboxes/{id}/vpns/{name}": {
+      "delete": {
+        "operationId": "ungrant-vpn",
+        "parameters": [
+          {
+            "description": "The sandbox id or name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The sandbox id or name.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The vpn name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The vpn name.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Take a VPN off a sandbox",
+        "tags": [
+          "sandboxes"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "put": {
+        "operationId": "grant-vpn",
+        "parameters": [
+          {
+            "description": "The sandbox id or name.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The sandbox id or name.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The vpn name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The vpn name.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Let a sandbox use a VPN",
+        "tags": [
+          "sandboxes"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      }
+    },
     "/v0/scopes": {
       "get": {
         "operationId": "list-scopes",
@@ -6014,6 +6299,207 @@
         ],
         "x-shard-sandbox-token": "all",
         "x-shard-scope": "any"
+      }
+    },
+    "/v0/vpns": {
+      "get": {
+        "operationId": "list-vpns",
+        "parameters": [
+          {
+            "description": "The most items on a page; absent returns the whole list.",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "The most items on a page; absent returns the whole list.",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The next value of the previous page; this page starts after it.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "The next value of the previous page; this page starts after it.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VpnsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List VPNs, never what they sign in with",
+        "tags": [
+          "vpns"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      }
+    },
+    "/v0/vpns/{name}": {
+      "delete": {
+        "operationId": "remove-vpn",
+        "parameters": [
+          {
+            "description": "The vpn name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The vpn name.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Remove the vpn even when a sandbox still holds it, and end the connections open through it.",
+            "explode": false,
+            "in": "query",
+            "name": "force",
+            "schema": {
+              "description": "Remove the vpn even when a sandbox still holds it, and end the connections open through it.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Disconnect and remove a VPN",
+        "tags": [
+          "vpns"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "get": {
+        "operationId": "get-vpn",
+        "parameters": [
+          {
+            "description": "The vpn name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The vpn name.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VPNView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read a VPN, what is behind it and the sandboxes that hold it",
+        "tags": [
+          "vpns"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
+      },
+      "put": {
+        "operationId": "put-vpn",
+        "parameters": [
+          {
+            "description": "The vpn name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "The vpn name.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VPNRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VPNView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Store or replace a VPN and connect it",
+        "tags": [
+          "vpns"
+        ],
+        "x-shard-sandbox-token": "",
+        "x-shard-scope": "secret:*"
       }
     }
   },

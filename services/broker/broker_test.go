@@ -1153,7 +1153,7 @@ func TestAnsweredKeepsTheLookupsOfASandboxWhoseNameRuleNamesARawPort(t *testing.
 	answers := []dns.Answer{{Addr: upstream}}
 	owner := map[string]string{"10.87.0.2": "postgres", "10.87.0.3": "web", "10.87.0.4": "open"}
 	for _, from := range []string{"10.87.0.2", "10.87.0.3", "10.87.0.4"} {
-		if err := b.Answered(t.Context(), owner[from], dns.Question{Source: netip.MustParseAddr(from), Name: "db.supabase.co"}, answers); err != nil {
+		if err := b.Answered(t.Context(), dns.Ruling{Asker: owner[from]}, dns.Question{Source: netip.MustParseAddr(from), Name: "db.supabase.co"}, answers); err != nil {
 			t.Fatalf("Answered from %s: %v", from, err)
 		}
 	}
@@ -1163,10 +1163,10 @@ func TestAnsweredKeepsTheLookupsOfASandboxWhoseNameRuleNamesARawPort(t *testing.
 
 	// A table that cannot keep the answer fails the lookup, and an address no sandbox holds is an error as it is for Resolve.
 	names.err = errors.New("nft is gone")
-	if err := b.Answered(t.Context(), "postgres", dns.Question{Source: source, Name: "db.supabase.co"}, answers); err == nil {
+	if err := b.Answered(t.Context(), dns.Ruling{Asker: "postgres"}, dns.Question{Source: source, Name: "db.supabase.co"}, answers); err == nil {
 		t.Error("Answered swallowed the table's fault")
 	}
-	if err := b.Answered(t.Context(), "postgres", dns.Question{Source: netip.MustParseAddr("10.87.0.9"), Name: "db.supabase.co"}, answers); err == nil {
+	if err := b.Answered(t.Context(), dns.Ruling{Asker: "postgres"}, dns.Question{Source: netip.MustParseAddr("10.87.0.9"), Name: "db.supabase.co"}, answers); err == nil {
 		t.Error("Answered kept a lookup from an address no sandbox holds")
 	}
 }
@@ -1187,7 +1187,7 @@ func TestAnsweredRefusesALookupWhoseAddressChangedHands(t *testing.T) {
 	}
 
 	records.bump([]models.Sandbox{{ID: "second", Policy: "postgres", Address: netip.MustParsePrefix("10.87.0.2/16")}})
-	err = b.Answered(t.Context(), ruling.Asker, dns.Question{Source: source, Name: "db.supabase.co"}, []dns.Answer{{Addr: upstream}})
+	err = b.Answered(t.Context(), ruling, dns.Question{Source: source, Name: "db.supabase.co"}, []dns.Answer{{Addr: upstream}})
 	if err == nil {
 		t.Error("Answered kept a lookup for an address that changed hands")
 	}

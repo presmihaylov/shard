@@ -6,6 +6,7 @@ class EgressDecisionSource(StrEnum):
     HOST = "host"
     PROXY = "proxy"
     SSH = "ssh"
+    VPN = "vpn"
 
     def __str__(self) -> str:
         return str(self.value)

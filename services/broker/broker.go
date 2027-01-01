@@ -58,6 +58,7 @@ type Broker struct {
 	owned   Owned
 	log     Log
 	names   Names
+	vpns    *VPNs
 
 	mu        sync.Mutex
 	cachedGen uint64
@@ -71,6 +72,13 @@ func New(records Records, egress *egress.Service, secrets Secrets, owned Owned, 
 // WithNames hands every allowed lookup's addresses to names, for the sandboxes whose policy matches a raw port by name.
 func (b *Broker) WithNames(names Names) *Broker {
 	b.names = names
+
+	return b
+}
+
+// WithVPNs sends the lookup of a name behind a sandbox's VPN to that VPN's own nameserver.
+func (b *Broker) WithVPNs(vpns *VPNs) *Broker {
+	b.vpns = vpns
 
 	return b
 }
@@ -162,9 +170,14 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) 
 		return dns.Ruling{}, err
 	}
 
-	decision, err := b.egress.DecideName(sb, q.Name)
+	behind, decision, err := b.nameBehind(sb, q.Name)
 	if err != nil {
 		return dns.Ruling{}, err
+	}
+	if behind == nil {
+		if decision, err = b.egress.DecideName(sb, q.Name); err != nil {
+			return dns.Ruling{}, err
+		}
 	}
 
 	rule := ""
@@ -185,6 +198,9 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) 
 		return dns.Ruling{}, fmt.Errorf("log the egress decision of sandbox %s: %w", sb.ID, err)
 	}
 
+	if decision.Action == models.ActionAllow && behind != nil {
+		return dns.Ruling{Allowed: true, Asker: sb.ID, Upstream: behind}, nil
+	}
 	if decision.Action == models.ActionAllow {
 		return dns.Ruling{Allowed: true, Asker: sb.ID}, nil
 	}
@@ -198,7 +214,7 @@ func (b *Broker) Resolve(_ context.Context, q dns.Question) (dns.Ruling, error) 
 }
 
 // Answered keeps a lookup's addresses before the guest hears them; only a name rule on a raw port and an ssh key's servers read them, so any other sandbox keeps none.
-func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, answers []dns.Answer) error {
+func (b *Broker) Answered(ctx context.Context, ruling dns.Ruling, q dns.Question, answers []dns.Answer) error {
 	if b.names == nil || len(answers) == 0 {
 		return nil
 	}
@@ -207,8 +223,13 @@ func (b *Broker) Answered(ctx context.Context, asker string, q dns.Question, ans
 		return err
 	}
 	// A lease that changed hands while the upstream answered would key the asker's lookup on the new holder.
-	if sb.ID != asker {
-		return fmt.Errorf("%s passed from sandbox %s to %s while its lookup ran", q.Source, asker, sb.ID)
+	if sb.ID != ruling.Asker {
+		return fmt.Errorf("%s passed from sandbox %s to %s while its lookup ran", q.Source, ruling.Asker, sb.ID)
+	}
+	if behind, ok := ruling.Upstream.(*behindVPN); ok {
+		if err := b.vpns.answered(sb.ID, behind.vpn, q.Name, answers); err != nil || behind.spelled {
+			return err
+		}
 	}
 	effective, err := b.egress.Effective(sb)
 	if err != nil {

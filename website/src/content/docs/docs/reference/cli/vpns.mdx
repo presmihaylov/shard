@@ -1,0 +1,195 @@
+---
+title: VPNs
+description: The shard commands that store WireGuard and Tailscale connections and let sandboxes use them.
+sidebar:
+  order: 7
+---
+
+{/* make cli-docs writes this part from cli/help.go. Edit the help, not this part. */}
+
+## shard vpn
+
+Manage vpns and sandbox access to them.
+
+```text
+shard vpn COMMAND [OPTIONS] [ARGS...]
+```
+
+**Examples**
+
+```sh
+shard vpn set --type wireguard office < office.conf
+shard policy create --allow vpn:office office-only
+shard create --name agent --vpn office --policy office-only alpine
+```
+
+**Commands**
+
+| Command | Description |
+| --- | --- |
+| [`shard vpn set`](#shard-vpn-set) | store or replace a vpn |
+| [`shard vpn list`](#shard-vpn-list) | list vpns |
+| [`shard vpn show`](#shard-vpn-show) | show a vpn's status, identity, routes and sandboxes |
+| [`shard vpn remove`](#shard-vpn-remove) | delete a vpn |
+| [`shard vpn grant`](#shard-vpn-grant) | let a sandbox use a vpn |
+| [`shard vpn ungrant`](#shard-vpn-ungrant) | take a vpn off a sandbox |
+
+A sandbox reaches a private network through a WireGuard or Tailscale connection on the host. It never gets the keys and needs no vpn client.
+
+A vpn opens nothing by itself. The sandbox's policy must allow it, for example with `vpn:office`. Only TCP connections that the sandbox opens, and lookups of the network's names, go through a vpn.
+
+### shard vpn set
+
+Store or replace a vpn.
+
+```text
+shard vpn set [OPTIONS] NAME
+```
+
+**Examples**
+
+```sh
+shard vpn set --type wireguard office < office.conf
+shard vpn set --type tailscale tailnet < auth-key
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | vpn name; up to 64 lower-case letters, digits and hyphens |
+
+**Options**
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--type <type>` | wireguard or tailscale; required |  |
+| `--hostname <name>` | device name in the tailnet; tailscale only | `shard-NAME` |
+| `--control-url <url>` | control server to use instead of Tailscale's; tailscale only |  |
+
+Reads a WireGuard config or a Tailscale auth key from input.
+
+Make a WireGuard key for this host alone. Two connections with one key cut each other off. Use a tagged Tailscale auth key. shard deletes the key once the device has joined.
+
+Sandboxes that hold the vpn keep it when you replace it. Their open connections through it end.
+
+### shard vpn list
+
+List vpns.
+
+```text
+shard vpn list [OPTIONS]
+```
+
+**Examples**
+
+```sh
+shard vpn list
+shard vpn list --format json
+```
+
+**Options**
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--format <format>` | output format: json or table | `table` |
+
+### shard vpn show
+
+Show a vpn's status, identity, routes and sandboxes.
+
+```text
+shard vpn show [OPTIONS] NAME
+```
+
+**Example**
+
+```sh
+shard vpn show office
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | vpn name |
+
+**Options**
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--format <format>` | output format: json or table | `table` |
+
+### shard vpn remove
+
+Delete a vpn.
+
+```text
+shard vpn remove [OPTIONS] NAME
+```
+
+**Example**
+
+```sh
+shard vpn remove office
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `NAME` | vpn name |
+
+**Options**
+
+| Option | Description |
+| --- | --- |
+| `--force` | delete the vpn even if a sandbox uses it, and end its connections |
+
+### shard vpn grant
+
+Let a sandbox use a vpn.
+
+```text
+shard vpn grant SANDBOX NAME
+```
+
+**Example**
+
+```sh
+shard vpn grant agent office
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `SANDBOX` | sandbox ID or name |
+| `NAME` | vpn name |
+
+Takes effect at once, even while the sandbox runs. The sandbox's policy must allow the vpn too. One sandbox cannot hold two vpns with overlapping ranges, so it can hold one Tailscale vpn.
+
+### shard vpn ungrant
+
+Take a vpn off a sandbox.
+
+```text
+shard vpn ungrant SANDBOX NAME
+```
+
+**Example**
+
+```sh
+shard vpn ungrant agent office
+```
+
+**Arguments**
+
+| Argument | Description |
+| --- | --- |
+| `SANDBOX` | sandbox ID or name |
+| `NAME` | vpn name |
+
+Takes effect at once and ends the connections the sandbox has open through the vpn.
+
+{/* make cli-docs writes everything above this line. Write by hand below it. */}

@@ -72,6 +72,9 @@ type Sandbox struct {
 	// SSHKeys names the ssh keys the sandbox logs in with; the ssh proxy signs, so the guest never holds one.
 	SSHKeys []string `json:"ssh_keys,omitempty"`
 
+	// VPNs names the VPNs the sandbox may use; the daemon holds the tunnel, so the guest never sees a key of one.
+	VPNs []string `json:"vpns,omitempty"`
+
 	// ProxyCA names the proxy CA the guest was built to trust, whether or not it is fronted; empty is the one of a shard up to v0.1.33, and never served.
 	ProxyCA string `json:"proxy_ca,omitempty"`
 

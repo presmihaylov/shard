@@ -44,16 +44,22 @@ func ParseOpened(cidrs []string, subnet netip.Prefix) ([]netip.Prefix, error) {
 		opened = append(opened, prefix)
 	}
 
-	slices.SortFunc(opened, func(a, b netip.Prefix) int { return a.Bits() - b.Bits() })
-	folded := make([]netip.Prefix, 0, len(opened))
-	for _, prefix := range opened {
+	return Fold(opened), nil
+}
+
+// Fold sorts the prefixes by address and drops each one another covers.
+func Fold(prefixes []netip.Prefix) []netip.Prefix {
+	prefixes = slices.Clone(prefixes)
+	slices.SortFunc(prefixes, func(a, b netip.Prefix) int { return a.Bits() - b.Bits() })
+	folded := make([]netip.Prefix, 0, len(prefixes))
+	for _, prefix := range prefixes {
 		if !slices.ContainsFunc(folded, func(wider netip.Prefix) bool { return wider.Overlaps(prefix) }) {
 			folded = append(folded, prefix)
 		}
 	}
 	slices.SortFunc(folded, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
 
-	return folded, nil
+	return folded
 }
 
 func parseOpened(cidr string, subnet netip.Prefix) (netip.Prefix, error) {
@@ -111,4 +117,15 @@ func ParseNameservers(texts []string) ([]netip.Addr, error) {
 	}
 
 	return nameservers, nil
+}
+
+// Closed is the range prefix overlaps that no host setting and no VPN opens, or the zero prefix.
+func Closed(prefix netip.Prefix) netip.Prefix {
+	for _, never := range closed {
+		if never.Overlaps(prefix) {
+			return never
+		}
+	}
+
+	return netip.Prefix{}
 }

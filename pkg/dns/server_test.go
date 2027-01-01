@@ -831,11 +831,11 @@ type fakeObserver struct {
 	addrs  [][]Answer
 }
 
-func (o *fakeObserver) Answered(_ context.Context, asker string, q Question, answers []Answer) error {
+func (o *fakeObserver) Answered(_ context.Context, ruling Ruling, q Question, answers []Answer) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.heard = append(o.heard, q)
-	o.askers = append(o.askers, asker)
+	o.askers = append(o.askers, ruling.Asker)
 	o.addrs = append(o.addrs, answers)
 
 	return o.err

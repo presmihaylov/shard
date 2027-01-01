@@ -313,7 +313,7 @@ func (s *Service) settle(ctx context.Context, chains []Chain, fresh []netip.Addr
 	return nil
 }
 
-// judged is the chains less what they say of ssh keys: the ssh proxy ends what a key no longer allows, so a new key leaves every open flow up.
+// judged is the chains less what they say of ssh keys and VPNs: the ssh proxy and the VPN forwarder end what is no longer allowed, so a new key or VPN leaves every open flow up.
 func judged(chains []Chain) []Chain {
 	out := make([]Chain, 0, len(chains))
 	for _, chain := range chains {
@@ -321,6 +321,7 @@ func judged(chains []Chain) []Chain {
 			continue
 		}
 		chain.SSH = nil
+		chain.VPN = nil
 		out = append(out, chain)
 	}
 
