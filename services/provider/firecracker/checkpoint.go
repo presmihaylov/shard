@@ -196,6 +196,9 @@ func (p *Provider) snapshotInto(m *machine, r record, verb, snap, tmp string) er
 	}
 	// The memory lands beside disks other sandboxes were promised room for, so it is admitted like one (SHARD-562).
 	err := bundle.AdmitMemory(filepath.Join(m.dir, bundle.OverlayDiskFile), bundle.MemoryBound(r.Resources), func() error {
+		if err := p.enterCapture(m.id, m.pid); err != nil {
+			return err
+		}
 		// Once shard attempts a create, it conservatively treats the next snapshot as Full.
 		m.wholeLog = false
 		// The create resets every vsock stream of the guest, so the run after it dials the control stream again, and no exec waits on a dead one.
@@ -261,7 +264,7 @@ func (p *Provider) runAgain(m *machine) error {
 		return p.letGo(m, fmt.Errorf("sandbox %s: %w", m.id, err))
 	}
 	if info.State == fcapi.StatePaused {
-		if err := m.client.Resume(); err != nil {
+		if err := p.runVCPUs(m.id, m.client, m.pid); err != nil {
 			return p.letGo(m, fmt.Errorf("resume sandbox %s: %w", m.id, err))
 		}
 	}

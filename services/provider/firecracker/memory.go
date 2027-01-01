@@ -2,12 +2,16 @@ package firecracker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/cgroup"
+	fcapi "github.com/presmihaylov/shard/pkg/firecracker"
+	"github.com/presmihaylov/shard/pkg/hostmem"
 	"github.com/presmihaylov/shard/services/bundle"
 )
 
@@ -16,6 +20,12 @@ import (
 const vmmOverheadMiB = 64
 
 const bytesPerMiB = 1024 * 1024
+
+// captureCgroup holds every vmm while it writes a snapshot, so the file's pages never count against its sandbox's bound; it sits beside bundle.CgroupParent, whose children are all sandboxes.
+const captureCgroup = "shard-capture"
+
+// captureShare is the part of the host's memory the snapshot files of all captures together may hold before the kernel reclaims them.
+const captureShare = 4
 
 // MemoryCeiling is memory.max on the vmm's host cgroup: the guest's whole memory and what firecracker
 // holds beside it. The guest bounds itself 32 MiB under its own memory, so the guest's killer runs
@@ -40,7 +50,11 @@ func (p *Provider) noSwap(id string) error {
 	if p.cgroupRoot == "" {
 		return nil
 	}
-	dir := cgroupDir(p.cgroupRoot, id)
+
+	return pinNoSwap(id, cgroupDir(p.cgroupRoot, id))
+}
+
+func pinNoSwap(id, dir string) error {
 	if err := cgroup.SetMemorySwapMax(dir, 0); err != nil {
 		return fmt.Errorf("sandbox %s: a pause needs cgroup %s to swap nothing: %w", id, dir, err)
 	}
@@ -50,6 +64,64 @@ func (p *Provider) noSwap(id string) error {
 	}
 	if swap != 0 {
 		return fmt.Errorf("sandbox %s: a pause needs cgroup %s to swap nothing, and its memory.swap.max reads %d", id, dir, swap)
+	}
+
+	return nil
+}
+
+// enterCapture moves a paused vmm into the capture cgroup; what it already holds stays charged to its sandbox.
+func (p *Provider) enterCapture(id string, pid int) error {
+	if p.cgroupRoot == "" {
+		return nil
+	}
+	dir := filepath.Join(p.cgroupRoot, captureCgroup)
+	if err := cgroup.Ensure(dir); err != nil {
+		return err
+	}
+	total, err := hostmem.Total()
+	if err != nil {
+		return err
+	}
+	// A throttle and never memory.max: the loop device's worker writes these pages too, and past a max it cannot reclaim, so the kernel kills the vmm.
+	if err := cgroup.SetMemoryHigh(dir, total/captureShare); err != nil {
+		return fmt.Errorf("throttle the snapshots: %w", err)
+	}
+	if err := pinNoSwap(id, dir); err != nil {
+		return err
+	}
+	if err := cgroup.Add(dir, pid); err != nil {
+		return fmt.Errorf("move the vmm of sandbox %s out of its bound for the snapshot: %w", id, err)
+	}
+
+	return nil
+}
+
+// runVCPUs resumes a paused VM, back under its sandbox's bound first, so no guest ever runs in the capture cgroup.
+func (p *Provider) runVCPUs(id string, client *fcapi.Client, pid int) error {
+	if err := p.leaveCapture(id, pid); err != nil {
+		return err
+	}
+
+	return client.Resume()
+}
+
+// leaveCapture puts a vmm a capture moved back in its sandbox's cgroup; one no capture moved stays where it is.
+func (p *Provider) leaveCapture(id string, pid int) error {
+	if p.cgroupRoot == "" {
+		return nil
+	}
+	pids, err := cgroup.Procs(filepath.Join(p.cgroupRoot, captureCgroup))
+	if errors.Is(err, cgroup.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(pids, pid) {
+		return nil
+	}
+	if err := cgroup.Add(cgroupDir(p.cgroupRoot, id), pid); err != nil {
+		return fmt.Errorf("move the vmm of sandbox %s back under its bound: %w", id, err)
 	}
 
 	return nil

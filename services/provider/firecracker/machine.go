@@ -159,7 +159,7 @@ func (p *Provider) lookup(ctx context.Context, id, dir string, r record) (*machi
 			return nil, p.endJudged(id, client, info.PID, r.Jail)
 		}
 		// A pause cut before its install leaves a paused VM with nothing to stand for it, and its stopped guest answers no handshake.
-		if err := client.Resume(); err != nil {
+		if err := p.runVCPUs(id, client, info.PID); err != nil {
 			return nil, fmt.Errorf("sandbox %s: resume the vm a cut pause left paused: %w", id, err)
 		}
 	}
