@@ -1,6 +1,7 @@
 package network
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -50,14 +51,16 @@ func ParseOpened(cidrs []string, subnet netip.Prefix) ([]netip.Prefix, error) {
 // Fold sorts the prefixes by address and drops each one another covers.
 func Fold(prefixes []netip.Prefix) []netip.Prefix {
 	prefixes = slices.Clone(prefixes)
-	slices.SortFunc(prefixes, func(a, b netip.Prefix) int { return a.Bits() - b.Bits() })
+	// Two prefixes are apart or one holds the other, so the one that holds the next, if any, is the last one kept.
+	slices.SortFunc(prefixes, func(a, b netip.Prefix) int {
+		return cmp.Or(a.Masked().Addr().Compare(b.Masked().Addr()), cmp.Compare(a.Bits(), b.Bits()))
+	})
 	folded := make([]netip.Prefix, 0, len(prefixes))
 	for _, prefix := range prefixes {
-		if !slices.ContainsFunc(folded, func(wider netip.Prefix) bool { return wider.Overlaps(prefix) }) {
+		if len(folded) == 0 || !folded[len(folded)-1].Overlaps(prefix) {
 			folded = append(folded, prefix)
 		}
 	}
-	slices.SortFunc(folded, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
 
 	return folded
 }

@@ -1,6 +1,7 @@
 package network
 
 import (
+	"math/rand/v2"
 	"net/netip"
 	"slices"
 	"strings"
@@ -235,4 +236,65 @@ func TestTheJudgeOpensARangeOnlyToARuleThatNamesIt(t *testing.T) {
 	if got := j.Judge(flow(judgedGuest, "tcp", "10.20.0.9:8080")); got != (netstack.Verdict{Rule: RuleLocal}) {
 		t.Errorf("the host's own address in the opened range: %+v", got)
 	}
+}
+
+// foldEach is the plain way to fold: each prefix against every wider one kept.
+func foldEach(prefixes []netip.Prefix) []netip.Prefix {
+	prefixes = slices.Clone(prefixes)
+	slices.SortFunc(prefixes, func(a, b netip.Prefix) int { return a.Bits() - b.Bits() })
+	var folded []netip.Prefix
+	for _, prefix := range prefixes {
+		if !slices.ContainsFunc(folded, func(wider netip.Prefix) bool { return wider.Overlaps(prefix) }) {
+			folded = append(folded, prefix)
+		}
+	}
+	slices.SortFunc(folded, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+
+	return folded
+}
+
+func TestFoldKeepsWhatComparingEachWithAllKeeps(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	dropped := 0
+	for range 20000 {
+		prefixes := make([]netip.Prefix, random.IntN(40))
+		for i := range prefixes {
+			// Few distinct bytes, so that many hold one another.
+			four := [4]byte{10, byte(random.IntN(3)), byte(random.IntN(4) * 64), byte(random.IntN(256))}
+			prefixes[i] = netip.PrefixFrom(netip.AddrFrom4(four), random.IntN(33)).Masked()
+			if random.IntN(2) == 0 {
+				sixteen := [16]byte{0: 0xfd, 1: byte(random.IntN(3)), 7: byte(random.IntN(4) * 64), 15: byte(random.IntN(256))}
+				prefixes[i] = netip.PrefixFrom(netip.AddrFrom16(sixteen), random.IntN(129)).Masked()
+			}
+		}
+		given := slices.Clone(prefixes)
+		got, want := Fold(prefixes), foldEach(prefixes)
+		if !slices.Equal(got, want) {
+			t.Fatalf("Fold(%v) is %v, want %v", prefixes, got, want)
+		}
+		if !slices.Equal(prefixes, given) {
+			t.Fatal("Fold changed the list it was given")
+		}
+		dropped += len(prefixes) - len(got)
+	}
+	if dropped == 0 {
+		t.Error("no list had a prefix inside another")
+	}
+}
+
+func BenchmarkFoldAThousandRoutes(b *testing.B) {
+	prefixes := make([]netip.Prefix, 1000)
+	for i := range prefixes {
+		prefixes[i] = netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 7), byte(i << 1), 0}), 24)
+	}
+	b.Run("sorted", func(b *testing.B) {
+		for b.Loop() {
+			Fold(prefixes)
+		}
+	})
+	b.Run("each", func(b *testing.B) {
+		for b.Loop() {
+			foldEach(prefixes)
+		}
+	})
 }

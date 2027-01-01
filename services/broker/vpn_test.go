@@ -427,6 +427,37 @@ func TestLookupsBehindASilentNameserverEndAndAreBounded(t *testing.T) {
 	}
 }
 
+func TestOneVPNsLookupsLeaveTheOtherVPNsTheirs(t *testing.T) {
+	broker, _, _, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one"}}, models.Sandbox{VPNs: []string{"two"}}, "vpn:one", "vpn:two")
+	for range tunnel.MaxVPNLookups {
+		if !broker.vpns.behind.take("one") {
+			t.Fatal("the vpn is full too early")
+		}
+	}
+	ask := func(from netip.Addr) error {
+		ruling, err := broker.Resolve(t.Context(), dns.Question{Source: from, Name: "web.corp.internal"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ruling.Upstream.Exchange(t.Context(), "udp", question(t, "web.corp.internal"))
+
+		return err
+	}
+	if err := ask(source); err == nil {
+		t.Error("a full vpn took one more lookup")
+	}
+	if err := ask(sourceB); err != nil {
+		t.Errorf("the other vpn: %v", err)
+	}
+	broker.vpns.behind.give("one")
+	if err := ask(source); err != nil {
+		t.Errorf("after one ended: %v", err)
+	}
+	if broker.vpns.lookups.all != 0 || broker.vpns.behind.all != tunnel.MaxVPNLookups-1 {
+		t.Errorf("%d and %d lookups are still counted", broker.vpns.lookups.all, broker.vpns.behind.all)
+	}
+}
+
 // A tailnet that grew past a limit is closed whole, which is no reason to cut the sandbox's other VPN.
 func TestAVPNPastALimitTakesNothingFromAHealthyOne(t *testing.T) {
 	_, vpn, tunnels, _ := twoCompanies(t, models.Sandbox{VPNs: []string{"one", "two"}}, models.Sandbox{}, "vpn:one", "vpn:two")

@@ -22,6 +22,8 @@ const (
 	// MaxLookups and MaxSourceLookups are of all VPNs and of one sandbox at once, under the DNS server's own 256 and 16, so the internet's names always have room.
 	MaxLookups       = 128
 	MaxSourceLookups = 12
+	// MaxVPNLookups is of one VPN at once, so a nameserver that never answers leaves the other VPNs most of MaxLookups.
+	MaxVPNLookups = 32
 )
 
 // LimitError is a VPN that is larger than one may be.
