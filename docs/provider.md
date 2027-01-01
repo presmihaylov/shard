@@ -539,10 +539,11 @@ stopped, it sits in `/sys/fs/cgroup/shard-capture`, and the pages are charged th
 memory stays charged to the sandbox. Every resume moves the vmm back first, so no guest ever runs
 outside its bound. A daemon that died inside a capture leaves the vmm there, and the next one moves it
 before it resumes it. All captures on the host share this one cgroup, and like the `shard` cgroup it
-stays on the host, empty. Its `memory.high` is a quarter of the host's memory, which bounds what all
-the snapshots together hold, and its `memory.swap.max` is 0. It has no `memory.max`: the loop
-device's worker writes on behalf of the capture, and past a `memory.max` it cannot wait for its own
-writes, so the kernel would kill the vmm there too.
+stays on the host, empty. Its `memory.swap.max` is 0. It has no `memory.max` and no `memory.high`,
+because the loop device's worker is charged there too: past a `memory.max` the kernel kills the vmm,
+and a `memory.high` slows the one worker that can drain the pages, which stalls the disk of every
+sandbox. What bounds the unwritten pages of many captures is the host's own `vm.dirty_ratio`, 20% of
+the free memory by default, and the written ones are free for the kernel to take back.
 
 ## What a swap file means
 

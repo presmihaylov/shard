@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/presmihaylov/shard/models"
-	"github.com/presmihaylov/shard/pkg/hostmem"
 	"github.com/presmihaylov/shard/services/provider/firecracker"
 )
 
@@ -61,17 +60,13 @@ func TestAForkWritesItsSnapshotOutsideTheSandboxsBound(t *testing.T) {
 
 	assertMoved(t, capture, pid)
 	assertNotMoved(t, home)
-	total, err := hostmem.Total()
-	if err != nil {
-		t.Fatal(err)
+	if got, err := os.ReadFile(filepath.Join(filepath.Dir(capture), "memory.swap.max")); err != nil || string(got) != "0" {
+		t.Errorf("memory.swap.max of the capture cgroup = %q, %v, want 0", got, err)
 	}
-	for file, want := range map[string]string{"memory.high": strconv.FormatInt(total/4, 10), "memory.swap.max": "0"} {
-		if got, err := os.ReadFile(filepath.Join(filepath.Dir(capture), file)); err != nil || string(got) != want {
-			t.Errorf("%s of the capture cgroup = %q, %v, want %s", file, got, err, want)
+	for _, file := range []string{"memory.max", "memory.high"} {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(capture), file)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s of the capture cgroup: %v, want it never set, as it would hold up the loop worker that drains the pages", file, err)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(capture), "memory.max")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("memory.max of the capture cgroup: %v, want it never set, as the loop worker's pages would end the vmm there", err)
 	}
 
 	if err := os.Remove(hold); err != nil {

@@ -11,7 +11,6 @@ import (
 	"github.com/presmihaylov/shard/models"
 	"github.com/presmihaylov/shard/pkg/cgroup"
 	fcapi "github.com/presmihaylov/shard/pkg/firecracker"
-	"github.com/presmihaylov/shard/pkg/hostmem"
 	"github.com/presmihaylov/shard/services/bundle"
 )
 
@@ -23,9 +22,6 @@ const bytesPerMiB = 1024 * 1024
 
 // captureCgroup holds every vmm while it writes a snapshot, so the file's pages never count against its sandbox's bound; it sits beside bundle.CgroupParent, whose children are all sandboxes.
 const captureCgroup = "shard-capture"
-
-// captureShare is the part of the host's memory the snapshot files of all captures together may hold before the kernel reclaims them.
-const captureShare = 4
 
 // MemoryCeiling is memory.max on the vmm's host cgroup: the guest's whole memory and what firecracker
 // holds beside it. The guest bounds itself 32 MiB under its own memory, so the guest's killer runs
@@ -78,14 +74,7 @@ func (p *Provider) enterCapture(id string, pid int) error {
 	if err := cgroup.Ensure(dir); err != nil {
 		return err
 	}
-	total, err := hostmem.Total()
-	if err != nil {
-		return err
-	}
-	// A throttle and never memory.max: the loop device's worker writes these pages too, and past a max it cannot reclaim, so the kernel kills the vmm.
-	if err := cgroup.SetMemoryHigh(dir, total/captureShare); err != nil {
-		return fmt.Errorf("throttle the snapshots: %w", err)
-	}
+	// No memory.max or memory.high here: the loop device's worker writes these pages out, and a max has the kernel kill the vmm while a throttle stalls the whole disk.
 	if err := pinNoSwap(id, dir); err != nil {
 		return err
 	}
