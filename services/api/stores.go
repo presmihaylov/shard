@@ -24,6 +24,7 @@ type Stores interface {
 	VPNs() ([]sandbox.VPNView, error)
 	VPN(name string) (sandbox.VPNView, error)
 	SetVPN(ctx context.Context, name string, req sandbox.VPNRequest) (sandbox.VPNView, error)
+	SetVPNOwner(name, owner string) (sandbox.VPNView, error)
 	RemoveVPN(ctx context.Context, name string, force bool) error
 	SSHKeys() ([]sandbox.SSHKeyView, error)
 	SSHKey(name string) (sandbox.SSHKeyView, error)

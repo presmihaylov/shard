@@ -859,6 +859,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/vpns/{name}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Say whose VPN it is, without reconnecting it */
+        put: operations["put-vpn-owner"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1513,6 +1530,10 @@ export interface components {
             /** @description The tags of the device. Only for tailscale. */
             tags?: string[];
         };
+        VPNOwnerRequest: {
+            /** @description Whose VPN it is: up to 64 letters, digits, '.', '_' and '-', starting with a letter or a digit. All VPNs of one owner share 32 lookups at once. Replacing the VPN keeps it. Empty takes the owner off, and the VPN counts alone. */
+            owner: string;
+        };
         VPNRequest: {
             /** @description A Tailscale auth key. It is used once to join and is not kept. Only for tailscale. */
             auth_key?: string;
@@ -1527,6 +1548,8 @@ export interface components {
             domains: string[];
             identity: components["schemas"]["VPNIdentity"];
             name: string;
+            /** @description Whose VPN it is, as the caller named it. All VPNs of one owner share one limit of lookups at once. */
+            owner?: string;
             /** @description Why the VPN is not connected, or what it warns of. */
             reason?: string;
             routes: string[];
@@ -4152,6 +4175,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "put-vpn-owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The vpn name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VPNOwnerRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VPNView"];
+                };
             };
             /** @description Error */
             default: {

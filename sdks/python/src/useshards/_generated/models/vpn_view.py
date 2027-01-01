@@ -28,6 +28,7 @@ class VPNView:
     status: VPNViewStatus
     type_: VPNViewType
     updated_at: datetime.datetime
+    owner: str | Unset = UNSET
     reason: str | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -49,6 +50,8 @@ class VPNView:
 
         updated_at = self.updated_at.isoformat()
 
+        owner = self.owner
+
         reason = self.reason
 
         field_dict: dict[str, Any] = {}
@@ -65,6 +68,8 @@ class VPNView:
                 "updated_at": updated_at,
             }
         )
+        if owner is not UNSET:
+            field_dict["owner"] = owner
         if reason is not UNSET:
             field_dict["reason"] = reason
 
@@ -91,6 +96,8 @@ class VPNView:
 
         updated_at = datetime.datetime.fromisoformat(d.pop("updated_at"))
 
+        owner = d.pop("owner", UNSET)
+
         reason = d.pop("reason", UNSET)
 
         vpn_view = cls(
@@ -102,6 +109,7 @@ class VPNView:
             status=status,
             type_=type_,
             updated_at=updated_at,
+            owner=owner,
             reason=reason,
         )
 

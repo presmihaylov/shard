@@ -24,6 +24,8 @@ const (
 	MaxSourceLookups = 12
 	// MaxVPNLookups is of one VPN at once, so a nameserver that never answers leaves the other VPNs most of MaxLookups.
 	MaxVPNLookups = 32
+	// MaxOwnerLookups is of all the VPNs of one owner at once, so four dead VPNs of one customer do not fill MaxLookups.
+	MaxOwnerLookups = MaxVPNLookups
 )
 
 // LimitError is a VPN that is larger than one may be.

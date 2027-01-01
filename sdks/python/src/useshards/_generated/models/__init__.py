@@ -100,6 +100,7 @@ from .stop_request import StopRequest
 from .terminal_size import TerminalSize
 from .version_response import VersionResponse
 from .vpn_identity import VPNIdentity
+from .vpn_owner_request import VPNOwnerRequest
 from .vpn_request import VPNRequest
 from .vpn_request_type import VPNRequestType
 from .vpn_view import VPNView
@@ -208,6 +209,7 @@ __all__ = (
     "TerminalSize",
     "VersionResponse",
     "VPNIdentity",
+    "VPNOwnerRequest",
     "VPNRequest",
     "VPNRequestType",
     "VpnsResponse",

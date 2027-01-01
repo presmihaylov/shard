@@ -65,6 +65,31 @@ func (a App) vpnSet(ctx context.Context, args []string) error {
 	return a.print(v.Name)
 }
 
+func (a App) vpnOwner(ctx context.Context, args []string) error {
+	flags := newFlags("vpn owner")
+	remove := flags.Bool("clear", false, "")
+	if err := parseVerb(flags, args); err != nil {
+		return err
+	}
+	want := 2
+	if *remove {
+		want = 1
+	}
+	if flags.NArg() != want || !*remove && flags.Arg(1) == "" {
+		return errors.New("vpn owner takes a vpn name and an owner, or --clear and a vpn name")
+	}
+	c, err := a.client()
+	if err != nil {
+		return err
+	}
+	v, err := c.SetVPNOwner(ctx, flags.Arg(0), flags.Arg(1))
+	if err != nil {
+		return err
+	}
+
+	return a.print(v.Name)
+}
+
 func readVPNSecret(in io.Reader, what string) (string, error) {
 	blob, err := io.ReadAll(io.LimitReader(in, maxSecretBytes+1))
 	if err != nil {
@@ -153,6 +178,9 @@ func writeVPN(w io.Writer, v client.VPN) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
 	fmt.Fprintf(tw, "Name:\t%s\n", v.Name)
 	fmt.Fprintf(tw, "Type:\t%s\n", v.Type)
+	if v.Owner != "" {
+		fmt.Fprintf(tw, "Owner:\t%s\n", v.Owner)
+	}
 	fmt.Fprintf(tw, "Status:\t%s\n", v.Status)
 	if v.Reason != "" {
 		fmt.Fprintf(tw, "Reason:\t%s\n", v.Reason)

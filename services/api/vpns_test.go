@@ -36,6 +36,12 @@ func (f *fakeStores) SetVPN(_ context.Context, name string, req sandbox.VPNReque
 	return f.vpn(name)
 }
 
+func (f *fakeStores) SetVPNOwner(name, owner string) (sandbox.VPNView, error) {
+	f.value = owner
+
+	return f.vpn(name)
+}
+
 func (f *fakeStores) RemoveVPN(_ context.Context, name string, force bool) error {
 	f.name, f.force = name, force
 
@@ -51,6 +57,7 @@ func TestTheVPNRoutesReachTheirVerbsAndAnswerNoSecret(t *testing.T) {
 		{"GET", "/v0/vpns/office", "", http.StatusOK, ""},
 		{"PUT", "/v0/vpns/office", `{"type":"wireguard","config":"hidden"}`, http.StatusOK, "hidden"},
 		{"PUT", "/v0/vpns/office", `{"type":"tailscale","auth_key":"hidden"}`, http.StatusOK, "hidden"},
+		{"PUT", "/v0/vpns/office/owner", `{"owner":"acme"}`, http.StatusOK, "acme"},
 		{"DELETE", "/v0/vpns/office?force=true", "", http.StatusNoContent, ""},
 	} {
 		s := seed(t)

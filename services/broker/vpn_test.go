@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -32,6 +33,7 @@ type fakeTunnel struct {
 	limit *tunnel.LimitError
 	// silent never answers a lookup.
 	silent bool
+	owner  string
 	mu     sync.Mutex
 	asked  []string
 }
@@ -91,6 +93,14 @@ func (f fakeTunnels) Routes(name string) []netip.Prefix {
 }
 
 func (f fakeTunnels) Domains(string) []string { return []string{"corp.internal"} }
+
+func (f fakeTunnels) Owner(name string) string {
+	if t := f[name]; t != nil {
+		return t.owner
+	}
+
+	return ""
+}
 
 var (
 	sourceB = netip.MustParseAddr("10.87.0.77")
@@ -456,6 +466,79 @@ func TestOneVPNsLookupsLeaveTheOtherVPNsTheirs(t *testing.T) {
 	if broker.vpns.lookups.all != 0 || broker.vpns.behind.all != tunnel.MaxVPNLookups-1 {
 		t.Errorf("%d and %d lookups are still counted", broker.vpns.lookups.all, broker.vpns.behind.all)
 	}
+}
+
+// One customer's four dead VPNs, asked by more sandboxes than it takes to fill the host, leave another customer every lookup.
+func TestOneOwnersSilentVPNsLeaveAnotherOwnerItsLookups(t *testing.T) {
+	policy := models.Policy{Name: "p"}
+	tunnels := fakeTunnels{}
+	var boxes []models.Sandbox
+	add := func(vpn, owner string, silent bool) {
+		rule, err := egress.ParseRule(models.ActionAllow, "vpn:"+vpn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.Rules = append(policy.Rules, rule)
+		tunnels[vpn] = &fakeTunnel{silent: silent, owner: owner, routes: []netip.Prefix{netip.MustParsePrefix("10.50.0.0/24")}}
+		for range 4 {
+			n := len(boxes) + 1
+			address := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 87, 1, byte(n)}), 16)
+			boxes = append(boxes, models.Sandbox{ID: fmt.Sprintf("s%d", n), Policy: "p", State: models.StateRunning, Address: address, VPNs: []string{vpn}})
+		}
+	}
+	for _, vpn := range []string{"dead-1", "dead-2", "dead-3", "dead-4"} {
+		add(vpn, "acme", true)
+	}
+	add("office", "globex", false)
+	broker := newBroker(t, fakeRecords{sandboxes: boxes}, nil, policy)
+	broker.WithVPNs(NewVPNs(tunnels))
+	msg := question(t, "web.corp.internal")
+	upstream := func(sb models.Sandbox) dns.Upstream {
+		ruling, err := broker.Resolve(t.Context(), dns.Question{Source: sb.Address.Addr(), Name: "web.corp.internal"})
+		if err != nil || ruling.Upstream == nil {
+			t.Fatalf("%s: %+v, %v", sb.ID, ruling, err)
+		}
+
+		return ruling.Upstream
+	}
+	var silent, healthy []dns.Upstream
+	for _, sb := range boxes {
+		if sb.VPNs[0] == "office" {
+			healthy = append(healthy, upstream(sb))
+
+			continue
+		}
+		silent = append(silent, upstream(sb))
+	}
+	synctest.Test(t, func(t *testing.T) {
+		for _, up := range silent {
+			for range tunnel.MaxSourceLookups {
+				go func() {
+					if _, err := up.Exchange(t.Context(), "udp", msg); err == nil {
+						t.Error("a silent nameserver answered")
+					}
+				}()
+			}
+		}
+		synctest.Wait()
+		if held := broker.vpns.lookups.all; held != tunnel.MaxOwnerLookups {
+			t.Errorf("the owner of the silent vpns holds %d lookups, want %d", held, tunnel.MaxOwnerLookups)
+		}
+		for range tunnel.MaxSourceLookups {
+			for _, up := range healthy {
+				if _, err := up.Exchange(t.Context(), "udp", msg); err != nil {
+					t.Errorf("the other owner: %v", err)
+				}
+			}
+		}
+		// An owner that changes while lookups run must not leave them counted.
+		tunnels["dead-1"].owner = "globex"
+		time.Sleep(tunnel.LookupTimeout + time.Second)
+		synctest.Wait()
+		if v := broker.vpns; v.lookups.all != 0 || v.behind.all != 0 || v.owned.all != 0 || len(v.owned.of) != 0 {
+			t.Errorf("%d, %d and %d lookups are still counted", v.lookups.all, v.behind.all, v.owned.all)
+		}
+	})
 }
 
 // A tailnet that grew past a limit is closed whole, which is no reason to cut the sandbox's other VPN.
