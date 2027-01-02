@@ -60,6 +60,7 @@ type host struct {
 	mount     func(context.Context, string, string) error
 	fstab     func(string, string) error
 	migrate   func(string, string) error
+	directIO  func(string, string) error
 }
 
 var machine = host{
@@ -76,6 +77,7 @@ var machine = host{
 	mount:     xfs.Mount,
 	fstab:     xfs.Fstab,
 	migrate:   xfs.MigrateFstab,
+	directIO:  xfs.DirectIO,
 }
 
 // Ensure leaves cfg.Dir on a reflink filesystem for Firecracker, and touches nothing for any other provider.
@@ -116,7 +118,13 @@ func ensure(ctx context.Context, cfg Config, h host) (err error) {
 			return err
 		}
 
-		return h.migrate(ImagePath(cfg.Dir), cfg.Dir)
+		if err := h.migrate(ImagePath(cfg.Dir), cfg.Dir); err != nil {
+			return err
+		}
+		// The boot mounts the image from fstab, which cannot ask for direct io, so every start does.
+		useDirectIO(cfg, h)
+
+		return nil
 	}
 
 	if err := refuse(cfg, h, fs); err != nil {
@@ -127,7 +135,24 @@ func ensure(ctx context.Context, cfg Config, h host) (err error) {
 		return err
 	}
 
-	return provision(ctx, cfg, h, capacity)
+	if err := provision(ctx, cfg, h, capacity); err != nil {
+		return err
+	}
+	useDirectIO(cfg, h)
+
+	return nil
+}
+
+// useDirectIO keeps the image's own copy of each page out of memory: that copy is charged to the sandbox that wrote it, and under the io controller the host kills a full VM over it.
+func useDirectIO(cfg Config, h host) {
+	// A disk with 4 KiB sectors refuses it under a 512-byte image, and sandboxes still run there as they did before.
+	if err := h.directIO(ImagePath(cfg.Dir), cfg.Dir); err != nil {
+		logTo(cfg.Out).Printf("the data image stays in the page cache, so a sandbox at its memory limit can be killed by its own disk writes: %v", err)
+	}
+}
+
+func logTo(out io.Writer) *log.Logger {
+	return log.New(cmp.Or[io.Writer](out, io.Discard), "", log.LstdFlags)
 }
 
 // refuse names the one thing that stops a bootstrap, before any block is written.
@@ -271,7 +296,7 @@ func gib(bytes int64) string { return fmt.Sprintf("%.1f GiB", float64(bytes)/(1<
 // provision makes the image beside the dir, mounts it there and makes the mount survive a reboot; every step skips what is already done.
 func provision(ctx context.Context, cfg Config, h host, capacity int64) error {
 	image := ImagePath(cfg.Dir)
-	logger := log.New(cmp.Or[io.Writer](cfg.Out, io.Discard), "", log.LstdFlags)
+	logger := logTo(cfg.Out)
 
 	// A foreign fstab line refuses here, before a mount a retry would then take for a finished bootstrap.
 	if _, err := h.inFstab(image, cfg.Dir); err != nil {

@@ -208,6 +208,7 @@ start_daemon || fail "the daemon did not come up"
 [ -S "${SOCKET}" ] || fail "no socket at ${SOCKET}"
 say "the daemon logged: $(grep 'api listening on' "${DAEMON_LOG}" | sed 's/.*api/api/')"
 expect "$(findmnt -no FSTYPE "${SHARD_ROOT}")" "xfs" "the root is an xfs mount"
+expect "$(losetup -nO DIO "$(findmnt -no SOURCE "${SHARD_ROOT}")" | tr -d " ")" "1" "the image is on direct io, so a disk write is not held in memory twice"
 findmnt -no SOURCE "${SHARD_ROOT}" | has_line '^/dev/loop' || fail "the root is mounted from $(findmnt -no SOURCE "${SHARD_ROOT}"), want a loop device"
 [ -f "${DATA_IMAGE}" ] || fail "there is no image at ${DATA_IMAGE}"
 grep -qxF -- "$(fstab_line)" /etc/fstab || fail "/etc/fstab holds no line for ${SHARD_ROOT}"
@@ -325,6 +326,16 @@ shard stop "${EXIT_ID}" >/dev/null
 shard remove "${EXIT_ID}" >/dev/null
 EXIT_ID=""
 say "only stop ended it"
+
+step "a microVM with full memory writes its own disk and lives"
+# The dd is larger than the headroom of the host cgroup, so the write lives only when the host can write its pages out.
+DW_ID=$(shard create --memory 512MiB --swap 0 --disk 4GiB --name e2e-diskwrite "${IMAGE}")
+DW_PID=$(record_pid "${DW_ID}")
+expect_exec_in "${DW_ID}" "written" "400 MiB held in memory and 1500 MiB written to disk" /bin/sh -c \
+	'mount -o remount,size=90% /dev/shm && dd if=/dev/zero of=/dev/shm/fill bs=1M count=400 2>/dev/null && dd if=/dev/zero of=/root/big bs=1M count=1500 conv=fsync 2>/dev/null && echo written'
+expect "$(awk '$1 == "oom_kill" { print $2 }' "/sys/fs/cgroup/shard/${DW_ID}/memory.events")" "0" "the host killed nothing in its cgroup"
+expect "$(record_pid "${DW_ID}")" "${DW_PID}" "the same vmm still runs it"
+shard remove --force "${DW_ID}" >/dev/null
 
 step "a microVM that outgrows its memory stops with its reason, and the daemon starts it again"
 # Only the first run fills: the marker is on the overlay disk, and the sync keeps it through the stop that follows the OOM.

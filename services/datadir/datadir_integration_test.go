@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/presmihaylov/shard/pkg/mountinfo"
 	"github.com/presmihaylov/shard/pkg/reflink"
 	"github.com/presmihaylov/shard/pkg/xfs"
 )
@@ -46,8 +48,29 @@ func TestEnsureProvisionsALoopbackXFSImage(t *testing.T) {
 	if err := Ensure(ctx, cfg); err != nil {
 		t.Fatalf("first ensure: %v", err)
 	}
+	m, found, err := mountinfo.At(dir)
+	if err != nil || !found {
+		t.Fatalf("the mount at %s: %v, %v", dir, found, err)
+	}
+	direct := func() string {
+		raw, err := os.ReadFile(filepath.Join("/sys/block", filepath.Base(m.Source), "loop/dio"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(raw))
+	}
+	if direct() != "1" {
+		t.Error("the fresh image is not on direct io")
+	}
+	// A boot mounts the image from fstab, without direct io.
+	if out, err := exec.Command("losetup", "--direct-io=off", m.Source).CombinedOutput(); err != nil {
+		t.Fatalf("losetup: %v: %s", err, out)
+	}
 	if err := Ensure(ctx, cfg); err != nil {
 		t.Fatalf("second ensure is not idempotent: %v", err)
+	}
+	if direct() != "1" {
+		t.Error("a start over a mounted image left it off direct io")
 	}
 
 	fs, err := reflink.Probe(dir)

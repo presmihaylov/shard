@@ -532,6 +532,14 @@ so a vmm moved in later would leave the guest's memory charged to the parent. Th
 host safety and is never the trigger. It sits above the guest's whole memory, so the guest's own
 killer runs first on every workload, and the daemon hears an OOM instead of a death.
 
+A guest's disk write is charged to the same ceiling while it waits in the host's page cache. On the
+XFS image the loop device would hold each page a second time, and its worker needs that memory to
+write the first copy out. In a full VM it found none, so the kernel killed the vmm. It took the `io`
+controller on the host's root cgroup, because without it the worker is charged to the host. So every
+start of the daemon turns on direct I/O for the image (`LOOP_SET_DIRECT_IO`): the second copy is
+gone, and the kernel can always write the first one out. A disk with 4 KiB sectors can refuse it. The
+daemon then logs a warning and runs as it did before.
+
 ## What a swap file means
 
 `--swap` gives a `vz` or `firecracker` sandbox a swap file on its own disk. A create
