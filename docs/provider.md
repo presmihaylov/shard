@@ -525,12 +525,23 @@ On `firecracker` the guest half is the same, down to the marker and the replay, 
 runs the same `shard-init`. A host cgroup alone would see nothing, since the vmm holds the guest's
 whole memory from the boot and its host footprint stays flat while the guest fills up. The host
 adds a cgroup of its own around the vmm, at `/sys/fs/cgroup/shard/<id>`. Its `memory.max` is the
-guest's memory plus 64 MiB for what firecracker holds beside it, with the same
+guest's memory, 64 MiB for what firecracker holds beside it and room for file pages, with the same
 `memory.oom.group=1` and `memory.swap.max=0`. The vmm joins it between the spawn and the API call
 that configures the machine. cgroup v2 charges a process only for the pages it faults after a move,
 so a vmm moved in later would leave the guest's memory charged to the parent. That ceiling is for
 host safety and is never the trigger. It sits above the guest's whole memory, so the guest's own
 killer runs first on every workload, and the daemon hears an OOM instead of a death.
+
+A guest's disk write is charged to the same ceiling while it waits in the host's page cache. A guest
+can flush up to its whole memory at once, faster than the disk takes it, so the ceiling holds room
+for that: the guest's memory again, and at least 1024 MiB. With only the 64 MiB, the kernel killed a
+VM that had touched all its memory and then wrote to its disk. The kernel can take written pages
+back whenever the host needs them. A daemon raises the ceiling of every VM an older one started.
+
+On the XFS image the loop device would hold each page a second time. Under the `io` controller that
+copy is charged to the sandbox too, and the worker needs it to write the first one out. So every
+start of the daemon turns on direct I/O for the image (`LOOP_SET_DIRECT_IO`). A disk with 4 KiB
+sectors can refuse it. The daemon then logs a warning, and a heavy writer can still be killed there.
 
 A `pause` or a `fork` writes a file up to the size of the guest's memory, and on the XFS image the
 loop device holds the same bytes a second time until they reach the disk. Under the sandbox's own

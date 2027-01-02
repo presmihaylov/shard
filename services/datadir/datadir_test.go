@@ -37,6 +37,8 @@ type fakeHost struct {
 	image     string
 	size      int64
 	migrated  string
+	direct    string
+	directErr error
 }
 
 func (f *fakeHost) host() host {
@@ -87,6 +89,10 @@ func (f *fakeHost) host() host {
 			f.migrated = image + " " + point
 			return nil
 		},
+		directIO: func(image, point string) error {
+			f.direct = image + " " + point
+			return f.directErr
+		},
 	}
 }
 
@@ -125,6 +131,32 @@ func TestEnsureRepairsTheFstabLineOnAReflinkFilesystem(t *testing.T) {
 	}
 	if want := ImagePath(dir) + " " + dir; f.migrated != want {
 		t.Errorf("migrated %q, want %q", f.migrated, want)
+	}
+}
+
+// Both a fresh image and one the boot mounted get direct io, and a disk that refuses it costs a warning, not the start.
+func TestEnsureTurnsOnDirectIO(t *testing.T) {
+	t.Parallel()
+
+	for name, probes := range map[string][]reflink.Filesystem{"mounted": {xfsR}, "fresh": {ext4, xfsR}} {
+		for _, refusal := range []error{nil, errors.New("invalid argument")} {
+			t.Run(fmt.Sprint(name, " ", refusal), func(t *testing.T) {
+				t.Parallel()
+
+				dir := filepath.Join(t.TempDir(), "shard")
+				var out bytes.Buffer
+				f := &fakeHost{probes: probes, directErr: refusal}
+				if err := ensure(t.Context(), Config{Dir: dir, Provider: Firecracker, Out: &out}, f.host()); err != nil {
+					t.Fatal(err)
+				}
+				if want := ImagePath(dir) + " " + dir; f.direct != want {
+					t.Errorf("direct io on %q, want %q", f.direct, want)
+				}
+				if warned := strings.Contains(out.String(), "invalid argument"); warned != (refusal != nil) {
+					t.Errorf("a refusal of %v logged %q", refusal, out.String())
+				}
+			})
+		}
 	}
 }
 

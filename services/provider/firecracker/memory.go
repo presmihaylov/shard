@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -18,6 +19,9 @@ import (
 // virtio queues, and the host page tables of the guest's mapping, which are ~2 MiB per GiB of guest.
 const vmmOverheadMiB = 64
 
+// minPageRoomMiB is the least room a vmm gets for the file pages of its guest's disk writes.
+const minPageRoomMiB = 1024
+
 const bytesPerMiB = 1024 * 1024
 
 // captureCgroup holds every vmm while it writes a snapshot, so the file's pages never count against its sandbox's bound; it sits beside bundle.CgroupParent, whose children are all sandboxes.
@@ -26,11 +30,12 @@ const captureCgroup = "shard-capture"
 // errOutOfBound is a vmm that stays in the capture cgroup, so its guest must not run.
 var errOutOfBound = errors.New("the vmm is outside its sandbox's bound")
 
-// MemoryCeiling is memory.max on the vmm's host cgroup: the guest's whole memory and what firecracker
-// holds beside it. The guest bounds itself 32 MiB under its own memory, so the guest's killer runs
+// MemoryCeiling is memory.max on the vmm's host cgroup: the guest's whole memory, what firecracker
+// holds beside it, and room for the pages of its disk writes, which a guest can flush all at once, up
+// to its whole memory, faster than the disk takes them. The guest bounds itself 32 MiB under its own memory, so the guest's killer runs
 // first on every workload; this one answers only a vmm that runs away, and it protects the host.
 func MemoryCeiling(r models.Resources) int64 {
-	return (r.MemoryMiB + vmmOverheadMiB) * bytesPerMiB
+	return (r.MemoryMiB + vmmOverheadMiB + max(r.MemoryMiB, minPageRoomMiB)) * bytesPerMiB
 }
 
 // bound makes the host cgroup the jailer puts this sandbox's vmm in. A provider without a cgroup
@@ -42,6 +47,17 @@ func (p *Provider) bound(id string, r models.Resources) error {
 	_, err := boundVMM(p.cgroupRoot, id, r)
 
 	return err
+}
+
+// rebound gives a vmm an older daemon started the ceiling of this one; a failure leaves it the one it has, which no caller should lose a running sandbox over.
+func (p *Provider) rebound(id string, r models.Resources) {
+	if p.cgroupRoot == "" {
+		return
+	}
+	err := cgroup.SetMemoryMax(cgroupDir(p.cgroupRoot, id), MemoryCeiling(r))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "firecracker: sandbox %s keeps its old host memory bound: %v\n", id, err)
+	}
 }
 
 // noSwap pins the vmm's cgroup to no swap and reads it back, and refuses the pause by the cgroup's name when it cannot (SHARD-450).

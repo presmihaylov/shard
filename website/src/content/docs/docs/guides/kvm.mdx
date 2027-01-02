@@ -118,7 +118,7 @@ A VM that does not answer within 4 seconds shows as `unresponsive` and keeps run
 
 A sandbox past its `--memory` swaps and slows down instead of ending at once. Once the swap is full too, or with `--swap 0`, the sandbox stops, its record says why, and the daemon starts it again. See [Known limits](/docs/security/limits/#resource-bounds).
 
-As a safety net, the host also bounds the VM process at the sandbox's memory plus 64 MiB, but the guest's kernel always acts first.
+As a safety net, the host also bounds the VM process. That bound is the sandbox's memory, 64 MiB for the VM process, and room for disk writes: the sandbox's memory again, at least 1 GiB. But the guest's kernel always acts first.
 
 shard refuses a few `--disk` sizes just above a multiple of 128 MiB, because the disk cannot grow to them. The error names the nearest sizes that work.
 

@@ -21,6 +21,10 @@ func TestTheHostBoundSitsAboveTheGuestsWholeMemory(t *testing.T) {
 		if got <= memoryMiB*mib {
 			t.Errorf("a %d MiB guest is bounded at %d bytes on the host, which is not above its own memory", memoryMiB, got)
 		}
+		// A guest flushes up to its whole memory to its disk at once.
+		if got < 2*memoryMiB*mib {
+			t.Errorf("a %d MiB guest is bounded at %d bytes on the host, which has no room for a flush of its whole memory", memoryMiB, got)
+		}
 	}
 }
 
@@ -35,9 +39,9 @@ func TestTheVMMIsBoundedOnACgroupOfItsOwn(t *testing.T) {
 	if want := filepath.Join(root, "shard", "abcdef012345"); dir != want {
 		t.Errorf("the vmm is bounded on %s, want %s", dir, want)
 	}
-	// 512 MiB of guest and 64 MiB of vmm overhead, in bytes.
+	// 512 MiB of guest, 64 MiB of vmm overhead and 1024 MiB for file pages, in bytes.
 	for file, want := range map[string]string{
-		"memory.max":       "603979776",
+		"memory.max":       "1677721600",
 		"memory.swap.max":  "0",
 		"memory.oom.group": "1",
 	} {

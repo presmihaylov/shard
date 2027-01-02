@@ -138,6 +138,7 @@ func (p *Provider) lookup(ctx context.Context, id, dir string, r record) (*machi
 	if info.State == fcapi.StateNotStarted {
 		return nil, p.endJudged(id, client, info.PID, r.Jail)
 	}
+	p.rebound(id, r.Resources)
 	// A paused VM to adopt is a pause cut before it ended the vmm, or a fork cut before its resume.
 	if info.State == fcapi.StatePaused {
 		restoring, err := exists(filepath.Join(dir, restoringFile))

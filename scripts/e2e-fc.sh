@@ -217,6 +217,7 @@ start_daemon || fail "the daemon did not come up"
 [ -S "${SOCKET}" ] || fail "no socket at ${SOCKET}"
 say "the daemon logged: $(grep 'api listening on' "${DAEMON_LOG}" | sed 's/.*api/api/')"
 expect "$(findmnt -no FSTYPE "${SHARD_ROOT}")" "xfs" "the root is an xfs mount"
+expect "$(losetup -nO DIO "$(findmnt -no SOURCE "${SHARD_ROOT}")" | tr -d " ")" "1" "the image is on direct io, so a disk write is not held in memory twice"
 findmnt -no SOURCE "${SHARD_ROOT}" | has_line '^/dev/loop' || fail "the root is mounted from $(findmnt -no SOURCE "${SHARD_ROOT}"), want a loop device"
 [ -f "${DATA_IMAGE}" ] || fail "there is no image at ${DATA_IMAGE}"
 grep -qxF -- "$(fstab_line)" /etc/fstab || fail "/etc/fstab holds no line for ${SHARD_ROOT}"
@@ -291,8 +292,10 @@ say "list shows the sandbox running, and the image is cached"
 
 step "bound the vmm in a host cgroup of its own"
 CGROUP="/sys/fs/cgroup/shard/${ID}"
+# The room for the pages of disk writes: the guest's memory, and at least 1024 MiB.
+PAGE_ROOM_MIB=$((MEMORY > 1024 ? MEMORY : 1024))
 [ -d "${CGROUP}" ] || fail "there is no cgroup at ${CGROUP}"
-expect "$(cat "${CGROUP}/memory.max")" "$(((MEMORY + VMM_OVERHEAD_MIB) * 1048576))" "memory.max is the guest's ${MEMORY} MiB plus ${VMM_OVERHEAD_MIB} MiB for the vmm"
+expect "$(cat "${CGROUP}/memory.max")" "$(((MEMORY + VMM_OVERHEAD_MIB + PAGE_ROOM_MIB) * 1048576))" "memory.max is the guest's ${MEMORY} MiB, ${VMM_OVERHEAD_MIB} MiB for the vmm and ${PAGE_ROOM_MIB} MiB for file pages"
 expect "$(cat "${CGROUP}/memory.swap.max")" "0" "memory.swap.max is 0, so the host never swaps the guest out"
 expect "$(cat "${CGROUP}/memory.oom.group")" "1" "memory.oom.group is 1, so a host OOM kill takes the whole vmm"
 grep -qx "${VMM_PID}" "${CGROUP}/cgroup.procs" || fail "the vmm ${VMM_PID} is not in ${CGROUP}, which holds: $(cat "${CGROUP}/cgroup.procs")"
@@ -334,6 +337,16 @@ shard stop "${EXIT_ID}" >/dev/null
 shard remove "${EXIT_ID}" >/dev/null
 EXIT_ID=""
 say "only stop ended it"
+
+step "a microVM with full memory writes its own disk and lives"
+# 300 MiB leaves the guest's own kernel free memory; much more and its own killer ends the dd, which is not what this step is about.
+DW_ID=$(shard create --memory 512MiB --swap 0 --disk 4GiB --name e2e-diskwrite "${IMAGE}")
+DW_PID=$(record_pid "${DW_ID}")
+expect_exec_in "${DW_ID}" "written" "300 MiB held in memory and 1500 MiB written to disk" /bin/sh -c \
+	'mount -o remount,size=90% /dev/shm && dd if=/dev/zero of=/dev/shm/fill bs=1M count=300 2>/dev/null && dd if=/dev/zero of=/root/big bs=1M count=1500 conv=fsync 2>/dev/null && echo written'
+expect "$(awk '$1 == "oom_kill" { print $2 }' "/sys/fs/cgroup/shard/${DW_ID}/memory.events")" "0" "the host killed nothing in its cgroup"
+expect "$(record_pid "${DW_ID}")" "${DW_PID}" "the same vmm still runs it"
+shard remove --force "${DW_ID}" >/dev/null
 
 step "a microVM that outgrows its memory stops with its reason, and the daemon starts it again"
 # Only the first run fills: the marker is on the overlay disk, and the sync keeps it through the stop that follows the OOM.
