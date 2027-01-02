@@ -532,6 +532,21 @@ so a vmm moved in later would leave the guest's memory charged to the parent. Th
 host safety and is never the trigger. It sits above the guest's whole memory, so the guest's own
 killer runs first on every workload, and the daemon hears an OOM instead of a death.
 
+A `pause` or a `fork` writes a file up to the size of the guest's memory, and on the XFS image the
+loop device holds the same bytes a second time until they reach the disk. Under the sandbox's own
+ceiling those pages made the host kill the vmm. So while the vmm writes the snapshot, with its vCPUs
+stopped, it sits in `/sys/fs/cgroup/shard-capture`, and the pages are charged there. The guest's
+memory stays charged to the sandbox. Every resume moves the vmm back first, so no guest ever runs
+outside its bound. A vmm that cannot move back stays paused and its sandbox reads `unresponsive`:
+every later look at it tries the move again, and `stop` and `rm --force` end it without a resume. A
+daemon that died inside a capture leaves the vmm there, and the next one moves it before it resumes
+it. All captures on the host share this one cgroup, and like the `shard` cgroup it stays on the host,
+empty. Its `memory.swap.max` is 0. It has no `memory.max` and no `memory.high`,
+because the loop device's worker is charged there too: past a `memory.max` the kernel kills the vmm,
+and a `memory.high` slows the one worker that can drain the pages, which stalls the disk of every
+sandbox. What bounds the unwritten pages of many captures is the host's own `vm.dirty_ratio`, 20% of
+the free memory by default, and the written ones are free for the kernel to take back.
+
 ## What a swap file means
 
 `--swap` gives a `vz` or `firecracker` sandbox a swap file on its own disk. A create

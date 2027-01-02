@@ -93,12 +93,19 @@ wipe_root() {
 	forget_fstab
 	clear_host_net
 	drop_cgroup_parent
+	drop_capture_cgroup
 }
 
 # drop_cgroup_parent removes the shard cgroup parent when this run made it and no sandbox of any root is under it.
 drop_cgroup_parent() {
 	[ "${CGROUP_PARENT_BEFORE:-yes}" = no ] && [ -d "${CGROUP_PARENT}" ] && [ -z "$(shard_cgroups)" ] || return 0
 	rmdir "${CGROUP_PARENT}" || echo "teardown: could not remove the cgroup parent ${CGROUP_PARENT}" >&2
+}
+
+# drop_capture_cgroup removes the cgroup the snapshots are written in when this run made it.
+drop_capture_cgroup() {
+	[ "${CAPTURE_CGROUP_BEFORE:-yes}" = no ] && [ -d "${CAPTURE_CGROUP}" ] || return 0
+	rmdir "${CAPTURE_CGROUP}" || echo "teardown: could not remove ${CAPTURE_CGROUP}" >&2
 }
 
 # vmm_pids lists every firecracker process jailed under this root by the pid file and inode of its jail, since the jailer's own mount namespace makes /proc/<pid>/root read /.
@@ -131,6 +138,7 @@ started_vmms() {
 vmm_status() { awk -v field="$2:" '$1 == field { print $2 }' "/proc/$1/status"; }
 
 CGROUP_PARENT=/sys/fs/cgroup/shard
+CAPTURE_CGROUP=/sys/fs/cgroup/shard-capture
 
 # shard_cgroups lists the sandbox cgroups under the shard parent, which the daemon of every root on the host shares.
 shard_cgroups() { find "${CGROUP_PARENT}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort || true; }
@@ -169,6 +177,7 @@ say "no other sandbox holds a link on this host"
 [ -z "$(vmm_pids)" ] || fail "a firecracker process already drives ${SHARD_ROOT}: $(vmm_pids)"
 FIRECRACKERS_BEFORE=" $(pgrep -x firecracker | tr '\n' ' ' || true)"
 CGROUPS_BEFORE=$(shard_cgroups)
+CAPTURE_CGROUP_BEFORE=$([ -d "${CAPTURE_CGROUP}" ] && echo yes || echo no)
 CGROUP_PARENT_BEFORE=$([ -d "${CGROUP_PARENT}" ] && echo yes || echo no)
 
 check_root
@@ -448,6 +457,8 @@ checkpoint_steps
 # The resume brought the microVM up in a fresh vmm, so the stop and the start below read that one.
 VMM_PID=$(record_pid "${ID}")
 expect "$(ps -o comm= -p "${VMM_PID}" | tr -d ' ')" "firecracker" "a fresh vmm ${VMM_PID} drives the resumed microVM"
+[ -d "${CAPTURE_CGROUP}" ] || fail "the fork and the pause wrote their snapshots inside the sandbox's own memory bound"
+expect "$(cat "${CAPTURE_CGROUP}/cgroup.procs")" "" "no vmm stays outside its bound after the fork and the pause"
 
 step "a resume under another firecracker is refused, and a stop and a start boot the disk"
 # The run cannot swap the binary under itself, so a version no binary has stands in for the upgrade in the record.
@@ -626,6 +637,7 @@ rm -f "${ROOT_MARKER}"
 grep -qxF -- "$(fstab_line)" /etc/fstab && fail "/etc/fstab still holds the line for ${SHARD_ROOT}"
 check_host_net_clear
 [ -z "$(run_cgroups)" ] || fail "the host still holds a cgroup of this run: $(run_cgroups)"
+[ "${CAPTURE_CGROUP_BEFORE}" = yes ] || [ ! -d "${CAPTURE_CGROUP}" ] || fail "the capture cgroup ${CAPTURE_CGROUP} this run made is still on the host"
 [ "${CGROUP_PARENT_BEFORE}" = yes ] || [ ! -d "${CGROUP_PARENT}" ] || fail "the cgroup parent ${CGROUP_PARENT} this run made is still on the host"
 [ ! -e "/run/netns/${ECHO_NETNS_NAME}" ] || fail "the echo's netns ${ECHO_NETNS_NAME} is still on the host"
 ip link show "${ECHO_LINK}0" >/dev/null 2>&1 && fail "the echo's link ${ECHO_LINK}0 is still on the host"
