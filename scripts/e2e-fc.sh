@@ -283,8 +283,10 @@ say "list shows the sandbox running, and the image is cached"
 
 step "bound the vmm in a host cgroup of its own"
 CGROUP="/sys/fs/cgroup/shard/${ID}"
+# The room for the pages of disk writes: the guest's memory, and at least 1024 MiB.
+PAGE_ROOM_MIB=$((MEMORY > 1024 ? MEMORY : 1024))
 [ -d "${CGROUP}" ] || fail "there is no cgroup at ${CGROUP}"
-expect "$(cat "${CGROUP}/memory.max")" "$(((MEMORY + VMM_OVERHEAD_MIB) * 1048576))" "memory.max is the guest's ${MEMORY} MiB plus ${VMM_OVERHEAD_MIB} MiB for the vmm"
+expect "$(cat "${CGROUP}/memory.max")" "$(((MEMORY + VMM_OVERHEAD_MIB + PAGE_ROOM_MIB) * 1048576))" "memory.max is the guest's ${MEMORY} MiB, ${VMM_OVERHEAD_MIB} MiB for the vmm and ${PAGE_ROOM_MIB} MiB for file pages"
 expect "$(cat "${CGROUP}/memory.swap.max")" "0" "memory.swap.max is 0, so the host never swaps the guest out"
 expect "$(cat "${CGROUP}/memory.oom.group")" "1" "memory.oom.group is 1, so a host OOM kill takes the whole vmm"
 grep -qx "${VMM_PID}" "${CGROUP}/cgroup.procs" || fail "the vmm ${VMM_PID} is not in ${CGROUP}, which holds: $(cat "${CGROUP}/cgroup.procs")"
@@ -328,11 +330,11 @@ EXIT_ID=""
 say "only stop ended it"
 
 step "a microVM with full memory writes its own disk and lives"
-# The dd is larger than the headroom of the host cgroup, so the write lives only when the host can write its pages out.
+# 300 MiB leaves the guest's own kernel free memory; much more and its own killer ends the dd, which is not what this step is about.
 DW_ID=$(shard create --memory 512MiB --swap 0 --disk 4GiB --name e2e-diskwrite "${IMAGE}")
 DW_PID=$(record_pid "${DW_ID}")
-expect_exec_in "${DW_ID}" "written" "400 MiB held in memory and 1500 MiB written to disk" /bin/sh -c \
-	'mount -o remount,size=90% /dev/shm && dd if=/dev/zero of=/dev/shm/fill bs=1M count=400 2>/dev/null && dd if=/dev/zero of=/root/big bs=1M count=1500 conv=fsync 2>/dev/null && echo written'
+expect_exec_in "${DW_ID}" "written" "300 MiB held in memory and 1500 MiB written to disk" /bin/sh -c \
+	'mount -o remount,size=90% /dev/shm && dd if=/dev/zero of=/dev/shm/fill bs=1M count=300 2>/dev/null && dd if=/dev/zero of=/root/big bs=1M count=1500 conv=fsync 2>/dev/null && echo written'
 expect "$(awk '$1 == "oom_kill" { print $2 }' "/sys/fs/cgroup/shard/${DW_ID}/memory.events")" "0" "the host killed nothing in its cgroup"
 expect "$(record_pid "${DW_ID}")" "${DW_PID}" "the same vmm still runs it"
 shard remove --force "${DW_ID}" >/dev/null

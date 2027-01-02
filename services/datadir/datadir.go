@@ -143,7 +143,7 @@ func ensure(ctx context.Context, cfg Config, h host) (err error) {
 	return nil
 }
 
-// useDirectIO keeps the image's own copy of each page out of memory: that copy is charged to the sandbox that wrote it, and under the io controller the host kills a full VM over it.
+// useDirectIO keeps the image's own copy of each page out of memory: under the io controller that copy is charged to the sandbox that wrote it, and a heavy writer can be killed over it.
 func useDirectIO(cfg Config, h host) {
 	// A disk with 4 KiB sectors refuses it under a 512-byte image, and sandboxes still run there as they did before.
 	if err := h.directIO(ImagePath(cfg.Dir), cfg.Dir); err != nil {
