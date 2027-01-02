@@ -1,5 +1,14 @@
 # useshards
 
+## 0.1.11
+
+### Patch Changes
+
+- f1b3e72: The comments say that a sandbox or snapshot is found by its id or name. The daemon has never matched an id prefix. More API types carry a description.
+- db176ff: `rebuild` moves a sandbox to another image and keeps the changes under the paths you name. `capabilities()` gains `rebuild`, which says whether the server's provider supports it.
+- c7b8606: `shard serve` accepts sandbox tokens as API keys. A service makes one with `POST /v0/tokens`, limited to the sandboxes, scopes and time it names, and the SDK works with it on those sandboxes. The error code `token_limit` (status 429) says that a token made too many of them.
+- 5324686: `sshKeys` (`ssh_keys` in Python) stores ssh keys a sandbox logs in to servers with and can never read: `create` or `set` a key, `scan` and `allow` a server, and `grant` it to a sandbox, running or not. `create()` takes `sshKeys` (`ssh_keys`), and a `SandboxInfo` gains `sshKeys` (`ssh_keys`).
+
 ## 0.1.10
 
 ### Patch Changes
